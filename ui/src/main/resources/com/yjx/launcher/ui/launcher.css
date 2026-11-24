@@ -1,4 +1,4 @@
-/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
+﻿/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
 
 .root {
     -fx-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -22,7 +22,7 @@
 
 /* ===== 左侧账号区 ===== */
 .account-pane {
-    -fx-background-color: rgba(15, 18, 24, 0.72);
+    -fx-background-color: rgba(15, 18, 24, 0.80);
     -fx-padding: 26 20 22 20;
     -fx-spacing: 12;
     -fx-border-color: rgba(255, 255, 255, 0.08) transparent transparent transparent;
@@ -123,7 +123,7 @@
 
 /* ===== 中间版本列表 ===== */
 .version-pane {
-    -fx-background-color: rgba(10, 12, 17, 0.30);
+    -fx-background-color: rgba(10, 12, 17, 0.34);
     -fx-background-radius: 12;
     -fx-padding: 22 26 8 26;
     -fx-spacing: 6;
@@ -157,7 +157,7 @@
 }
 
 .version-row {
-    -fx-background-color: rgba(18, 22, 29, 0.74);
+    -fx-background-color: rgba(18, 22, 29, 0.84);
     -fx-background-radius: 10;
     -fx-border-radius: 10;
     -fx-border-color: rgba(255, 255, 255, 0.10);
@@ -200,7 +200,7 @@
 
 /* ===== 底部启动条 ===== */
 .launch-bar {
-    -fx-background-color: rgba(15, 18, 24, 0.74);
+    -fx-background-color: rgba(15, 18, 24, 0.82);
     -fx-padding: 18 26 20 26;
     -fx-border-color: rgba(255, 255, 255, 0.08) transparent transparent transparent;
     -fx-border-width: 1 0 0 0;

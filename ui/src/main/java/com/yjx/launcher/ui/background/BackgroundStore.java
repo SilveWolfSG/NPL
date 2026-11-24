@@ -3,20 +3,21 @@ package com.yjx.launcher.ui.background;
 import javafx.scene.image.Image;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
 import java.util.Locale;
-import java.util.Properties;
 import java.util.Set;
 
 /**
  * 背景图读取与持久化。
  * 配置写在 {@code ~/.ylauncher/background.properties}，只记录自定义图片的绝对路径。
+ * 刻意用 UTF-8 明文 key=value（不走 java.util.Properties 的 ISO-8859-1 转义），
+ * 这样含中文的路径也不会乱码。
  * 所有 IO/解码失败都返回 null，由调用方回退内置背景，不向上抛异常。
  */
 public final class BackgroundStore {
@@ -58,34 +59,42 @@ public final class BackgroundStore {
         if (!Files.isRegularFile(config)) {
             return null;
         }
-        Properties props = new Properties();
-        try (InputStream in = Files.newInputStream(config)) {
-            props.load(in);
+        try {
+            List<String> lines = Files.readAllLines(config, StandardCharsets.UTF_8);
+            for (String raw : lines) {
+                String line = raw.strip();
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                int eq = line.indexOf('=');
+                if (eq <= 0 || !KEY_CUSTOM.equals(line.substring(0, eq).strip())) {
+                    continue;
+                }
+                String value = line.substring(eq + 1).strip();
+                if (value.isEmpty()) {
+                    return null;
+                }
+                try {
+                    return Paths.get(value);
+                } catch (RuntimeException e) {
+                    return null;
+                }
+            }
         } catch (IOException | RuntimeException e) {
             return null;
         }
-        String value = props.getProperty(KEY_CUSTOM, "").trim();
-        if (value.isEmpty()) {
-            return null;
-        }
-        try {
-            return Paths.get(value);
-        } catch (RuntimeException e) {
-            return null;
-        }
+        return null;
     }
 
     /** 记录自定义背景路径；写入失败也不影响界面。 */
     public static void saveCustomPath(Path file) {
         Path config = configPath();
-        Properties props = new Properties();
-        props.setProperty(KEY_CUSTOM, file.toAbsolutePath().toString());
+        String content = "# YLauncher 背景配置（UTF-8）\n"
+                + KEY_CUSTOM + "=" + file.toAbsolutePath() + "\n";
         try {
             Files.createDirectories(config.getParent());
-            try (OutputStream out = Files.newOutputStream(config,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                props.store(out, "YLauncher background");
-            }
+            Files.writeString(config, content, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
         } catch (IOException | RuntimeException ignored) {
             // 配置写不进去时只影响下次启动，界面继续用当前图片
         }
