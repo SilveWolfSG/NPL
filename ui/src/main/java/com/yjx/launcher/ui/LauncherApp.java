@@ -1,7 +1,6 @@
 package com.yjx.launcher.ui;
 
 import com.yjx.launcher.ui.background.BackgroundManager;
-import com.yjx.launcher.ui.background.BackgroundView;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.preview.PreviewCapture;
 import com.yjx.launcher.ui.view.AccountPane;
@@ -33,10 +32,12 @@ public class LauncherApp extends Application {
 
         shell = new AppShell(controller, account);
 
-        BackgroundView background = new BackgroundView();
-        BackgroundManager backgroundManager = new BackgroundManager(background, account::setHint);
+        // 背景图铺在 AppShell 的右侧区域里（左栏是独立纯色），这里只负责加载/更换
+        BackgroundManager backgroundManager = new BackgroundManager(shell.backgroundView(), account::setHint,
+                shell.backgroundAreaSize());
+        shell.bindBackgroundManager(backgroundManager);
 
-        StackPane root = new StackPane(background, shell);
+        StackPane root = new StackPane(shell);
         root.getStyleClass().add("app-root");
 
         // 背景设置从左侧栏搬进了设置面板，逻辑仍然是 BackgroundManager

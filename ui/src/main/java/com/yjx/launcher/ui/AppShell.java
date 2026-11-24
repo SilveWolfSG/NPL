@@ -2,6 +2,8 @@ package com.yjx.launcher.ui;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.ui.config.LauncherConfig;
+import com.yjx.launcher.ui.background.BackgroundManager;
+import com.yjx.launcher.ui.background.BackgroundView;
 import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
@@ -35,11 +37,15 @@ public final class AppShell extends StackPane {
     private final DownloadCenterView downloadCenter;
     private final VersionSettingsPage versionSettings;
     private final SettingsOverlay settings = new SettingsOverlay();
+    /** 右侧区域：背景图只铺这一块（不含左栏）。 */
+    private final StackPane rightArea = new StackPane();
+    private final BackgroundView background = new BackgroundView();
     private final StackPane pages = new StackPane();
     private final BorderPane layout = new BorderPane();
     private final BooleanProperty busyAll = new SimpleBooleanProperty(false);
 
     private Color themeColor = LauncherTheme.DEFAULT_COLOR;
+    private BackgroundManager backgroundManager;
     private List<LauncherService.InstalledVersion> installed = List.of();
     private LauncherService.InstalledVersion selected;
     private String pendingSelectId;
@@ -52,9 +58,11 @@ public final class AppShell extends StackPane {
         downloadCenter = new DownloadCenterView(controller, launchBar);
         versionSettings = new VersionSettingsPage(controller);
         pages.getChildren().addAll(downloadCenter, versionSettings);
+        // 背景图只作为右侧区域的底层，左栏是独立纯色，不再被图"盖住一截"
+        rightArea.getChildren().addAll(background, pages);
 
         layout.setLeft(account);
-        layout.setCenter(pages);
+        layout.setCenter(rightArea);
         layout.setBottom(launchBar);
 
         getChildren().addAll(layout, settings);
@@ -317,6 +325,37 @@ public final class AppShell extends StackPane {
 
     public LaunchBar launchBar() {
         return launchBar;
+    }
+
+    /** 右侧背景区的像素尺寸：裁剪对话框用它算选框比例。 */
+    public BackgroundManager.AreaSize backgroundAreaSize() {
+        return new BackgroundManager.AreaSize() {
+            @Override
+            public double width() {
+                double width = rightArea.getWidth();
+                return width > 0 ? width : 820;
+            }
+
+            @Override
+            public double height() {
+                double height = rightArea.getHeight();
+                return height > 0 ? height : 720;
+            }
+        };
+    }
+
+    /** 背景管理器（预览脚本的恢复默认测试会用到）。 */
+    public void bindBackgroundManager(BackgroundManager manager) {
+        this.backgroundManager = manager;
+    }
+
+    public BackgroundManager backgroundManager() {
+        return backgroundManager;
+    }
+
+    /** 右侧区域的背景层（BackgroundManager 用它加载/更换背景图）。 */
+    public BackgroundView backgroundView() {
+        return background;
     }
 
     public AccountPane accountPane() {

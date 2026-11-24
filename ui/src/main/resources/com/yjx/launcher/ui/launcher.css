@@ -6,7 +6,11 @@
     -fx-background-color: #12151b;
 }
 
-.app-root,
+/* 窗口底色：背景图现在只铺右侧区域，左栏与底部条之外的地方用这个兜底 */
+.app-root {
+    -fx-background-color: #12151b;
+}
+
 .app-content {
     -fx-background-color: transparent;
 }
@@ -17,7 +21,7 @@
 }
 
 .background-mask {
-    -fx-background-color: rgba(0, 0, 0, 0.35);
+    -fx-background-color: rgba(0, 0, 0, 0.15);
 }
 
 /* ===== 左侧栏（账号 + 启动区 + 版本选择，固定 360px） ===== */
@@ -976,4 +980,53 @@
 
 .theme-swatch:hover {
     -fx-border-color: #4f8cff;
+}
+/* ===== 背景裁剪对话框：用户框选右侧背景要显示的区域 ===== */
+.crop-root {
+    -fx-background-color: #14181f;
+}
+
+.crop-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 17px;
+    -fx-font-weight: bold;
+}
+
+.crop-hint {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 12px;
+}
+
+.crop-canvas-box {
+    -fx-background-color: #0d1016;
+    -fx-background-radius: 10;
+}
+
+.crop-canvas {
+    -fx-background-color: transparent;
+}
+
+.crop-size {
+    -fx-text-fill: #dbe4f2;
+    -fx-font-size: 12px;
+    -fx-min-width: 160;
+}
+
+.crop-warn {
+    -fx-text-fill: #f5b34b;
+    -fx-font-size: 11px;
+}
+
+.crop-confirm {
+    -fx-background-color: #4f8cff;
+    -fx-text-fill: white;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 8;
+    -fx-padding: 9 22 9 22;
+    -fx-cursor: hand;
+}
+
+.crop-confirm:hover {
+    -fx-background-color: #6a9dff;
 }

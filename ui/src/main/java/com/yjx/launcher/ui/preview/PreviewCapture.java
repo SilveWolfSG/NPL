@@ -3,9 +3,12 @@ package com.yjx.launcher.ui.preview;
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.ui.AppShell;
+import com.yjx.launcher.ui.background.BackgroundCropDialog;
+import com.yjx.launcher.ui.background.BackgroundStore;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.scene.image.Image;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
 import javafx.stage.Stage;
@@ -71,11 +74,14 @@ public final class PreviewCapture {
         }
         after(2600, () -> {
             log("重启后主题色: " + LauncherConfig.themeColor() + "，左栏主题=" + shell.themeColor());
+            log("重启后背景: " + describeBackground());
             snapshot(stage, dir.resolve("preview-theme-persisted.png"));
             shell.openSettings();
             after(800, () -> {
                 shell.settingsOverlay().resetTheme();
                 log("恢复默认后 themeColor=" + LauncherConfig.themeColor());
+                shell.backgroundManager().reset();
+                log("恢复默认后背景: " + describeBackground());
                 shell.closeSettings();
                 after(500, () -> {
                     snapshot(stage, dir.resolve("preview-theme-reset.png"));
@@ -142,13 +148,84 @@ public final class PreviewCapture {
         }
         log("预览模式启动，截图输出到 " + dir);
         log("启动主题色: " + LauncherConfig.themeColor());
+        log("启动背景: " + describeBackground());
 
         after(2800, () -> {
             log("启动后选中: " + describe(shell.selectedVersion()));
-            snapshot(stage, dir.resolve("preview-home4.png"));
-            snapshot(stage, dir.resolve("preview-home3.png"));
-            snapshot(stage, dir.resolve("preview-home.png"));
 
+            Image source = BackgroundStore.defaultImage();
+            if (source == null) {
+                runHomeFlow(stage, shell, dir);
+                return;
+            }
+            double areaWidth = shell.backgroundAreaSize().width();
+            double areaHeight = shell.backgroundAreaSize().height();
+            BackgroundCropDialog dialog = new BackgroundCropDialog(stage, source,
+                    areaWidth / areaHeight, areaWidth, areaHeight);
+            dialog.showForPreview();
+            after(900, () -> {
+                snapshot(dialog.stage(), dir.resolve("preview-crop.png"));
+                dialog.stage().close();
+
+                // 模拟用户在对话框里点「确定」：焦点偏下 + 放大 1.25 倍
+                applyFocusBackground(shell, source, 0.5, 0.42, 1.25);
+                after(700, () -> {
+                    snapshot(stage, dir.resolve("preview-home5.png"));
+
+                    // 拉成明显不同比例，验证焦点重算后仍然居中、不露底
+                    log("缩放窗口到 1420x680 验证焦点重算");
+                    stage.setWidth(1420);
+                    stage.setHeight(680);
+                    after(900, () -> {
+                        snapshot(stage, dir.resolve("preview-resized.png"));
+                        stage.setWidth(1180);
+                        stage.setHeight(720);
+                        after(600, () -> runHomeFlow(stage, shell, dir));
+                    });
+                });
+            });
+        });
+    }
+
+    /** 模拟在裁剪对话框点「确定」：存一份测试原图，写焦点/缩放配置并立即应用。 */
+    private static void applyFocusBackground(AppShell shell, Image source, double focusX, double focusY, double zoom) {
+        Path original = BackgroundStore.customBackgroundDir().resolve("preview-source.png");
+        try {
+            Files.createDirectories(original.getParent());
+            ImageIO.write(toBufferedImage(source), "png", original.toFile());
+        } catch (IOException e) {
+            log("写测试原图失败: " + e.getMessage());
+            return;
+        }
+        BackgroundStore.saveSettings(original, focusX, focusY, zoom);
+        shell.backgroundView().setImage(BackgroundStore.loadFile(original), focusX, focusY, zoom);
+        log("已应用背景焦点: focus=(" + focusX + ", " + focusY + ") zoom=" + zoom);
+    }
+
+    private static BufferedImage toBufferedImage(Image image) {
+        int width = (int) Math.round(image.getWidth());
+        int height = (int) Math.round(image.getHeight());
+        BufferedImage buffered = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        PixelReader reader = image.getPixelReader();
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                buffered.setRGB(x, y, reader.getArgb(x, y));
+            }
+        }
+        return buffered;
+    }
+
+    private static String describeBackground() {
+        BackgroundStore.FocusSettings settings = BackgroundStore.loadSettings();
+        if (settings == null) {
+            return "内置默认背景";
+        }
+        return settings.imagePath() + " focus=(" + settings.focusX() + ", " + settings.focusY()
+                + ") zoom=" + settings.zoom();
+    }
+
+    /** 左栏版本选择 / 设置 / 主题 / 版本设置页 / 启动终止 / 下载中心。 */
+    private static void runHomeFlow(Stage stage, AppShell shell, Path dir) {
             // ===== 左栏版本选择展开 + 切换版本 =====
             shell.accountPane().openVersionList();
             after(700, () -> {
@@ -201,8 +278,8 @@ public final class PreviewCapture {
                     });
                 });
             });
-        });
     }
+
 
     /** 启动 -> 截图（启动中 / 运行中）-> 终止 -> 确认左栏回到启动按钮。 */
     private static void runLaunchSequence(Stage stage, AppShell shell, Path dir) {
