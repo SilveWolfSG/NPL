@@ -1,0 +1,39 @@
+package com.yjx.launcher.model;
+
+import java.util.List;
+import java.util.Map;
+
+/** 一条 library 依赖（maven 坐标 + 下载信息 + 平台规则）。 */
+public class Library {
+
+    /** maven 坐标，如 com.google.code.gson:gson:2.14.0 */
+    public String name;
+
+    /** 平台规则；为空表示全平台可用。 */
+    public List<Rule> rules;
+
+    public LibraryDownloads downloads;
+
+    /** 旧版本（<=1.18）的 natives 说明，形如 {"windows": "natives-windows"} */
+    public Map<String, String> natives;
+
+    /** 旧版本解压排除规则，形如 {"exclude": ["META-INF/"]} */
+    public Extract extract;
+
+    public static class LibraryDownloads {
+        public Artifact artifact;
+        /** 旧版本 natives 分类器，key 如 natives-windows */
+        public Map<String, Artifact> classifiers;
+    }
+
+    public static class Artifact {
+        public String path;
+        public String sha1;
+        public long size;
+        public String url;
+    }
+
+    public static class Extract {
+        public List<String> exclude;
+    }
+}

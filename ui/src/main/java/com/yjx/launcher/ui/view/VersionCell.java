@@ -1,0 +1,53 @@
+package com.yjx.launcher.ui.view;
+
+import com.yjx.launcher.ui.model.GameVersion;
+import javafx.geometry.Pos;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.VBox;
+
+/**
+ * 版本列表的单行渲染：版本号 + 副标题 + 类型标签。
+ */
+final class VersionCell extends ListCell<GameVersion> {
+
+    private final Label id = new Label();
+    private final Label detail = new Label();
+    private final Label tag = new Label();
+    private final VBox texts = new VBox(id, detail);
+    private final HBox row = new HBox(texts, spacer(), tag);
+
+    VersionCell() {
+        getStyleClass().add("version-cell");
+        id.getStyleClass().add("version-id");
+        detail.getStyleClass().add("version-detail");
+        tag.getStyleClass().add("version-tag");
+        row.getStyleClass().add("version-row");
+        row.setAlignment(Pos.CENTER_LEFT);
+        texts.setSpacing(4);
+        HBox.setHgrow(texts, Priority.ALWAYS);
+    }
+
+    private static Region spacer() {
+        Region region = new Region();
+        HBox.setHgrow(region, Priority.ALWAYS);
+        return region;
+    }
+
+    @Override
+    protected void updateItem(GameVersion item, boolean empty) {
+        super.updateItem(item, empty);
+        if (empty || item == null) {
+            setGraphic(null);
+            return;
+        }
+        id.setText(item.id());
+        detail.setText(item.detail());
+        tag.setText(item.type().label());
+        tag.getStyleClass().setAll("version-tag", item.type().styleClass());
+        setGraphic(row);
+    }
+}

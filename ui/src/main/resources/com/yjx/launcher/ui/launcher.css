@@ -1,0 +1,251 @@
+/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
+
+.root {
+    -fx-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -fx-font-size: 13px;
+    -fx-background-color: #12151b;
+}
+
+.app-root,
+.app-content {
+    -fx-background-color: transparent;
+}
+
+/* ===== 背景层 ===== */
+.background-view {
+    -fx-background-color: #12151b;
+}
+
+.background-mask {
+    -fx-background-color: rgba(0, 0, 0, 0.35);
+}
+
+/* ===== 左侧账号区 ===== */
+.account-pane {
+    -fx-background-color: rgba(15, 18, 24, 0.72);
+    -fx-padding: 26 20 22 20;
+    -fx-spacing: 12;
+    -fx-border-color: rgba(255, 255, 255, 0.08) transparent transparent transparent;
+    -fx-border-width: 0 1 0 0;
+}
+
+.avatar {
+    -fx-background-color: linear-gradient(to bottom right, #4f8cff, #8b5cf6);
+    -fx-background-radius: 999;
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 22px;
+    -fx-font-weight: bold;
+    -fx-alignment: center;
+}
+
+.account-name {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-padding: 4 0 0 0;
+}
+
+.section-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+}
+
+.section-hint {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 12px;
+}
+
+.footnote {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+}
+
+.soft-divider {
+    -fx-padding: 8 0 8 0;
+}
+
+.soft-divider > .line {
+    -fx-border-color: #232833 transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+}
+
+/* ===== 按钮 ===== */
+.primary-button {
+    -fx-background-color: #4f8cff;
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 9;
+    -fx-padding: 12 26 12 26;
+    -fx-cursor: hand;
+}
+
+.primary-button:hover {
+    -fx-background-color: #6a9dff;
+}
+
+.primary-button:pressed {
+    -fx-background-color: #3d78e6;
+}
+
+.primary-button:disabled {
+    -fx-opacity: 0.55;
+}
+
+.ghost-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #b9c4d4;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 9 14 9 14;
+    -fx-cursor: hand;
+}
+
+.ghost-button:hover {
+    -fx-border-color: #4f8cff;
+    -fx-text-fill: #e8ecf3;
+}
+
+.link-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 12px;
+    -fx-padding: 6 0 6 0;
+    -fx-cursor: hand;
+}
+
+.link-button:hover {
+    -fx-text-fill: #7fb0ff;
+    -fx-underline: true;
+}
+
+/* ===== 中间版本列表 ===== */
+.version-pane {
+    -fx-background-color: rgba(10, 12, 17, 0.30);
+    -fx-background-radius: 12;
+    -fx-padding: 22 26 8 26;
+    -fx-spacing: 6;
+}
+
+.version-list {
+    -fx-background-color: transparent;
+    -fx-padding: 10 0 0 0;
+}
+
+.version-list .virtual-flow .clipped-container .sheet {
+    -fx-background-color: transparent;
+}
+
+.version-list .viewport {
+    -fx-background-color: transparent;
+}
+
+.version-list .list-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 5 2 5 2;
+}
+
+.version-list .list-cell:filled:hover .version-row {
+    -fx-border-color: #3a4a63;
+}
+
+.version-list .list-cell:filled:selected .version-row {
+    -fx-background-color: rgba(29, 36, 49, 0.90);
+    -fx-border-color: #4f8cff;
+}
+
+.version-row {
+    -fx-background-color: rgba(18, 22, 29, 0.74);
+    -fx-background-radius: 10;
+    -fx-border-radius: 10;
+    -fx-border-color: rgba(255, 255, 255, 0.10);
+    -fx-border-width: 1;
+    -fx-padding: 12 16 12 16;
+    -fx-spacing: 12;
+}
+
+.version-id {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+
+.version-detail {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 11px;
+}
+
+.version-tag {
+    -fx-background-radius: 6;
+    -fx-padding: 3 9 3 9;
+    -fx-font-size: 11px;
+}
+
+.tag-release {
+    -fx-background-color: rgba(79, 140, 255, 0.16);
+    -fx-text-fill: #7fb0ff;
+}
+
+.tag-snapshot {
+    -fx-background-color: rgba(245, 158, 11, 0.16);
+    -fx-text-fill: #f5b34b;
+}
+
+.tag-modd {
+    -fx-background-color: rgba(139, 92, 246, 0.18);
+    -fx-text-fill: #b79bff;
+}
+
+/* ===== 底部启动条 ===== */
+.launch-bar {
+    -fx-background-color: rgba(15, 18, 24, 0.74);
+    -fx-padding: 18 26 20 26;
+    -fx-border-color: rgba(255, 255, 255, 0.08) transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+}
+
+.launch-status {
+    -fx-text-fill: #9aa4b4;
+    -fx-font-size: 12px;
+}
+
+.progress-bar {
+    -fx-pref-height: 8;
+}
+
+.progress-bar > .track {
+    -fx-background-color: #232833;
+    -fx-background-radius: 6;
+}
+
+.progress-bar > .bar {
+    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
+    -fx-background-radius: 6;
+    -fx-background-insets: 0;
+    -fx-padding: 4;
+}
+
+/* 滚动条 */
+.scroll-bar:vertical {
+    -fx-background-color: transparent;
+    -fx-pref-width: 10;
+}
+
+.scroll-bar .thumb {
+    -fx-background-color: #2f3746;
+    -fx-background-radius: 6;
+}
+
+.scroll-bar .increment-button,
+.scroll-bar .decrement-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.scroll-bar .increment-arrow,
+.scroll-bar .decrement-arrow {
+    -fx-shape: " ";
+    -fx-padding: 0;
+}
