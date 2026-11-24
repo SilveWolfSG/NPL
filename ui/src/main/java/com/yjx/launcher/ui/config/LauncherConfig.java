@@ -6,10 +6,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 启动器自身配置：当前使用的游戏目录。
+ * 启动器自身配置：游戏目录 + 上次选中的版本。
  *
  * <p>配置写在 {@code ~/.ylauncher/launcher.properties}，UTF-8 明文 {@code key=value}
  * （刻意不走 {@link java.util.Properties} 的 ISO-8859-1 转义，含中文的目录不会乱码）。</p>
@@ -22,6 +25,7 @@ public final class LauncherConfig {
     private static final String CONFIG_DIR = ".ylauncher";
     private static final String CONFIG_FILE = "launcher.properties";
     private static final String KEY_GAME_DIR = "gameDir";
+    private static final String KEY_SELECTED_VERSION = "selectedVersion";
     private static final String SYSTEM_PROPERTY = "ylauncher.gameDir";
 
     private LauncherConfig() {
@@ -37,51 +41,95 @@ public final class LauncherConfig {
                 .toAbsolutePath().normalize();
     }
 
-    /** 配置里记录的游戏目录；没有配置、读取失败或路径不存在时返回 null。 */
-    public static Path savedGameDir() {
+    // ===== 通用 key/value 读写（保留未知键，避免相互覆盖）=====
+
+    private static Map<String, String> readAll() {
+        Map<String, String> map = new LinkedHashMap<>();
         Path config = configPath();
         if (!Files.isRegularFile(config)) {
-            return null;
+            return map;
         }
         try {
-            List<String> lines = Files.readAllLines(config, StandardCharsets.UTF_8);
-            for (String raw : lines) {
+            for (String raw : Files.readAllLines(config, StandardCharsets.UTF_8)) {
                 String line = raw.strip();
                 if (line.isEmpty() || line.startsWith("#")) {
                     continue;
                 }
                 int eq = line.indexOf('=');
-                if (eq <= 0 || !KEY_GAME_DIR.equals(line.substring(0, eq).strip())) {
+                if (eq <= 0) {
                     continue;
                 }
-                String value = line.substring(eq + 1).strip();
-                if (value.isEmpty()) {
-                    return null;
-                }
-                Path path = Paths.get(value);
-                return Files.isDirectory(path) ? path.toAbsolutePath().normalize() : null;
+                map.put(line.substring(0, eq).strip(), line.substring(eq + 1).strip());
             }
-        } catch (IOException | RuntimeException e) {
-            return null;
+        } catch (IOException | RuntimeException ignored) {
+            // 读不出来当作空配置
         }
-        return null;
+        return map;
     }
 
-    /** 记录游戏目录；写入失败只影响下次启动，不打扰调用方。 */
+    private static void writeAll(Map<String, String> map) {
+        List<String> lines = new ArrayList<>();
+        lines.add("# YLauncher 启动器配置（UTF-8）");
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            if (e.getValue() != null && !e.getValue().isBlank()) {
+                lines.add(e.getKey() + "=" + e.getValue());
+            }
+        }
+        try {
+            Path config = configPath();
+            Files.createDirectories(config.getParent());
+            Files.writeString(config, String.join("\n", lines) + "\n", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        } catch (IOException | RuntimeException ignored) {
+            // 写不进去时本次会话照常工作，只是下次启动会丢
+        }
+    }
+
+    private static void put(String key, String value) {
+        Map<String, String> map = readAll();
+        if (value == null || value.isBlank()) {
+            map.remove(key);
+        } else {
+            map.put(key, value);
+        }
+        writeAll(map);
+    }
+
+    // ===== 游戏目录 =====
+
+    /** 配置里记录的游戏目录；没有配置、读取失败或路径不存在时返回 null。 */
+    public static Path savedGameDir() {
+        String value = readAll().get(KEY_GAME_DIR);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            Path path = Paths.get(value);
+            return Files.isDirectory(path) ? path.toAbsolutePath().normalize() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 记录游戏目录；写入失败只影响下次启动。 */
     public static void saveGameDir(Path dir) {
         if (dir == null) {
             return;
         }
-        Path config = configPath();
-        String content = "# YLauncher 启动器配置（UTF-8）\n"
-                + KEY_GAME_DIR + "=" + dir.toAbsolutePath().normalize() + "\n";
-        try {
-            Files.createDirectories(config.getParent());
-            Files.writeString(config, content, StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-        } catch (IOException | RuntimeException ignored) {
-            // 配置写不进去时本次会话仍然用新目录，只是下次启动会回退
-        }
+        put(KEY_GAME_DIR, dir.toAbsolutePath().normalize().toString());
+    }
+
+    // ===== 上次选中的版本 =====
+
+    /** 上次启动时选中的版本 id；没有记录返回 null。 */
+    public static String savedSelectedVersion() {
+        String v = readAll().get(KEY_SELECTED_VERSION);
+        return (v == null || v.isBlank()) ? null : v;
+    }
+
+    /** 记住用户选中的版本，下次打开自动选中它。 */
+    public static void saveSelectedVersion(String versionId) {
+        put(KEY_SELECTED_VERSION, versionId);
     }
 
     /**

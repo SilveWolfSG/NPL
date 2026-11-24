@@ -56,13 +56,19 @@ public final class AppShell extends BorderPane {
                 home.reload();
             }
         });
+        launchBar.setOnTerminate(controller::terminate);
         account.setOnChooseGameDir(this::switchGameDir);
         account.bindChooseGameDirDisabled(launchBar.busyProperty());
     }
 
-    /** 首次进入：读本地已安装版本。 */
+    /** 首次进入：读本地已安装版本，并恢复上次选中的版本。 */
     public void start() {
-        home.reload();
+        String saved = LauncherConfig.savedSelectedVersion();
+        if (saved != null && !saved.isBlank()) {
+            home.reloadThenSelect(saved);
+        } else {
+            home.reload();
+        }
     }
 
     public LaunchBar launchBar() {
@@ -101,6 +107,10 @@ public final class AppShell extends BorderPane {
     private void onSelectionChanged(LauncherService.InstalledVersion version) {
         if (!launchBar.isBusy()) {
             launchBar.setStatus(statusFor(version));
+        }
+        // 记住选择，下次打开启动器直接回到这个版本
+        if (version != null) {
+            LauncherConfig.saveSelectedVersion(version.id());
         }
     }
 

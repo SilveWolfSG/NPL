@@ -67,6 +67,9 @@ public final class LaunchController implements AutoCloseable {
     private final AtomicLong lastProgressAt = new AtomicLong();
     private final AtomicBoolean busy = new AtomicBoolean();
 
+    /** 当前运行中的游戏进程，供「终止游戏」使用。 */
+    private volatile Process gameProcess;
+
     private volatile Path gameDir;
     private volatile LauncherService service;
 
@@ -305,6 +308,7 @@ public final class LaunchController implements AutoCloseable {
                 // 启动成功后保持「运行中」状态，直到进程真正退出。
                 // 之前这里直接 showFinished，会把状态刷回「点击启动」，导致用户以为没启动而重复点击。
                 gameStarted = true;
+                gameProcess = process;
                 fxIf(gen, () -> ui.showRunning("游戏运行中 (pid=" + process.pid()
                         + ") · 窗口出现可能需要十几秒，请稍候"));
                 watchGame(process, ui, gen);
@@ -330,10 +334,48 @@ public final class LaunchController implements AutoCloseable {
                 return;
             }
             busy.set(false);
+            gameProcess = null;
             fxIf(gen, () -> ui.showFinished("游戏已退出（退出码 " + code + "）", true));
         }, "ylauncher-game-watch");
         watcher.setDaemon(true);
         watcher.start();
+    }
+
+    /**
+     * 终止当前运行中的游戏：先温和 destroy，3 秒内没退就强杀。
+     * 可以在 JavaFX 线程直接调用（耗时部分丢到独立线程）。
+     */
+    public void terminate() {
+        Process p = gameProcess;
+        if (p == null || !p.isAlive()) {
+            gameProcess = null;
+            return;
+        }
+        try {
+            // 销毁子进程树：Minecraft 由 java.exe 直接拉起，destroy 即可
+            p.descendants().forEach(ProcessHandle::destroy);
+        } catch (Exception ignored) {
+            // 拿不到子进程也无所谓，直接 destroy 主进程
+        }
+        p.destroy();
+        Thread killer = new Thread(() -> {
+            try {
+                if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                    p.destroyForcibly();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                p.destroyForcibly();
+            }
+        }, "ylauncher-game-killer");
+        killer.setDaemon(true);
+        killer.start();
+    }
+
+    /** 当前是否有游戏正在运行。 */
+    public boolean isGameRunning() {
+        Process p = gameProcess;
+        return p != null && p.isAlive();
     }
 
     /** 通用安装监听器：阶段名翻译成中文，进度走 100ms 节流。 */

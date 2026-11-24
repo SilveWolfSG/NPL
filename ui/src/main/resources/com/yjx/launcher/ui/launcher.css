@@ -799,3 +799,23 @@
 .progress-indicator {
     -fx-progress-color: #4f8cff;
 }
+
+/* 终止 / 取消按钮：任务进行中出现，游戏跑起来后变成「终止游戏」 */
+.terminate-button {
+    -fx-background-color: rgba(214, 69, 69, 0.88);
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-padding: 8 18;
+    -fx-background-radius: 9;
+    -fx-cursor: hand;
+}
+
+.terminate-button:hover {
+    -fx-background-color: rgba(232, 82, 82, 0.98);
+}
+
+.terminate-button:pressed {
+    -fx-background-color: rgba(180, 52, 52, 1);
+}
+
