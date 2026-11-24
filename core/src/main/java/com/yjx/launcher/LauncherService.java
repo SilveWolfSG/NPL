@@ -1,11 +1,15 @@
 package com.yjx.launcher;
 
+import com.yjx.launcher.dep.LibraryResolver;
+import com.yjx.launcher.env.FeatureSet;
+import com.yjx.launcher.env.SystemEnvironment;
 import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.launch.LaunchBuilder;
 import com.yjx.launcher.env.JavaRuntimeResolver;
 import com.yjx.launcher.loader.LoaderService;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
+import com.yjx.launcher.loader.VersionMerger;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.model.VersionManifest;
 import com.yjx.launcher.net.Http;
@@ -251,10 +255,106 @@ public final class LauncherService implements AutoCloseable {
 
         LaunchBuilder builder = new LaunchBuilder(paths);
         String javaPath = runtime.javaExe().toString();
+        Path gameDir = resolveGameDir(installed.versionId());
         List<String> command = builder.buildCommand(installed,
                 LaunchBuilder.OfflineAccount.of(username),
-                new LaunchBuilder.LaunchOptions(javaPath, maxMemoryMb, 854, 480, "YLauncher", ""));
-        return builder.launch(command, paths.root());
+                new LaunchBuilder.LaunchOptions(javaPath, maxMemoryMb, 854, 480, "YLauncher", ""),
+                gameDir);
+        return builder.launch(command, gameDir);
+    }
+
+    /**
+     * 版本隔离（对齐 PCL 的行为）：
+     * 加载器版本或有独立实例数据的版本，用 versions/&lt;id&gt;/ 作为游戏目录，
+     * 从而使用该目录自己的 options.txt / saves / mods / config；
+     * 纯原版沿用 .minecraft 根目录。
+     *
+     * <p>不这么做的话，启动 modded 版本会读到根目录的 options.txt（常见是英文），
+     * 而且看不到玩家原有的存档与模组。</p>
+     */
+    private Path resolveGameDir(String versionId) {
+        Path dir = paths.versionDir(versionId);
+        boolean hasInstanceData = Files.isRegularFile(dir.resolve("options.txt"))
+                || Files.isDirectory(dir.resolve("saves"))
+                || Files.isDirectory(dir.resolve("mods"))
+                || Files.isDirectory(dir.resolve("config"));
+        boolean modded = parseInstalled(versionId).loaderType() != null;
+        if (hasInstanceData || modded) {
+            try {
+                Files.createDirectories(dir);
+            } catch (IOException ignored) {
+                // 建不出来就退回根目录
+                return paths.root();
+            }
+            return dir;
+        }
+        return paths.root();
+    }
+
+    /**
+     * 启动一个<b>已安装</b>的版本：只做本地解析，不下载、不校验 SHA1。
+     *
+     * <p>「已安装版本直接启动」走这条快路径。之前的做法是每次都跑完整 install，
+     * 会遍历数千个 assets 与依赖逐个算 SHA1，表现为「每次点启动都在下一堆东西」。</p>
+     */
+    public Process launchInstalled(String versionId, String username, int maxMemoryMb) throws Exception {
+        Path jsonPath = paths.versionJson(versionId);
+        if (!Files.isRegularFile(jsonPath)) {
+            throw new IOException("未安装该版本: " + versionId);
+        }
+        VersionJson json = source.gson().fromJson(Files.readString(jsonPath), VersionJson.class);
+        if (json == null) {
+            throw new IOException("版本 JSON 解析失败: " + jsonPath);
+        }
+
+        // 未合并的加载器版本（例如从 PCL 目录导入的）先就地合并，不产生下载
+        if (json.inheritsFrom != null) {
+            Path parentPath = paths.versionJson(json.inheritsFrom);
+            if (!Files.isRegularFile(parentPath)) {
+                throw new IOException("父版本 " + json.inheritsFrom + " 未安装，无法启动");
+            }
+            VersionJson parent = source.gson().fromJson(Files.readString(parentPath), VersionJson.class);
+            json = VersionMerger.merge(json, parent);
+        }
+
+        SystemEnvironment env = SystemEnvironment.detect();
+        FeatureSet features = FeatureSet.defaults().set("has_custom_resolution", true);
+        LibraryResolver.Resolved resolved = LibraryResolver.resolve(json, paths, env, features);
+
+        List<Path> classpath = new ArrayList<>(resolved.classpath());
+        Path clientJar = locateClientJar(versionId, json);
+        classpath.add(clientJar);
+
+        List<Path> missing = new ArrayList<>();
+        for (Path p : classpath) {
+            if (!Files.isRegularFile(p)) {
+                missing.add(p);
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new IOException("缺少 " + missing.size() + " 个文件（如 " + missing.get(0).getFileName()
+                    + "），请重新安装该版本");
+        }
+
+        Installer.Installed installed = new Installer.Installed(versionId, json, clientJar, classpath,
+                paths.natives(versionId), 0, 0);
+        return launch(installed, username, maxMemoryMb);
+    }
+
+    /** 定位客户端 jar：优先本版本目录；加载器版本沿用父版本的 jar。 */
+    private Path locateClientJar(String versionId, VersionJson json) {
+        Path own = paths.versionJar(versionId);
+        if (Files.isRegularFile(own)) {
+            return own;
+        }
+        String owner = json.clientVersion;
+        if (owner != null && !owner.isBlank() && !owner.equals(versionId)) {
+            Path parentJar = paths.versionJar(owner);
+            if (Files.isRegularFile(parentJar)) {
+                return parentJar;
+            }
+        }
+        return own;
     }
 
     /** 本机可用的 Java 运行时（供 UI 展示 / 诊断）。 */

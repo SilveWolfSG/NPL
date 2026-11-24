@@ -55,11 +55,22 @@ public final class LaunchBuilder {
     public List<String> buildCommand(Installer.Installed installed,
                                      OfflineAccount account,
                                      LaunchOptions options) {
+        return buildCommand(installed, account, options, paths.root());
+    }
+
+    /**
+     * @param gameDir 实际作为 --gameDir 的目录。加载器版本走「版本隔离」，
+     *                指向 versions/&lt;id&gt;/，隔离各自的存档、模组与设置。
+     */
+    public List<String> buildCommand(Installer.Installed installed,
+                                     OfflineAccount account,
+                                     LaunchOptions options,
+                                     Path gameDir) {
         VersionJson json = installed.version();
         FeatureSet features = FeatureSet.defaults()
                 .set("has_custom_resolution", options.width() > 0 && options.height() > 0);
 
-        Map<String, String> vars = buildVariables(installed, account, options);
+        Map<String, String> vars = buildVariables(installed, account, options, gameDir);
         List<String> cmd = new ArrayList<>();
         cmd.add(options.javaPath());
 
@@ -85,7 +96,8 @@ public final class LaunchBuilder {
 
     private Map<String, String> buildVariables(Installer.Installed installed,
                                                OfflineAccount account,
-                                               LaunchOptions options) {
+                                               LaunchOptions options,
+                                               Path gameDir) {
         VersionJson json = installed.version();
         Map<String, String> vars = new HashMap<>();
 
@@ -100,7 +112,7 @@ public final class LaunchBuilder {
         // 版本与目录
         vars.put("version_name", installed.versionId());
         vars.put("version_type", options.versionType());
-        vars.put("game_directory", paths.root().toString());
+        vars.put("game_directory", gameDir.toString());
         vars.put("assets_root", paths.assets().toString());
         vars.put("assets_index_name", json.assetIndex == null ? "legacy" : json.assetIndex.id);
         vars.put("library_directory", paths.libraries().toString());

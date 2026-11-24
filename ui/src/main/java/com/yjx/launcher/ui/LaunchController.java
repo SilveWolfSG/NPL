@@ -289,27 +289,18 @@ public final class LaunchController implements AutoCloseable {
             boolean gameStarted = false;
             try {
                 Files.createDirectories(dir);
-                Installer.Installed installed = svc.install(versionId, listener(ui, gen, stageText));
-
-                // Java 大版本校验：core 会自动挑选满足要求的 JRE，这里只检查本机是否存在。
-                int required = LauncherService.requiredJavaOf(installed);
-                if (required > 0) {
-                    var runtimes = svc.availableRuntimes();
-                    boolean hasRuntime = runtimes.stream().anyMatch(r -> r.majorVersion() >= required);
-                    if (!hasRuntime) {
-                        String available = runtimes.stream()
-                                .map(r -> "Java " + r.majorVersion())
-                                .distinct()
-                                .reduce((x, y) -> x + "/" + y)
-                                .orElse("无");
-                        fxIf(gen, () -> ui.showFinished("该版本需要 Java " + required + "，但本机只有 " + available
-                                + "，已跳过启动（游戏已下载完成）", true));
-                        return;
-                    }
+                Process process;
+                if (svc.isInstalled(versionId)) {
+                    // 快路径：已安装版本直接启动。
+                    // 之前这里无脑走 svc.install()，每次都要遍历数千个 assets 与依赖算 SHA1 校验，
+                    // 表现为「每次点启动都在下一堆东西」。
+                    fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数…"));
+                    process = svc.launchInstalled(versionId, username, memoryMb);
+                } else {
+                    Installer.Installed installed = svc.install(versionId, listener(ui, gen, stageText));
+                    fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));
+                    process = svc.launch(installed, username, memoryMb);
                 }
-
-                fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));
-                Process process = svc.launch(installed, username, memoryMb);
 
                 // 启动成功后保持「运行中」状态，直到进程真正退出。
                 // 之前这里直接 showFinished，会把状态刷回「点击启动」，导致用户以为没启动而重复点击。
