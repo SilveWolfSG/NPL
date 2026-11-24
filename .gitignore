@@ -26,3 +26,6 @@ _*.png
 _commitmsg.txt
 ui-preview.png
 ui/preview-*.png
+
+# 打包产物（jpackage 生成的绿色版，138MB，不入库）
+dist/
