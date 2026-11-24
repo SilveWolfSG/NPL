@@ -68,6 +68,8 @@ public class LauncherApp extends Application {
             PreviewCapture.runSwitch(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.popupEnabled()) {
             PreviewCapture.runPopupTest(stage, shell, PreviewCapture.outputDir());
+        } else if (PreviewCapture.resetThemeEnabled()) {
+            PreviewCapture.runThemeReset(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.enabled()) {
             PreviewCapture.run(stage, shell, PreviewCapture.outputDir());
         }

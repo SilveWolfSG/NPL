@@ -27,6 +27,7 @@ public final class LauncherConfig {
     private static final String KEY_GAME_DIR = "gameDir";
     private static final String KEY_SELECTED_VERSION = "selectedVersion";
     private static final String KEY_MEMORY = "memoryMb";
+    private static final String KEY_THEME = "themeColor";
     private static final String SYSTEM_PROPERTY = "ylauncher.gameDir";
 
     private LauncherConfig() {
@@ -147,6 +148,24 @@ public final class LauncherConfig {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    // ===== 左栏主题色 =====
+
+    /** 配置里的主题色（#RRGGBB）；没有配置返回 null。 */
+    public static String themeColor() {
+        String value = readAll().get(KEY_THEME);
+        return (value == null || value.isBlank()) ? null : value.strip();
+    }
+
+    /** 记录主题色；传 null 表示清掉（回到默认配色）。 */
+    public static void saveThemeColor(String hex) {
+        put(KEY_THEME, hex);
+    }
+
+    /** 恢复默认配色：删掉 themeColor 键，其他键（gameDir/selectedVersion/memoryMb）保持不动。 */
+    public static void clearThemeColor() {
+        put(KEY_THEME, null);
     }
 
     /** 记录最大内存（MB）；写入失败只影响下次启动。 */

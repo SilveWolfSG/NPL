@@ -22,7 +22,8 @@
 
 /* ===== 左侧栏（账号 + 启动区 + 版本选择，固定 360px） ===== */
 .account-pane {
-    -fx-background-color: rgba(13, 16, 22, 0.88);
+    /* 左栏纯色不透明；实际颜色由 LauncherTheme 通过内联样式覆盖 */
+    -fx-background-color: #12141A;
     -fx-padding: 20 24 16 24;
     -fx-spacing: 10;
     -fx-border-color: transparent rgba(255, 255, 255, 0.08) transparent transparent;
@@ -860,4 +861,119 @@
     -fx-border-color: rgba(255, 255, 255, 0.06);
     -fx-border-radius: 12;
     -fx-padding: 22;
+}
+/* ===== 左栏浅色主题：用户选了浅色底时，文字/边框自动转深色 ===== */
+.account-pane.light-sidebar .account-name {
+    -fx-text-fill: #10131a;
+}
+
+.account-pane.light-sidebar .section-hint {
+    -fx-text-fill: #3d4657;
+}
+
+.account-pane.light-sidebar .footnote {
+    -fx-text-fill: #4a5362;
+}
+
+.account-pane.light-sidebar .game-dir-value {
+    -fx-text-fill: #2f3846;
+}
+
+.account-pane.light-sidebar .mode-tag-disabled {
+    -fx-background-color: rgba(0, 0, 0, 0.08);
+    -fx-text-fill: #4a5362;
+}
+
+.account-pane.light-sidebar .mode-tag-active {
+    -fx-background-color: rgba(22, 163, 74, 0.18);
+    -fx-text-fill: #15803d;
+}
+
+.account-pane.light-sidebar .ghost-button,
+.account-pane.light-sidebar .settings-entry {
+    -fx-text-fill: #1b2433;
+    -fx-border-color: rgba(0, 0, 0, 0.32);
+}
+
+.account-pane.light-sidebar .ghost-button:hover,
+.account-pane.light-sidebar .settings-entry:hover {
+    -fx-text-fill: #0b0f16;
+    -fx-border-color: #33507f;
+}
+
+.account-pane.light-sidebar .version-option {
+    -fx-background-color: rgba(255, 255, 255, 0.45);
+    -fx-border-color: transparent;
+}
+
+.account-pane.light-sidebar .version-option:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.75);
+    -fx-border-color: rgba(0, 0, 0, 0.30);
+}
+
+.account-pane.light-sidebar .version-option-selected {
+    -fx-background-color: rgba(255, 255, 255, 0.90);
+    -fx-border-color: #33507f;
+}
+
+.account-pane.light-sidebar .version-option-name {
+    -fx-text-fill: #10131a;
+}
+
+.account-pane.light-sidebar .version-option-check {
+    -fx-text-fill: #15803d;
+}
+
+.account-pane.light-sidebar .status-title {
+    -fx-text-fill: #10131a;
+}
+
+.account-pane.light-sidebar .status-version {
+    -fx-text-fill: #2d4a77;
+}
+
+.account-pane.light-sidebar .status-key {
+    -fx-text-fill: #4a5362;
+}
+
+.account-pane.light-sidebar .status-value {
+    -fx-text-fill: #1b2433;
+}
+
+.account-pane.light-sidebar .status-progress > .track {
+    -fx-background-color: rgba(0, 0, 0, 0.16);
+}
+
+/* ===== 主题颜色选择（设置面板） ===== */
+.theme-picker {
+    -fx-background-color: rgba(14, 18, 24, 0.9);
+    -fx-background-radius: 8;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 8;
+    -fx-padding: 2 6 2 6;
+    -fx-cursor: hand;
+}
+
+.theme-picker .label {
+    -fx-text-fill: #e8ecf3;
+}
+
+.theme-picker .arrow {
+    -fx-background-color: #9aa4b4;
+}
+
+.theme-swatch {
+    -fx-background-radius: 7;
+    -fx-border-radius: 7;
+    -fx-border-color: rgba(255, 255, 255, 0.22);
+    -fx-min-width: 36;
+    -fx-min-height: 24;
+    -fx-max-width: 36;
+    -fx-max-height: 24;
+    -fx-padding: 0;
+    -fx-cursor: hand;
+}
+
+.theme-swatch:hover {
+    -fx-border-color: #4f8cff;
 }

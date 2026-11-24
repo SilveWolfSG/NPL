@@ -2,6 +2,7 @@ package com.yjx.launcher.ui;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.ui.config.LauncherConfig;
+import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
 import com.yjx.launcher.ui.view.LaunchBar;
@@ -10,6 +11,7 @@ import com.yjx.launcher.ui.view.VersionSettingsPage;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.scene.Node;
+import javafx.scene.paint.Color;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 
@@ -37,6 +39,7 @@ public final class AppShell extends StackPane {
     private final BorderPane layout = new BorderPane();
     private final BooleanProperty busyAll = new SimpleBooleanProperty(false);
 
+    private Color themeColor = LauncherTheme.DEFAULT_COLOR;
     private List<LauncherService.InstalledVersion> installed = List.of();
     private LauncherService.InstalledVersion selected;
     private String pendingSelectId;
@@ -94,6 +97,11 @@ public final class AppShell extends StackPane {
         account.setGameDir(controller.gameDir().toString());
         settings.setGameDir(controller.gameDir().toString());
         settings.setMemoryMb(controller.memoryMb());
+
+        // 主题色：启动时读配置应用到左栏（没有配置就用默认深灰）
+        settings.setOnThemeColorChanged(this::onThemeChosen);
+        settings.setOnResetTheme(this::onThemeReset);
+        applyTheme(LauncherTheme.fromHex(LauncherConfig.themeColor()));
 
         showHome();
         updateBusy();
@@ -228,6 +236,29 @@ public final class AppShell extends StackPane {
         busyAll.set(busy);
         settings.setGameDirSwitchEnabled(!busy);
         updateBottomBar();
+    }
+
+    // ===== 主题颜色 =====
+
+    /** 应用左栏主题色（只改界面，不写配置）。 */
+    public void applyTheme(Color color) {
+        themeColor = color == null ? LauncherTheme.DEFAULT_COLOR : color;
+        account.applyTheme(themeColor);
+        settings.setThemeColor(themeColor);
+    }
+
+    public Color themeColor() {
+        return themeColor;
+    }
+
+    private void onThemeChosen(Color color) {
+        applyTheme(color);
+        LauncherConfig.saveThemeColor(LauncherTheme.toHex(themeColor));
+    }
+
+    private void onThemeReset() {
+        applyTheme(LauncherTheme.DEFAULT_COLOR);
+        LauncherConfig.clearThemeColor();
     }
 
     // ===== 设置面板 =====

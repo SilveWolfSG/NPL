@@ -58,6 +58,33 @@ public final class PreviewCapture {
         return Path.of(System.getProperty(PROPERTY));
     }
 
+    /** 主题重置验证模式：启动时确认主题色已恢复，再点「恢复默认配色」清掉配置键。 */
+    public static boolean resetThemeEnabled() {
+        return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.resetTheme"));
+    }
+
+    public static void runThemeReset(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        after(2600, () -> {
+            log("重启后主题色: " + LauncherConfig.themeColor() + "，左栏主题=" + shell.themeColor());
+            snapshot(stage, dir.resolve("preview-theme-persisted.png"));
+            shell.openSettings();
+            after(800, () -> {
+                shell.settingsOverlay().resetTheme();
+                log("恢复默认后 themeColor=" + LauncherConfig.themeColor());
+                shell.closeSettings();
+                after(500, () -> {
+                    snapshot(stage, dir.resolve("preview-theme-reset.png"));
+                    log("主题重置验证完成，退出");
+                    finish();
+                });
+            });
+        });
+    }
     /** 浮层验证：左栏版本列表展开 + 版本设置页。 */
     public static void runPopupTest(Stage stage, AppShell shell, Path dir) {
         try {
@@ -114,9 +141,11 @@ public final class PreviewCapture {
             log("创建输出目录失败: " + e.getMessage());
         }
         log("预览模式启动，截图输出到 " + dir);
+        log("启动主题色: " + LauncherConfig.themeColor());
 
         after(2800, () -> {
             log("启动后选中: " + describe(shell.selectedVersion()));
+            snapshot(stage, dir.resolve("preview-home4.png"));
             snapshot(stage, dir.resolve("preview-home3.png"));
             snapshot(stage, dir.resolve("preview-home.png"));
 
@@ -152,14 +181,22 @@ public final class PreviewCapture {
                                 "", "", javafx.scene.input.KeyCode.ESCAPE, false, false, false, false);
                         stage.getScene().getRoot().fireEvent(esc);
                         log("ESC 后设置面板 isOpen=" + shell.settingsOverlay().isOpen());
-                        shell.closeSettings();
 
-                        // ===== 版本设置页 =====
-                        shell.openVersionSettings();
-                        after(900, () -> {
-                            snapshot(stage, dir.resolve("preview-version-settings.png"));
-                            shell.showHome();
-                            after(500, () -> runLaunchSequence(stage, shell, dir));
+                        // ===== 主题颜色：换一个明显不同的颜色，验证立即生效 + 写配置 =====
+                        shell.openSettings();
+                        shell.settingsOverlay().selectThemeColor(javafx.scene.paint.Color.web("#3B2A5A"));
+                        log("主题色已写入配置: " + LauncherConfig.themeColor());
+                        shell.closeSettings();
+                        after(500, () -> {
+                            snapshot(stage, dir.resolve("preview-theme.png"));
+
+                            // ===== 版本设置页 =====
+                            shell.openVersionSettings();
+                            after(900, () -> {
+                                snapshot(stage, dir.resolve("preview-version-settings.png"));
+                                shell.showHome();
+                                after(500, () -> runLaunchSequence(stage, shell, dir));
+                            });
                         });
                     });
                 });

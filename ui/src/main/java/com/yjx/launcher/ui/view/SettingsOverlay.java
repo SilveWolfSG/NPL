@@ -1,11 +1,14 @@
 package com.yjx.launcher.ui.view;
 
+import com.yjx.launcher.ui.config.LauncherTheme;
 import javafx.event.EventHandler;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
+import javafx.scene.control.ColorPicker;
 import javafx.scene.control.Label;
 import javafx.scene.control.Separator;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
@@ -13,6 +16,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.Window;
 
@@ -24,7 +28,8 @@ import java.util.function.Consumer;
 /**
  * 设置面板：整窗浮层（不是独立窗口，方便截图与 ESC 关闭）。
  *
- * <p>包含三块：背景（更换 / 恢复默认，逻辑仍由 {@code BackgroundManager} 负责）、
+ * <p>包含四块：背景（更换 / 恢复默认，逻辑仍由 {@code BackgroundManager} 负责）、
+ * 主题颜色（左栏底色，ColorPicker + 预设色块，浅色自动换深色文字）、
  * 游戏目录（只读展示 + 切换）、内存（-Xmx，写回 LaunchController 并持久化）。
  * 点击遮罩、按 ESC 或点「关闭」都会收起。</p>
  */
@@ -41,7 +46,13 @@ public final class SettingsOverlay extends StackPane {
     private final Button resetBackground = new Button("恢复默认背景");
     private final Button applyMemory = new Button("应用");
 
+    private final ColorPicker themePicker = new ColorPicker(LauncherTheme.DEFAULT_COLOR);
+    private final Button resetThemeButton = new Button("恢复默认配色");
+    private final HBox themePresets = new HBox(8);
+    private final Label themeHint = new Label("左栏底色，选浅色时文字会自动变成深色");
+
     private Path currentGameDir;
+    private boolean syncingTheme;
     private Runnable onClose = () -> {
     };
     private Consumer<Path> onGameDirChosen = path -> {
@@ -51,6 +62,10 @@ public final class SettingsOverlay extends StackPane {
     private Runnable onChangeBackground = () -> {
     };
     private Runnable onResetBackground = () -> {
+    };
+    private Consumer<Color> onThemeColorChanged = color -> {
+    };
+    private Runnable onResetTheme = () -> {
     };
 
     private final EventHandler<KeyEvent> escHandler = event -> {
@@ -105,6 +120,36 @@ public final class SettingsOverlay extends StackPane {
         backgroundHint.setWrapText(true);
         backgroundHint.setMaxWidth(460);
 
+        // ----- 主题颜色 -----
+        Label themeTitle = new Label("主题颜色");
+        themeTitle.getStyleClass().add("settings-section-title");
+
+        themePicker.getStyleClass().add("theme-picker");
+        themePicker.setOnAction(e -> {
+            if (!syncingTheme) {
+                applyThemeChoice(themePicker.getValue());
+            }
+        });
+        resetThemeButton.getStyleClass().add("ghost-button");
+        resetThemeButton.setOnAction(e -> resetTheme());
+        HBox themeRow = new HBox(10, themePicker, resetThemeButton);
+        themeRow.setAlignment(Pos.CENTER_LEFT);
+
+        for (String hex : LauncherTheme.PRESET_HEX) {
+            Button swatch = new Button();
+            swatch.getStyleClass().add("theme-swatch");
+            swatch.setStyle("-fx-background-color: " + hex + ";");
+            swatch.setTooltip(new Tooltip(hex));
+            Color preset = LauncherTheme.fromHex(hex);
+            swatch.setOnAction(e -> selectThemeColor(preset));
+            themePresets.getChildren().add(swatch);
+        }
+        themePresets.setAlignment(Pos.CENTER_LEFT);
+
+        themeHint.getStyleClass().add("settings-hint");
+        themeHint.setWrapText(true);
+        themeHint.setMaxWidth(460);
+
         // ----- 游戏目录 -----
         Label gameDirTitle = new Label("游戏目录");
         gameDirTitle.getStyleClass().add("settings-section-title");
@@ -148,6 +193,8 @@ public final class SettingsOverlay extends StackPane {
                 separator(),
                 backgroundTitle, backgroundRow, backgroundHint,
                 separator(),
+                themeTitle, themeRow, themePresets, themeHint,
+                separator(),
                 gameDirTitle, gameDirRow, gameDirHint,
                 separator(),
                 memoryTitle, memoryRow, memoryHint);
@@ -190,6 +237,47 @@ public final class SettingsOverlay extends StackPane {
         } : action;
     }
 
+    public void setOnThemeColorChanged(Consumer<Color> action) {
+        this.onThemeColorChanged = action == null ? color -> {
+        } : action;
+    }
+
+    public void setOnResetTheme(Runnable action) {
+        this.onResetTheme = action == null ? () -> {
+        } : action;
+    }
+
+    /** 同步当前主题色到选择器（不触发回调，避免启动时反复写配置）。 */
+    public void setThemeColor(Color color) {
+        syncingTheme = true;
+        try {
+            themePicker.setValue(color == null ? LauncherTheme.DEFAULT_COLOR : color);
+        } finally {
+            syncingTheme = false;
+        }
+    }
+
+    public Color themeColor() {
+        return themePicker.getValue();
+    }
+
+    /** 选中一个主题色：预设色块、ColorPicker、预览脚本都走这里，立即生效。 */
+    public void selectThemeColor(Color color) {
+        applyThemeChoice(color == null ? LauncherTheme.DEFAULT_COLOR : color);
+    }
+
+    /** 恢复默认配色（删配置键由外层负责）。 */
+    public void resetTheme() {
+        setThemeColor(LauncherTheme.DEFAULT_COLOR);
+        themeHint.setText("已恢复默认配色 " + LauncherTheme.DEFAULT_HEX);
+        onResetTheme.run();
+    }
+
+    private void applyThemeChoice(Color color) {
+        setThemeColor(color);
+        themeHint.setText("已应用 " + LauncherTheme.toHex(color));
+        onThemeColorChanged.accept(color);
+    }
     public void setGameDir(String path) {
         gameDirValue.setText(path);
         if (path != null && !path.isBlank()) {
@@ -224,6 +312,7 @@ public final class SettingsOverlay extends StackPane {
             getScene().addEventFilter(KeyEvent.KEY_PRESSED, escHandler);
         }
         memoryHint.setText("单位 MB（-Xmx），下次启动游戏生效");
+        themeHint.setText("左栏底色，选浅色时文字会自动变成深色");
     }
 
     public void close() {

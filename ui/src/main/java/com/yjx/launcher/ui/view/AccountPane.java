@@ -1,6 +1,7 @@
 package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
+import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.LaunchController;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
@@ -19,6 +20,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
 
 import java.util.List;
 import java.util.function.Consumer;
@@ -241,6 +243,18 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         row.setAlignment(Pos.CENTER_LEFT);
         row.getStyleClass().add("status-row");
         return row;
+    }
+
+    // ===== 主题 =====
+
+    /** 应用左栏主题色（纯色不透明）；浅色底自动切深色文字，保证任何选色下都看得清。 */
+    public void applyTheme(Color color) {
+        Color target = color == null ? LauncherTheme.DEFAULT_COLOR : color;
+        setStyle("-fx-background-color: " + LauncherTheme.toHex(target) + ";");
+        getStyleClass().remove("light-sidebar");
+        if (LauncherTheme.prefersDarkText(target)) {
+            getStyleClass().add("light-sidebar");
+        }
     }
 
     // ===== 外部接线 =====
