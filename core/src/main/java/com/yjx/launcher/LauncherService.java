@@ -3,6 +3,9 @@ package com.yjx.launcher;
 import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.launch.LaunchBuilder;
 import com.yjx.launcher.env.JavaRuntimeResolver;
+import com.yjx.launcher.loader.LoaderService;
+import com.yjx.launcher.loader.LoaderType;
+import com.yjx.launcher.loader.LoaderVersion;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.model.VersionManifest;
 import com.yjx.launcher.net.Http;
@@ -30,8 +33,7 @@ public final class LauncherService implements AutoCloseable {
     }
 
     /** 进度回调。 */
-    public interface Listener {
-        void onStage(String stage, String detail);
+    public interface Listener {        void onStage(String stage, String detail);
 
         void onProgress(int done, int total, String current);
     }
@@ -49,11 +51,13 @@ public final class LauncherService implements AutoCloseable {
     private final LauncherPaths paths;
     private final Http http;
     private final MojangSource source;
+    private final LoaderService loaderService;
 
     public LauncherService(Path root) {
         this.paths = new LauncherPaths(root);
         this.http = new Http();
         this.source = new MojangSource(http);
+        this.loaderService = new LoaderService(http);
     }
 
     public LauncherPaths paths() {
@@ -100,11 +104,71 @@ public final class LauncherService implements AutoCloseable {
         return Files.isRegularFile(paths.versionJson(versionId));
     }
 
-    /** 安装（下载）指定版本。 */
+    /** 安装（下载）指定版本；本地已有该版本（含加载器版本）时直接走本地 JSON。 */
     public Installer.Installed install(String versionId, Listener listener) throws Exception {
         Listener cb = listener == null ? NOOP : listener;
         try (Installer installer = new Installer(paths)) {
-            return installer.install(versionId, new Installer.Listener() {
+            Installer.Listener adapter = new Installer.Listener() {
+                @Override
+                public void onStage(String stage, String detail) {
+                    cb.onStage(stage, detail);
+                }
+
+                @Override
+                public void onProgress(int done, int total, String current) {
+                    cb.onProgress(done, total, current);
+                }
+            };
+            if (isInstalled(versionId)) {
+                return installer.installLocal(versionId, adapter);
+            }
+            return installer.install(versionId, adapter);
+        }
+    }
+
+    /** 已安装版本。loaderType 为 null 表示原版。 */
+    public record InstalledVersion(String id,
+                                   String mcVersion,
+                                   LoaderType loaderType,
+                                   String loaderVersion) {
+        public boolean isVanilla() {
+            return loaderType == null;
+        }
+
+        public String displayName() {
+            return isVanilla() ? mcVersion : mcVersion + " · " + loaderType.displayName() + " " + loaderVersion;
+        }
+    }
+
+    /** 某个 MC 版本下可选的加载器版本（已按推荐优先排序）。 */
+    public List<LoaderVersion> listLoaderVersions(LoaderType type, String mcVersion) throws IOException {
+        return loaderService.listVersions(type, mcVersion);
+    }
+
+    /**
+     * 安装加载器：先确保原版已装，再拉加载器 profile 与本版本合并安装。
+     *
+     * @return 新的本地版本 id，例如 1.20.1-fabric-0.15.11
+     */
+    public String installLoader(LoaderType type, String mcVersion, String loaderVersion, Listener listener)
+            throws Exception {
+        Listener cb = listener == null ? NOOP : listener;
+
+        if (!isInstalled(mcVersion)) {
+            cb.onStage("base", "先安装原版 " + mcVersion);
+            install(mcVersion, cb);
+        }
+
+        cb.onStage("loader", "获取 " + type.displayName() + " " + loaderVersion + " 安装清单");
+        VersionJson child = loaderService.fetchProfile(type, mcVersion, loaderVersion);
+        String newId = child.id;
+
+        Path jsonPath = paths.versionJson(newId);
+        Files.createDirectories(jsonPath.getParent());
+        Files.writeString(jsonPath, source.gson().toJson(child), java.nio.charset.StandardCharsets.UTF_8);
+
+        try (Installer installer = new Installer(paths)) {
+            installer.installLocal(newId, new Installer.Listener() {
                 @Override
                 public void onStage(String stage, String detail) {
                     cb.onStage(stage, detail);
@@ -116,6 +180,28 @@ public final class LauncherService implements AutoCloseable {
                 }
             });
         }
+        return newId;
+    }
+
+    /** 已安装版本详情（含加载器归属），供 UI 折叠分组与打标签。 */
+    public List<InstalledVersion> installedVersionDetails() throws IOException {
+        List<InstalledVersion> out = new ArrayList<>();
+        for (String id : installedVersions()) {
+            out.add(parseInstalled(id));
+        }
+        out.sort((a, b) -> b.id().compareTo(a.id()));
+        return out;
+    }
+
+    private static InstalledVersion parseInstalled(String id) {
+        for (LoaderType t : LoaderType.values()) {
+            String marker = "-" + t.idPrefix() + "-";
+            int idx = id.indexOf(marker);
+            if (idx > 0) {
+                return new InstalledVersion(id, id.substring(0, idx), t, id.substring(idx + marker.length()));
+            }
+        }
+        return new InstalledVersion(id, id, null, null);
     }
 
     /**

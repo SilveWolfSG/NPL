@@ -9,6 +9,9 @@ public class Library {
     /** maven 坐标，如 com.google.code.gson:gson:2.14.0 */
     public String name;
 
+    /** 某些加载器（Fabric）只给 maven 仓库根地址，配合 name 自行拼下载地址 */
+    public String url;
+
     /** 平台规则；为空表示全平台可用。 */
     public List<Rule> rules;
 

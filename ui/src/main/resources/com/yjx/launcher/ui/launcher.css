@@ -1,4 +1,4 @@
-/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
+﻿/* YLauncher 娣辫壊涓婚 鈥斺€?JavaFX CSS锛堟棤 box-shadow / transition 绛夋祻瑙堝櫒鐙湁灞炴€э級 */
 
 .root {
     -fx-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -11,7 +11,7 @@
     -fx-background-color: transparent;
 }
 
-/* ===== 背景层 ===== */
+/* ===== 鑳屾櫙灞?===== */
 .background-view {
     -fx-background-color: #12151b;
 }
@@ -20,7 +20,7 @@
     -fx-background-color: rgba(0, 0, 0, 0.35);
 }
 
-/* ===== 左侧账号区 ===== */
+/* ===== 宸︿晶璐﹀彿鍖?===== */
 .account-pane {
     -fx-background-color: rgba(15, 18, 24, 0.80);
     -fx-padding: 26 20 22 20;
@@ -70,7 +70,7 @@
     -fx-border-width: 1 0 0 0;
 }
 
-/* ===== 按钮 ===== */
+/* ===== 鎸夐挳 ===== */
 .primary-button {
     -fx-background-color: #4f8cff;
     -fx-text-fill: #ffffff;
@@ -121,7 +121,7 @@
     -fx-underline: true;
 }
 
-/* ===== 中间版本列表 ===== */
+/* ===== 涓棿鐗堟湰鍒楄〃 ===== */
 .version-pane {
     -fx-background-color: rgba(10, 12, 17, 0.34);
     -fx-background-radius: 12;
@@ -203,7 +203,7 @@
     -fx-text-fill: #94a3b8;
 }
 
-/* 最新 / 已安装 标记：与类型标签区分开（绿 / 紫） */
+/* 鏈€鏂?/ 宸插畨瑁?鏍囪锛氫笌绫诲瀷鏍囩鍖哄垎寮€锛堢豢 / 绱級 */
 .badge-latest {
     -fx-background-color: rgba(34, 197, 94, 0.18);
     -fx-text-fill: #4ade80;
@@ -219,7 +219,7 @@
     -fx-font-size: 12px;
 }
 
-/* ===== 底部启动条 ===== */
+/* ===== 搴曢儴鍚姩鏉?===== */
 .launch-bar {
     -fx-background-color: rgba(15, 18, 24, 0.82);
     -fx-padding: 18 26 20 26;
@@ -248,7 +248,7 @@
     -fx-padding: 4;
 }
 
-/* 滚动条 */
+/* 婊氬姩鏉?*/
 .scroll-bar:vertical {
     -fx-background-color: transparent;
     -fx-pref-width: 10;
@@ -269,4 +269,580 @@
 .scroll-bar .decrement-arrow {
     -fx-shape: " ";
     -fx-padding: 0;
+}
+
+/* ============================================================
+   鍚姩椤?/ 涓嬭浇涓績锛圥CL 寮忓竷灞€锛?   ============================================================ */
+
+.app-shell {
+    -fx-background-color: transparent;
+}
+
+/* ===== 鍚姩椤?===== */
+.home-pane {
+    -fx-padding: 22 26 12 26;
+    -fx-spacing: 16;
+}
+
+.download-entry {
+    -fx-background-color: #4f8cff;
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 9;
+    -fx-padding: 9 20 9 20;
+    -fx-cursor: hand;
+}
+
+.download-entry:hover {
+    -fx-background-color: #6a9dff;
+}
+
+.download-entry:pressed {
+    -fx-background-color: #3d78e6;
+}
+
+.launch-card {
+    -fx-background-color: rgba(14, 17, 24, 0.72);
+    -fx-background-radius: 16;
+    -fx-border-color: rgba(255, 255, 255, 0.07);
+    -fx-border-radius: 16;
+    -fx-padding: 22 26 22 26;
+}
+
+.launch-main-button {
+    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 19px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 12;
+    -fx-padding: 14 46 14 46;
+    -fx-cursor: hand;
+}
+
+.launch-main-button:hover {
+    -fx-background-color: linear-gradient(to right, #669dff, #9d74ff);
+}
+
+.launch-main-button:pressed {
+    -fx-background-color: linear-gradient(to right, #3d78e6, #7a4ae0);
+}
+
+.launch-main-button:disabled {
+    -fx-opacity: 0.5;
+}
+
+.selected-version-name {
+    -fx-text-fill: #dbe4f2;
+    -fx-font-size: 13px;
+}
+
+.mini-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #9fc2ff;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 7;
+    -fx-background-radius: 7;
+    -fx-padding: 5 16 5 16;
+    -fx-font-size: 12px;
+    -fx-cursor: hand;
+}
+
+.mini-button:hover {
+    -fx-border-color: #4f8cff;
+    -fx-text-fill: #dbe4f2;
+    -fx-background-color: rgba(79, 140, 255, 0.14);
+}
+
+.mini-button:disabled {
+    -fx-opacity: 0.45;
+}
+
+/* ===== 鎶樺彔缁勶紙鍚姩椤?/ 涓嬭浇涓績鍏辩敤锛?===== */
+.group {
+    -fx-spacing: 0;
+}
+
+.group-header {
+    -fx-background-color: rgba(18, 22, 29, 0.92);
+    -fx-background-radius: 11;
+    -fx-border-color: rgba(255, 255, 255, 0.09);
+    -fx-border-radius: 11;
+    -fx-padding: 11 16 11 16;
+    -fx-cursor: hand;
+}
+
+.group-header:hover {
+    -fx-background-color: rgba(28, 35, 48, 0.92);
+    -fx-border-color: #3a4a63;
+}
+
+.group-arrow {
+    -fx-text-fill: #8b95a6;
+    -fx-font-size: 13px;
+}
+
+.group-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+
+.group-count {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 11px;
+}
+
+.group-content {
+    -fx-padding: 8 4 4 12;
+}
+
+/* ===== 宸插畨瑁呯増鏈 ===== */
+.installed-groups {
+    -fx-padding: 0 2 0 0;
+}
+
+.installed-row {
+    -fx-background-color: rgba(21, 26, 35, 0.88);
+    -fx-background-radius: 9;
+    -fx-border-color: transparent;
+    -fx-border-radius: 9;
+    -fx-padding: 10 14 10 14;
+    -fx-cursor: hand;
+}
+
+.installed-row:hover {
+    -fx-background-color: rgba(30, 38, 51, 0.92);
+    -fx-border-color: #3a4a63;
+}
+
+.installed-row-selected {
+    -fx-background-color: rgba(29, 36, 49, 0.95);
+    -fx-border-color: #4f8cff;
+}
+
+.installed-row-name {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+}
+
+.installed-row-id {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+}
+
+/* ===== 婊氬姩瀹瑰櫒 ===== */
+.home-scroll,
+.download-scroll {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.home-scroll > .viewport,
+.download-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+/* ===== 绌虹姸鎬?===== */
+.empty-state {
+    -fx-background-color: rgba(18, 22, 29, 0.55);
+    -fx-background-radius: 14;
+    -fx-border-color: rgba(255, 255, 255, 0.06);
+    -fx-border-radius: 14;
+    -fx-padding: 40;
+}
+
+.empty-text {
+    -fx-text-fill: #9aa4b4;
+    -fx-font-size: 14px;
+}
+
+/* ===== 寮瑰嚭闈㈡澘锛堢増鏈€夋嫨 / 鐗堟湰淇℃伅锛?===== */
+.popup-card {
+    -fx-background-color: #171b23;
+    -fx-background-radius: 12;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 12;
+    -fx-padding: 14;
+}
+
+.popup-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+}
+
+.popup-list {
+    -fx-background-color: transparent;
+    -fx-control-inner-background: transparent;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+}
+
+.popup-list .list-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 8 10 8 10;
+}
+
+.popup-list .list-cell:filled:hover {
+    -fx-background-color: rgba(79, 140, 255, 0.14);
+    -fx-background-radius: 8;
+}
+
+.popup-list .list-cell:filled:selected {
+    -fx-background-color: rgba(79, 140, 255, 0.24);
+    -fx-background-radius: 8;
+}
+
+.popup-item-name {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+}
+
+.popup-item-id {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+}
+
+.info-key {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 12px;
+}
+
+.info-value {
+    -fx-text-fill: #dbe4f2;
+    -fx-font-size: 12px;
+}
+
+/* ===== 璐﹀彿鏍忚ˉ鍏?===== */
+.mode-tag {
+    -fx-background-radius: 6;
+    -fx-padding: 3 10 3 10;
+    -fx-font-size: 11px;
+}
+
+.mode-tag-active {
+    -fx-background-color: rgba(34, 197, 94, 0.16);
+    -fx-text-fill: #4ade80;
+}
+
+.mode-tag-disabled {
+    -fx-background-color: rgba(148, 163, 184, 0.10);
+    -fx-text-fill: #5c6473;
+}
+
+.game-dir-value {
+    -fx-text-fill: #b9c4d4;
+    -fx-font-size: 11px;
+}
+
+/* ===== 涓嬭浇涓績 ===== */
+.download-center {
+    -fx-padding: 18 26 10 26;
+}
+
+.download-header {
+    -fx-padding: 0 0 6 0;
+}
+
+.back-button {
+    -fx-background-color: rgba(20, 24, 32, 0.85);
+    -fx-text-fill: #b9c4d4;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 7 14 7 12;
+    -fx-font-size: 12px;
+    -fx-cursor: hand;
+}
+
+.back-button:hover {
+    -fx-border-color: #4f8cff;
+    -fx-text-fill: #e8ecf3;
+}
+
+.download-nav {
+    -fx-background-color: rgba(15, 18, 24, 0.72);
+    -fx-background-radius: 12;
+    -fx-padding: 16 12 16 16;
+    -fx-spacing: 6;
+    -fx-min-width: 176;
+    -fx-pref-width: 176;
+    -fx-max-width: 176;
+}
+
+.nav-section-title {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+    -fx-padding: 6 0 2 4;
+}
+
+.nav-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #b9c4d4;
+    -fx-background-radius: 8;
+    -fx-padding: 9 12 9 12;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+
+.nav-button:hover {
+    -fx-background-color: rgba(79, 140, 255, 0.12);
+    -fx-text-fill: #e8ecf3;
+}
+
+.nav-button-active {
+    -fx-background-color: rgba(79, 140, 255, 0.20);
+    -fx-text-fill: #9fc2ff;
+    -fx-font-weight: bold;
+}
+
+.nav-button-placeholder {
+    -fx-text-fill: #5c6473;
+}
+
+.download-level {
+    -fx-padding: 6 0 0 0;
+}
+
+.latest-section {
+    -fx-padding: 0 0 2 0;
+}
+
+.latest-card {
+    -fx-background-color: rgba(22, 27, 36, 0.93);
+    -fx-background-radius: 12;
+    -fx-border-color: rgba(255, 255, 255, 0.09);
+    -fx-border-radius: 12;
+    -fx-padding: 14 16 14 16;
+    -fx-cursor: hand;
+}
+
+.latest-card:hover {
+    -fx-background-color: rgba(32, 40, 54, 0.95);
+    -fx-border-color: #4f8cff;
+}
+
+.latest-card-empty {
+    -fx-opacity: 0.5;
+    -fx-cursor: default;
+}
+
+/* 鑽夋柟鍧楀崰浣嶅浘鏍囷細涓婂崐鑽夌豢銆佷笅鍗婃偿鍦?*/
+.grass-block {
+    -fx-background-color: linear-gradient(to bottom, #4ade80 0%, #4ade80 45%, #8d6e4f 45%, #8d6e4f 100%);
+    -fx-background-radius: 7;
+    -fx-border-radius: 7;
+    -fx-border-color: rgba(0, 0, 0, 0.30);
+}
+
+.latest-version-id {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+}
+
+.latest-version-sub {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 11px;
+}
+
+.latest-chevron {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 16px;
+}
+
+.download-groups {
+    -fx-padding: 0 2 0 0;
+}
+
+.download-row {
+    -fx-background-color: rgba(21, 26, 35, 0.88);
+    -fx-background-radius: 9;
+    -fx-border-color: transparent;
+    -fx-border-radius: 9;
+    -fx-padding: 9 14 9 14;
+    -fx-cursor: hand;
+}
+
+.download-row:hover {
+    -fx-background-color: rgba(30, 38, 51, 0.92);
+    -fx-border-color: #3a4a63;
+}
+
+.download-row-id {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+}
+
+.download-row-date {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+}
+
+.row-chevron {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 14px;
+}
+
+/* ===== 涓嬭浇绗簩绾э細閫夌増鏈悗鐨勯厤缃〉 ===== */
+.config-pane {
+    -fx-padding: 6 0 0 0;
+}
+
+.config-header {
+    -fx-padding: 0 0 4 0;
+}
+
+.config-version {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+}
+
+.back-inline-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #9fc2ff;
+    -fx-padding: 4 8 4 4;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+
+.back-inline-button:hover {
+    -fx-text-fill: #dbe4f2;
+    -fx-underline: true;
+}
+
+.loader-row {
+    -fx-background-color: rgba(20, 25, 33, 0.86);
+    -fx-background-radius: 11;
+    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-radius: 11;
+}
+
+.loader-row:hover {
+    -fx-border-color: #3a4a63;
+}
+
+.loader-row-static {
+    -fx-opacity: 0.72;
+}
+
+.loader-header {
+    -fx-padding: 14 16 14 16;
+    -fx-cursor: hand;
+}
+
+.loader-name {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+
+.loader-subtitle {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+}
+
+.loader-status {
+    -fx-font-size: 12px;
+}
+
+.loader-status-loading {
+    -fx-text-fill: #f5b34b;
+}
+
+.loader-status-ready {
+    -fx-text-fill: #7fb0ff;
+}
+
+.loader-status-chosen {
+    -fx-text-fill: #4ade80;
+}
+
+.loader-status-unavailable {
+    -fx-text-fill: #5c6473;
+}
+
+.loader-chevron {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 14px;
+}
+
+.loader-version-list {
+    -fx-background-color: transparent;
+    -fx-control-inner-background: transparent;
+    -fx-background-insets: 0;
+    -fx-padding: 0 12 12 12;
+}
+
+.loader-version-list .list-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 6 10 6 10;
+}
+
+.loader-version-list .list-cell:filled:hover {
+    -fx-background-color: rgba(79, 140, 255, 0.12);
+    -fx-background-radius: 8;
+}
+
+.loader-version-list .list-cell:filled:selected {
+    -fx-background-color: rgba(79, 140, 255, 0.24);
+    -fx-background-radius: 8;
+}
+
+.loader-version-id {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+}
+
+.badge-recommended {
+    -fx-background-color: rgba(34, 197, 94, 0.18);
+    -fx-text-fill: #4ade80;
+}
+
+.badge-test {
+    -fx-background-color: rgba(245, 158, 11, 0.16);
+    -fx-text-fill: #f5b34b;
+}
+
+.start-download-button {
+    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 10;
+    -fx-padding: 12 34 12 34;
+    -fx-cursor: hand;
+}
+
+.start-download-button:hover {
+    -fx-background-color: linear-gradient(to right, #669dff, #9d74ff);
+}
+
+.start-download-button:pressed {
+    -fx-background-color: linear-gradient(to right, #3d78e6, #7a4ae0);
+}
+
+.start-download-button:disabled {
+    -fx-opacity: 0.5;
+}
+
+.config-bottom {
+    -fx-padding: 6 0 2 0;
+}
+
+.download-status {
+    -fx-background-color: rgba(14, 17, 24, 0.55);
+    -fx-background-radius: 14;
+}
+
+.download-status-text {
+    -fx-text-fill: #9aa4b4;
+    -fx-font-size: 13px;
+}
+
+.progress-indicator {
+    -fx-progress-color: #4f8cff;
 }

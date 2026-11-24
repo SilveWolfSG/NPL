@@ -4,6 +4,7 @@ import com.yjx.launcher.LauncherPaths;
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.env.JavaRuntimeResolver;
 import com.yjx.launcher.install.Installer;
+import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.model.VersionManifest;
 import com.yjx.launcher.net.Http;
 import com.yjx.launcher.net.MojangSource;
@@ -72,6 +73,30 @@ public final class Main {
                     System.out.println("[退出码] " + p.waitFor());
                 }
             }
+            case "fabric" -> {
+                requireVersion(a);
+                String mc = a.get(1);
+                try (LauncherService svc = new LauncherService(Path.of(dir))) {
+                    ConsoleListener listener = new ConsoleListener();
+                    String loaderVersion = a.size() > 2 ? a.get(2) : null;
+                    if (loaderVersion == null) {
+                        var list = svc.listLoaderVersions(LoaderType.FABRIC, mc);
+                        if (list.isEmpty()) {
+                            System.out.println("没有找到 " + mc + " 可用的 Fabric 版本");
+                        } else {
+                            loaderVersion = list.stream()
+                                    .filter(com.yjx.launcher.loader.LoaderVersion::recommended)
+                                    .findFirst().orElse(list.get(0)).version();
+                            System.out.println("[选用加载器] Fabric " + loaderVersion + "（推荐）");
+                        }
+                    }
+                    if (loaderVersion != null) {
+                        String newId = svc.installLoader(LoaderType.FABRIC, mc, loaderVersion, listener);
+                        System.out.println("[完成] 已安装 " + newId);
+                        System.out.println("启动: cli run " + newId + " --dir " + dir);
+                    }
+                }
+            }
             default -> usage();
         }
     }
@@ -125,6 +150,7 @@ public final class Main {
                   runtimes                    列出本机可用的 Java 运行时
                   install <版本>               仅下载
                   run     <版本>               下载并启动
+                  fabric  <MC版本> [加载器版本]  安装 Fabric（不填加载器版本则用推荐版）
                 选项:
                   --dir <目录>                 游戏目录（默认 .minecraft）
                   --username <名字>            离线用户名（默认当前系统用户名）

@@ -4,6 +4,7 @@ import com.yjx.launcher.LauncherPaths;
 import com.yjx.launcher.dep.LibraryResolver;
 import com.yjx.launcher.env.FeatureSet;
 import com.yjx.launcher.env.SystemEnvironment;
+import com.yjx.launcher.loader.VersionMerger;
 import com.yjx.launcher.model.AssetIndex;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.model.VersionManifest;
@@ -22,6 +23,7 @@ import java.util.Map;
 
 /**
  * 安装一个版本：版本 JSON、client jar、libraries、assets、log4j 配置。
+ * 支持 inheritsFrom：加载器版本会自动与本地父版本合并，client jar 复用父版本的。
  */
 public final class Installer implements AutoCloseable {
 
@@ -68,6 +70,7 @@ public final class Installer implements AutoCloseable {
         this.source = new MojangSource(http);
     }
 
+    /** 从官方清单安装原版版本。 */
     public Installed install(String versionId, Listener listener) throws Exception {
         Listener cb = listener == null ? NOOP : listener;
 
@@ -80,13 +83,51 @@ public final class Installer implements AutoCloseable {
 
         cb.onStage("version", "获取版本 JSON: " + entry.id);
         VersionJson json = source.fetchVersion(entry);
-        if (json.inheritsFrom != null) {
-            throw new IOException("该版本带 inheritsFrom=" + json.inheritsFrom
-                    + "，需要先合并父版本（加载器版本暂未实现）");
-        }
+
         Path versionJsonPath = paths.versionJson(versionId);
         Files.createDirectories(versionJsonPath.getParent());
         Files.writeString(versionJsonPath, source.gson().toJson(json), StandardCharsets.UTF_8);
+
+        return doInstall(versionId, json, cb);
+    }
+
+    /** 从本地已有的版本 JSON 安装（加载器版本走这条路）。 */
+    public Installed installLocal(String versionId, Listener listener) throws Exception {
+        Listener cb = listener == null ? NOOP : listener;
+        Path jsonPath = paths.versionJson(versionId);
+        if (!Files.isRegularFile(jsonPath)) {
+            throw new IOException("本地没有该版本的 JSON: " + jsonPath);
+        }
+        VersionJson json = source.gson().fromJson(Files.readString(jsonPath), VersionJson.class);
+        if (json == null) {
+            throw new IOException("版本 JSON 解析失败: " + jsonPath);
+        }
+        return doInstall(versionId, json, cb);
+    }
+
+    private Installed doInstall(String versionId, VersionJson original, Listener cb) throws Exception {
+        VersionJson json = original;
+        String jarOwnerId = versionId;
+
+        // inheritsFrom：与本地父版本合并，client jar 复用父版本的
+        if (json.inheritsFrom != null) {
+            String parentId = json.inheritsFrom;
+            Path parentJsonPath = paths.versionJson(parentId);
+            if (!Files.isRegularFile(parentJsonPath)) {
+                throw new IOException("父版本 " + parentId + " 尚未安装，请先安装原版 " + parentId);
+            }
+            VersionJson parent = source.gson().fromJson(Files.readString(parentJsonPath), VersionJson.class);
+            if (parent == null) {
+                throw new IOException("父版本 JSON 解析失败: " + parentJsonPath);
+            }
+            cb.onStage("merge", "合并 " + parentId + " 的依赖");
+            json = VersionMerger.merge(json, parent);
+            jarOwnerId = parentId;
+
+            // 保存合并后的完整 JSON，后续安装/启动无需再合并
+            Path mergedPath = paths.versionJson(versionId);
+            Files.writeString(mergedPath, source.gson().toJson(json), StandardCharsets.UTF_8);
+        }
 
         FeatureSet features = FeatureSet.defaults();
         LibraryResolver.Resolved resolved = LibraryResolver.resolve(json, paths, env, features);
@@ -97,8 +138,8 @@ public final class Installer implements AutoCloseable {
             downloaded += dl.downloadAll(resolved.downloads(), cb::onProgress);
         }
 
-        // client jar
-        Path clientJar = paths.versionJar(versionId);
+        // client jar：加载器版本复用父版本的 jar
+        Path clientJar = paths.versionJar(jarOwnerId);
         if (json.downloads != null && json.downloads.client != null) {
             cb.onStage("client", "下载客户端 jar");
             try (Downloader dl = new Downloader(http)) {
@@ -109,7 +150,6 @@ public final class Installer implements AutoCloseable {
             }
         }
 
-        // natives 解压（旧版本）
         Path nativesDir = paths.natives(versionId);
         if (!resolved.natives().isEmpty()) {
             cb.onStage("natives", "解压 natives");
@@ -121,18 +161,16 @@ public final class Installer implements AutoCloseable {
             }
         }
 
-        // assets
         int assetCount = 0;
         if (downloadAssets && json.assetIndex != null) {
             cb.onStage("assets", "获取资源索引 " + json.assetIndex.id);
             Path indexFile = paths.assetIndexes().resolve(json.assetIndex.id + ".json");
             Files.createDirectories(indexFile.getParent());
-            AssetIndex index;
             try (Downloader dl = new Downloader(http)) {
                 dl.downloadAll(List.of(new Downloader.Task("assetIndex", json.assetIndex.url, indexFile,
                         json.assetIndex.sha1, json.assetIndex.size)), cb::onProgress);
             }
-            index = source.fetchAssetIndex(json.assetIndex.url);
+            AssetIndex index = source.fetchAssetIndex(json.assetIndex.url);
             if (index.objects != null) {
                 List<Downloader.Task> assetTasks = new ArrayList<>(index.objects.size());
                 for (Map.Entry<String, AssetIndex.AssetObject> e : index.objects.entrySet()) {
@@ -152,7 +190,6 @@ public final class Installer implements AutoCloseable {
             }
         }
 
-        // log4j 配置
         if (json.logging != null && json.logging.client != null && json.logging.client.file != null) {
             var file = json.logging.client.file;
             Path logConfig = paths.assets().resolve("log_configs").resolve(file.id);

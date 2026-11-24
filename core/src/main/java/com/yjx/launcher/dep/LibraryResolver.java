@@ -70,6 +70,10 @@ public final class LibraryResolver {
             }
 
             Library.Artifact art = lib.downloads == null ? null : lib.downloads.artifact;
+            // Fabric 的 profile 只给 name + url（maven 仓库根），没有 downloads.artifact
+            if ((art == null || art.path == null) && lib.name != null && lib.url != null) {
+                art = fromMaven(lib.name, lib.url);
+            }
             if (art == null || art.path == null) {
                 continue;
             }
@@ -81,6 +85,29 @@ public final class LibraryResolver {
         }
 
         return new Resolved(downloads, classpath, natives);
+    }
+
+    /**
+     * 用 maven 坐标 + 仓库根地址拼出 artifact。
+     * name 形如 group:artifact:version[:classifier]
+     */
+    private static Library.Artifact fromMaven(String name, String repoRoot) {
+        String[] parts = name.split(":");
+        if (parts.length < 3) {
+            return null;
+        }
+        String group = parts[0];
+        String artifact = parts[1];
+        String version = parts[2];
+        String classifier = parts.length > 3 ? parts[3] : null;
+
+        String fileName = artifact + "-" + version + (classifier == null ? "" : "-" + classifier) + ".jar";
+        String path = group.replace('.', '/') + "/" + artifact + "/" + version + "/" + fileName;
+
+        Library.Artifact a = new Library.Artifact();
+        a.path = path;
+        a.url = (repoRoot.endsWith("/") ? repoRoot : repoRoot + "/") + path;
+        return a;
     }
 
     /**

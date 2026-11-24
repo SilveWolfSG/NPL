@@ -1,9 +1,10 @@
 package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.ui.LaunchController;
-import com.yjx.launcher.ui.model.GameVersion;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Pos;
-import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.layout.HBox;
@@ -11,29 +12,29 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 /**
- * 底部启动条：进度条 + 状态文字 + 主按钮。
- * 点击后把工作交给 {@link LaunchController}（后台线程安装/启动），
- * 自身只负责在 JavaFX 线程上渲染状态。
+ * 底部状态条：进度条 + 百分比 + 一行状态文字。
+ *
+ * <p>安装/启动的入口在主界面的大按钮和下载中心的「开始下载」上，
+ * 这里只统一展示进度（实现 {@link LaunchController.LaunchUi}），
+ * 并通过 {@link #busyProperty()} 让各入口在任务进行中自动禁用。</p>
  */
 public final class LaunchBar extends HBox implements LaunchController.LaunchUi {
 
-    private static final String IDLE_STATUS = "就绪 · 选择版本后点击「下载并启动」";
-    private static final String BUTTON_IDLE = "下载并启动";
+    public static final String IDLE_STATUS = "就绪 · 选择版本后点击「启动游戏」";
 
     private final ProgressBar progress = new ProgressBar(0);
     private final Label status = new Label(IDLE_STATUS);
     private final Label percent = new Label("0%");
-    private final Button launchButton = new Button(BUTTON_IDLE);
-    private final LaunchController controller;
-    private GameVersion selected;
-    private boolean busy;
+    private final BooleanProperty busy = new SimpleBooleanProperty(false);
+    private Runnable onIdle = () -> {
+    };
 
-    public LaunchBar(LaunchController controller) {
-        this.controller = controller;
+    public LaunchBar() {
         getStyleClass().add("launch-bar");
         setAlignment(Pos.CENTER_LEFT);
         setSpacing(18);
 
+        progress.getStyleClass().add("launch-progress");
         progress.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(progress, Priority.ALWAYS);
         status.getStyleClass().add("launch-status");
@@ -45,41 +46,43 @@ public final class LaunchBar extends HBox implements LaunchController.LaunchUi {
 
         VBox percentBox = new VBox(percent);
         percentBox.setAlignment(Pos.CENTER);
+        percent.setMinWidth(44);
 
-        launchButton.getStyleClass().add("primary-button");
-        launchButton.setDisable(true);
-        launchButton.setOnAction(e -> requestLaunch());
-
-        getChildren().addAll(info, percentBox, launchButton);
+        getChildren().addAll(info, percentBox);
     }
 
-    /** 由 LauncherApp 绑定版本列表选择变化。 */
-    public void onSelectionChanged(GameVersion version) {
-        this.selected = version;
-        launchButton.setDisable(busy || version == null);
-        if (busy) {
-            return;
-        }
-        if (version == null) {
-            status.setText(IDLE_STATUS);
-            return;
-        }
-        status.setText("已选择 " + version.id() + " · " + version.type().label()
-                + (version.installed() ? " · 本地已安装，将直接启动" : " · 需要下载"));
+    public ReadOnlyBooleanProperty busyProperty() {
+        return busy;
     }
 
-    private void requestLaunch() {
-        GameVersion version = selected;
-        if (version == null || busy) {
-            return;
-        }
-        busy = true;
-        launchButton.setDisable(true);
-        launchButton.setText("准备中…");
+    public boolean isBusy() {
+        return busy.get();
+    }
+
+    /** 任务结束后（成功或失败）回调一次，界面用它刷新已安装列表。 */
+    public void setOnIdle(Runnable onIdle) {
+        this.onIdle = onIdle == null ? () -> {
+        } : onIdle;
+    }
+
+    public void setStatus(String text) {
+        status.setText(text);
+    }
+
+    /** 任务开始：清进度、进入不确定态、置 busy。 */
+    public void begin(String text) {
+        busy.set(true);
         progress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
         percent.setText("…");
-        status.setText("正在准备安装 " + version.id() + " …");
-        controller.launch(version.id(), this);
+        status.setText(text);
+    }
+
+    /** 外部强制复位（例如切换游戏目录后）。 */
+    public void reset(String text) {
+        busy.set(false);
+        progress.setProgress(0);
+        percent.setText("0%");
+        status.setText(text);
     }
 
     // ===== LaunchController.LaunchUi：均在 JavaFX 线程被调用 =====
@@ -100,11 +103,10 @@ public final class LaunchBar extends HBox implements LaunchController.LaunchUi {
 
     @Override
     public void showFinished(String text, boolean success) {
+        busy.set(false);
         progress.setProgress(success ? 1.0 : 0.0);
         percent.setText(success ? "100%" : "0%");
         status.setText(text);
-        busy = false;
-        launchButton.setText(BUTTON_IDLE);
-        launchButton.setDisable(selected == null);
+        onIdle.run();
     }
 }

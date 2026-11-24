@@ -2,6 +2,8 @@ package com.yjx.launcher.ui;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.install.Installer;
+import com.yjx.launcher.loader.LoaderType;
+import com.yjx.launcher.loader.LoaderVersion;
 import javafx.application.Platform;
 
 import java.io.IOException;
@@ -19,13 +21,17 @@ import java.util.function.Consumer;
  * UI 与 core 的唯一接线点。
  *
  * <p>线程模型：内部持有一条 daemon 单线程 worker，所有阻塞的 core 调用
- * （列版本、安装、启动）都在这里串行执行；任何界面更新一律通过
+ * （列版本、查加载器、安装、启动）都在这里串行执行；任何界面更新一律通过
  * {@link Platform#runLater} 回到 JavaFX Application Thread。
  * daemon 线程不会阻止 JVM 退出。</p>
  *
  * <p>节流：{@link LauncherService.Listener#onProgress} 由下载器线程池并发调用
  * （assets 阶段 3600 次），这里用 {@link AtomicLong} + 100ms 时间窗只放行
  * 窗口内的第一次更新；每个阶段切换时清空时间戳，保证首帧立刻可见。</p>
+ *
+ * <p>游戏目录可以热切换（{@link #switchGameDir(Path)}）：service 被整体重建，
+ * 并用 generation 计数丢弃切换前发出的异步回调，避免旧目录的数据糊到新界面上。
+ * 安装/启动进行中不允许切换，{@link #isBusy()} 供界面禁用入口。</p>
  */
 public final class LaunchController implements AutoCloseable {
 
@@ -48,13 +54,15 @@ public final class LaunchController implements AutoCloseable {
         void showFinished(String text, boolean success);
     }
 
-    private final Path gameDir;
     private final String username;
     private final int memoryMb;
-    private final LauncherService service;
     private final ExecutorService worker;
+    private final AtomicLong generation = new AtomicLong();
     private final AtomicLong lastProgressAt = new AtomicLong();
     private final AtomicBoolean busy = new AtomicBoolean();
+
+    private volatile Path gameDir;
+    private volatile LauncherService service;
 
     public LaunchController(Path gameDir) {
         this(gameDir, System.getProperty("user.name", "Player"), DEFAULT_MEMORY_MB);
@@ -84,24 +92,177 @@ public final class LaunchController implements AutoCloseable {
         return memoryMb;
     }
 
-    /** 确保游戏目录存在（阻塞，后台线程调用）。 */
-    private void ensureGameDir() throws IOException {
-        Files.createDirectories(gameDir);
+    /** 是否有安装/启动任务正在跑；界面据此禁用切换目录、重复点击等入口。 */
+    public boolean isBusy() {
+        return busy.get();
     }
 
     /**
-     * 后台拉取官方版本清单。成功/失败回调都在 JavaFX 线程执行。
+     * 切换游戏目录：重建 {@link LauncherService}（所有 root 相关的行为随之改变），
+     * 并递增 generation 让切换前发出的异步加载回调失效。必须在 JavaFX 线程调用。
      */
+    public void switchGameDir(Path dir) {
+        if (dir == null) {
+            return;
+        }
+        Path normalized = dir.toAbsolutePath().normalize();
+        if (normalized.equals(gameDir)) {
+            return;
+        }
+        LauncherService old = service;
+        service = new LauncherService(normalized);
+        gameDir = normalized;
+        generation.incrementAndGet();
+        if (old != null) {
+            old.close();
+        }
+    }
+
+    // ===== 异步加载（都是 worker 线程跑，结果回到 JavaFX 线程） =====
+
+    /** 后台拉取官方版本清单。成功/失败回调都在 JavaFX 线程执行。 */
     public void loadVersions(Consumer<List<LauncherService.VersionEntry>> onLoaded,
                              Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        Path dir = gameDir;
         worker.execute(() -> {
             try {
-                ensureGameDir();
-                List<LauncherService.VersionEntry> versions = service.listVersions();
-                fx(() -> onLoaded.accept(versions));
+                Files.createDirectories(dir);
+                List<LauncherService.VersionEntry> versions = svc.listVersions();
+                fxIf(gen, () -> onLoaded.accept(versions));
             } catch (Throwable t) {
                 String message = describe(t);
-                fx(() -> onError.accept(message));
+                fxIf(gen, () -> onError.accept(message));
+            }
+        });
+    }
+
+    /** 后台读取本地已安装版本详情（含加载器归属）。versions 目录不存在时返回空列表。 */
+    public void loadInstalled(Consumer<List<LauncherService.InstalledVersion>> onLoaded,
+                              Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        Path dir = gameDir;
+        worker.execute(() -> {
+            try {
+                Files.createDirectories(dir);
+                List<LauncherService.InstalledVersion> list = svc.installedVersionDetails();
+                fxIf(gen, () -> onLoaded.accept(list));
+            } catch (Throwable t) {
+                String message = describe(t);
+                fxIf(gen, () -> onError.accept(message));
+            }
+        });
+    }
+
+    /** 后台查询某 MC 版本可用的加载器版本；失败（含不支持）通过 onError 返回中文原因。 */
+    public void loadLoaderVersions(LoaderType type, String mcVersion,
+                                   Consumer<List<LoaderVersion>> onLoaded,
+                                   Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            try {
+                List<LoaderVersion> versions = svc.listLoaderVersions(type, mcVersion);
+                fxIf(gen, () -> onLoaded.accept(versions));
+            } catch (Throwable t) {
+                String message = describe(t);
+                fxIf(gen, () -> onError.accept(message));
+            }
+        });
+    }
+
+    /** 后台读取某版本 JSON 声明的 Java 大版本；-1 表示未知。 */
+    public void loadRequiredJava(String versionId,
+                                 Consumer<Integer> onLoaded,
+                                 Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            try {
+                int required = svc.requiredJavaMajor(versionId);
+                fxIf(gen, () -> onLoaded.accept(required));
+            } catch (Throwable t) {
+                String message = describe(t);
+                fxIf(gen, () -> onError.accept(message));
+            }
+        });
+    }
+
+    // ===== 安装 / 启动 =====
+
+    /** 只安装不启动（下载中心用）。成功后回调新版本 id。 */
+    public void install(String versionId, LaunchUi ui, Consumer<String> onInstalled) {
+        if (!busy.compareAndSet(false, true)) {
+            return;
+        }
+        long gen = generation.get();
+        LauncherService svc = service;
+        Path dir = gameDir;
+        lastProgressAt.set(0L);
+        worker.execute(() -> {
+            AtomicReference<String> stageText = new AtomicReference<>("准备中…");
+            try {
+                Files.createDirectories(dir);
+                Installer.Installed installed = svc.install(versionId, listener(ui, gen, stageText));
+                fxIf(gen, () -> ui.showFinished("安装完成：" + installed.versionId(), true));
+                if (onInstalled != null) {
+                    fxIf(gen, () -> onInstalled.accept(installed.versionId()));
+                }
+            } catch (Throwable t) {
+                fail(ui, gen, "安装失败：" + describe(t));
+            } finally {
+                busy.set(false);
+            }
+        });
+    }
+
+    /**
+     * 安装模组加载器（内部会先确保对应原版已装）。
+     * Forge / NeoForge 目前 core 会抛「自动安装尚未实现」，这里统一转成状态栏文字。
+     */
+    public void installLoader(LoaderType type, String mcVersion, String loaderVersion,
+                              LaunchUi ui, Consumer<String> onInstalled) {
+        if (!busy.compareAndSet(false, true)) {
+            return;
+        }
+        long gen = generation.get();
+        LauncherService svc = service;
+        Path dir = gameDir;
+        lastProgressAt.set(0L);
+        worker.execute(() -> {
+            AtomicReference<String> stageText = new AtomicReference<>("准备中…");
+            try {
+                Files.createDirectories(dir);
+                LauncherService.Listener listener = new LauncherService.Listener() {
+                    @Override
+                    public void onStage(String stage, String detail) {
+                        String text = switch (stage == null ? "" : stage) {
+                            case "base" -> "正在安装原版 " + mcVersion + "（首次安装需下载数百 MB）";
+                            case "loader" -> "正在安装 " + type.displayName() + " " + loaderVersion;
+                            default -> stageLabel(stage)
+                                    + (detail == null || detail.isBlank() ? "" : " · " + detail);
+                        };
+                        stageText.set(text);
+                        lastProgressAt.set(0L);
+                        fxIf(gen, () -> ui.showIndeterminate(text));
+                    }
+
+                    @Override
+                    public void onProgress(int done, int total, String current) {
+                        pushProgress(ui, gen, stageText.get(), done, total, current);
+                    }
+                };
+                String newId = svc.installLoader(type, mcVersion, loaderVersion, listener);
+                fxIf(gen, () -> ui.showFinished("安装完成：" + newId, true));
+                if (onInstalled != null) {
+                    fxIf(gen, () -> onInstalled.accept(newId));
+                }
+            } catch (Throwable t) {
+                fail(ui, gen, "安装失败：" + describe(t));
+            } finally {
+                busy.set(false);
             }
         });
     }
@@ -113,72 +274,66 @@ public final class LaunchController implements AutoCloseable {
         if (!busy.compareAndSet(false, true)) {
             return;
         }
+        long gen = generation.get();
+        LauncherService svc = service;
+        Path dir = gameDir;
         lastProgressAt.set(0L);
-        worker.execute(() -> runJob(versionId, ui));
+        worker.execute(() -> {
+            AtomicReference<String> stageText = new AtomicReference<>("准备中…");
+            try {
+                Files.createDirectories(dir);
+                Installer.Installed installed = svc.install(versionId, listener(ui, gen, stageText));
+
+                // Java 大版本校验：core 会自动挑选满足要求的 JRE，这里只检查本机是否存在。
+                int required = LauncherService.requiredJavaOf(installed);
+                if (required > 0) {
+                    var runtimes = svc.availableRuntimes();
+                    boolean hasRuntime = runtimes.stream().anyMatch(r -> r.majorVersion() >= required);
+                    if (!hasRuntime) {
+                        String available = runtimes.stream()
+                                .map(r -> "Java " + r.majorVersion())
+                                .distinct()
+                                .reduce((x, y) -> x + "/" + y)
+                                .orElse("无");
+                        fxIf(gen, () -> ui.showFinished("该版本需要 Java " + required + "，但本机只有 " + available
+                                + "，已跳过启动（游戏已下载完成）", true));
+                        return;
+                    }
+                }
+
+                fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));
+                Process process = svc.launch(installed, username, memoryMb);
+                fxIf(gen, () -> ui.showFinished("游戏已启动 (pid=" + process.pid() + ")", true));
+            } catch (Throwable t) {
+                fail(ui, gen, "启动失败：" + describe(t));
+            } finally {
+                busy.set(false);
+            }
+        });
     }
 
-    private void runJob(String versionId, LaunchUi ui) {
-        final AtomicReference<String> stageText = new AtomicReference<>("准备中…");
-        try {
-            ensureGameDir();
-
-            LauncherService.Listener listener = new LauncherService.Listener() {
-                @Override
-                public void onStage(String stage, String detail) {
-                    String text = stageLabel(stage) + (detail == null || detail.isBlank() ? "" : " · " + detail);
-                    stageText.set(text);
-                    lastProgressAt.set(0L);
-                    fx(() -> ui.showIndeterminate(text));
-                }
-
-                @Override
-                public void onProgress(int done, int total, String current) {
-                    pushProgress(ui, stageText.get(), done, total, current);
-                }
-            };
-
-            Installer.Installed installed = service.install(versionId, listener);
-
-            // Java 大版本校验：core 会自动挑选满足要求的 JRE，这里只检查本机是否存在。
-            int required = safeRequiredJava(versionId);
-            if (required > 0) {
-                var runtimes = service.availableRuntimes();
-                boolean hasRuntime = runtimes.stream().anyMatch(r -> r.majorVersion() >= required);
-                if (!hasRuntime) {
-                    String available = runtimes.stream()
-                            .map(r -> "Java " + r.majorVersion())
-                            .distinct()
-                            .reduce((x, y) -> x + "/" + y)
-                            .orElse("无");
-                    finish(ui, "该版本需要 Java " + required + "，但本机只有 " + available
-                            + "，已跳过启动（游戏已下载完成）", true);
-                    return;
-                }
+    /** 通用安装监听器：阶段名翻译成中文，进度走 100ms 节流。 */
+    private LauncherService.Listener listener(LaunchUi ui, long gen, AtomicReference<String> stageText) {
+        return new LauncherService.Listener() {
+            @Override
+            public void onStage(String stage, String detail) {
+                String text = stageLabel(stage) + (detail == null || detail.isBlank() ? "" : " · " + detail);
+                stageText.set(text);
+                lastProgressAt.set(0L);
+                fxIf(gen, () -> ui.showIndeterminate(text));
             }
 
-            fx(() -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));
-            Process process = service.launch(installed, username, memoryMb);
-            finish(ui, "游戏已启动 (pid=" + process.pid() + ")", true);
-        } catch (Throwable t) {
-            String message = describe(t);
-            finish(ui, "启动失败：" + message, false);
-        } finally {
-            busy.set(false);
-        }
-    }
-
-    private int safeRequiredJava(String versionId) {
-        try {
-            return service.requiredJavaMajor(versionId);
-        } catch (Exception e) {
-            return -1;
-        }
+            @Override
+            public void onProgress(int done, int total, String current) {
+                pushProgress(ui, gen, stageText.get(), done, total, current);
+            }
+        };
     }
 
     /**
      * 节流后的进度推送。下载器线程池会并发调用本方法。
      */
-    private void pushProgress(LaunchUi ui, String stageText, int done, int total, String current) {
+    private void pushProgress(LaunchUi ui, long gen, String stageText, int done, int total, String current) {
         if (total <= 0) {
             return;
         }
@@ -205,11 +360,11 @@ public final class LaunchController implements AutoCloseable {
             text.append(" · ").append(shorten(current));
         }
         String statusText = text.toString();
-        fx(() -> ui.showProgress(fraction, statusText));
+        fxIf(gen, () -> ui.showProgress(fraction, statusText));
     }
 
-    private static void finish(LaunchUi ui, String text, boolean success) {
-        fx(() -> ui.showFinished(text, success));
+    private void fail(LaunchUi ui, long gen, String text) {
+        fxIf(gen, () -> ui.showFinished(text, false));
     }
 
     private static String stageLabel(String stage) {
@@ -223,6 +378,8 @@ public final class LaunchController implements AutoCloseable {
             case "client" -> "下载客户端";
             case "natives" -> "解压本地库";
             case "assets" -> "下载资源文件";
+            case "base" -> "安装原版";
+            case "loader" -> "安装加载器";
             case "done" -> "安装完成";
             default -> stage;
         };
@@ -245,17 +402,28 @@ public final class LaunchController implements AutoCloseable {
         return t.getClass().getSimpleName();
     }
 
-    private static void fx(Runnable action) {
+    /**
+     * 只有在 generation 未变化时才执行界面回调；目录切换后旧请求的结果直接丢弃。
+     */
+    private void fxIf(long gen, Runnable action) {
+        Runnable guarded = () -> {
+            if (gen == generation.get()) {
+                action.run();
+            }
+        };
         if (Platform.isFxApplicationThread()) {
-            action.run();
+            guarded.run();
         } else {
-            Platform.runLater(action);
+            Platform.runLater(guarded);
         }
     }
 
     @Override
     public void close() {
         worker.shutdownNow();
-        service.close();
+        LauncherService current = service;
+        if (current != null) {
+            current.close();
+        }
     }
 }
