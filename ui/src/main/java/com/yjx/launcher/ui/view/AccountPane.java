@@ -14,7 +14,9 @@ import javafx.scene.layout.VBox;
  */
 public final class AccountPane extends VBox {
 
+    private final Label name = new Label("离线账号");
     private final Label state = new Label("离线模式 · 未登录");
+    private final Label gameDir = new Label();
     private final Label hint = new Label("微软登录 / 外置认证将在后续版本接入");
     private final Button changeBackground = new Button("更换背景");
     private final Button resetBackground = new Button("恢复默认背景");
@@ -31,11 +33,13 @@ public final class AccountPane extends VBox {
         avatar.setMaxSize(60, 60);
         avatar.setMinSize(60, 60);
 
-        Label name = new Label("离线账号");
         name.getStyleClass().add("account-name");
 
         state.getStyleClass().add("section-hint");
         state.setWrapText(true);
+
+        gameDir.getStyleClass().add("footnote");
+        gameDir.setWrapText(true);
 
         Button login = new Button("登录");
         login.getStyleClass().add("ghost-button");
@@ -60,10 +64,22 @@ public final class AccountPane extends VBox {
         divider.getStyleClass().add("soft-divider");
 
         getChildren().addAll(
-                avatar, name, state, login,
+                avatar, name, state, gameDir, login,
                 divider,
                 backgroundTitle, changeBackground, resetBackground, hint,
                 spacer);
+    }
+
+    /** 离线账号：用户名直接用系统用户名，启动游戏时传给 core。 */
+    public void setOfflineUser(String username) {
+        String user = (username == null || username.isBlank()) ? "Player" : username;
+        name.setText(user);
+        state.setText("离线模式 · " + user);
+    }
+
+    /** 展示当前生效的游戏目录（默认 ~/.ylauncher/.minecraft，可用 -D 覆盖）。 */
+    public void setGameDir(String path) {
+        gameDir.setText("游戏目录：" + path);
     }
 
     public void setOnChangeBackground(Runnable action) {

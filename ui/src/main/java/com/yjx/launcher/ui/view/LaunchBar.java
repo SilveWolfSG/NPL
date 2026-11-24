@@ -1,8 +1,7 @@
 package com.yjx.launcher.ui.view;
 
+import com.yjx.launcher.ui.LaunchController;
 import com.yjx.launcher.ui.model.GameVersion;
-import javafx.animation.KeyFrame;
-import javafx.animation.Timeline;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -10,24 +9,27 @@ import javafx.scene.control.ProgressBar;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
-import javafx.util.Duration;
 
 /**
  * 底部启动条：进度条 + 状态文字 + 主按钮。
- * 点击只做进度模拟（Timeline 驱动），不包含任何真实下载逻辑。
+ * 点击后把工作交给 {@link LaunchController}（后台线程安装/启动），
+ * 自身只负责在 JavaFX 线程上渲染状态。
  */
-public final class LaunchBar extends HBox {
+public final class LaunchBar extends HBox implements LaunchController.LaunchUi {
 
     private static final String IDLE_STATUS = "就绪 · 选择版本后点击「下载并启动」";
+    private static final String BUTTON_IDLE = "下载并启动";
 
     private final ProgressBar progress = new ProgressBar(0);
     private final Label status = new Label(IDLE_STATUS);
     private final Label percent = new Label("0%");
-    private final Button launchButton = new Button("下载并启动");
-    private Timeline sim;
+    private final Button launchButton = new Button(BUTTON_IDLE);
+    private final LaunchController controller;
     private GameVersion selected;
+    private boolean busy;
 
-    public LaunchBar() {
+    public LaunchBar(LaunchController controller) {
+        this.controller = controller;
         getStyleClass().add("launch-bar");
         setAlignment(Pos.CENTER_LEFT);
         setSpacing(18);
@@ -45,7 +47,8 @@ public final class LaunchBar extends HBox {
         percentBox.setAlignment(Pos.CENTER);
 
         launchButton.getStyleClass().add("primary-button");
-        launchButton.setOnAction(e -> simulateLaunch());
+        launchButton.setDisable(true);
+        launchButton.setOnAction(e -> requestLaunch());
 
         getChildren().addAll(info, percentBox, launchButton);
     }
@@ -53,47 +56,55 @@ public final class LaunchBar extends HBox {
     /** 由 LauncherApp 绑定版本列表选择变化。 */
     public void onSelectionChanged(GameVersion version) {
         this.selected = version;
-        if (sim == null || sim.getStatus() != javafx.animation.Animation.Status.RUNNING) {
-            status.setText(version == null ? IDLE_STATUS : "已选择 " + version.id() + " · " + version.type().label());
-        }
-    }
-
-    private void simulateLaunch() {
-        if (sim != null && sim.getStatus() == javafx.animation.Animation.Status.RUNNING) {
+        launchButton.setDisable(busy || version == null);
+        if (busy) {
             return;
         }
-        progress.setProgress(0);
-        percent.setText("0%");
-        launchButton.setDisable(true);
-        launchButton.setText("启动中…");
-
-        sim = new Timeline(new KeyFrame(Duration.millis(60), e -> {
-            double next = Math.min(1.0, progress.getProgress() + 0.012);
-            progress.setProgress(next);
-            int pct = (int) Math.round(next * 100);
-            percent.setText(pct + "%");
-            status.setText(phaseText(next, pct) + (selected == null ? "" : " · " + selected.id()));
-            if (next >= 1.0) {
-                sim.stop();
-                launchButton.setDisable(false);
-                launchButton.setText("下载并启动");
-                status.setText("演示完成：未接入真实下载与启动流程");
-            }
-        }));
-        sim.setCycleCount(Timeline.INDEFINITE);
-        sim.play();
+        if (version == null) {
+            status.setText(IDLE_STATUS);
+            return;
+        }
+        status.setText("已选择 " + version.id() + " · " + version.type().label()
+                + (version.installed() ? " · 本地已安装，将直接启动" : " · 需要下载"));
     }
 
-    private static String phaseText(double p, int pct) {
-        if (p < 0.15) {
-            return "正在校验版本文件 " + pct + "%";
+    private void requestLaunch() {
+        GameVersion version = selected;
+        if (version == null || busy) {
+            return;
         }
-        if (p < 0.60) {
-            return "正在下载资源文件 assets " + pct + "%";
-        }
-        if (p < 0.85) {
-            return "正在校验库文件完整性 " + pct + "%";
-        }
-        return "正在组装启动参数 " + pct + "%";
+        busy = true;
+        launchButton.setDisable(true);
+        launchButton.setText("准备中…");
+        progress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
+        percent.setText("…");
+        status.setText("正在准备安装 " + version.id() + " …");
+        controller.launch(version.id(), this);
+    }
+
+    // ===== LaunchController.LaunchUi：均在 JavaFX 线程被调用 =====
+
+    @Override
+    public void showIndeterminate(String text) {
+        progress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
+        percent.setText("…");
+        status.setText(text);
+    }
+
+    @Override
+    public void showProgress(double fraction, String text) {
+        progress.setProgress(fraction);
+        percent.setText(Math.round(fraction * 100) + "%");
+        status.setText(text);
+    }
+
+    @Override
+    public void showFinished(String text, boolean success) {
+        progress.setProgress(success ? 1.0 : 0.0);
+        percent.setText(success ? "100%" : "0%");
+        status.setText(text);
+        busy = false;
+        launchButton.setText(BUTTON_IDLE);
+        launchButton.setDisable(selected == null);
     }
 }

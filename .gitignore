@@ -22,5 +22,7 @@ replay_pid*.log
 
 # 调试临时产物
 _*.err
-_ui_shot*.png
+_*.png
+_commitmsg.txt
 ui-preview.png
+ui/preview-*.png

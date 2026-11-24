@@ -1,4 +1,4 @@
-﻿/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
+/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
 
 .root {
     -fx-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -196,6 +196,27 @@
 .tag-modd {
     -fx-background-color: rgba(139, 92, 246, 0.18);
     -fx-text-fill: #b79bff;
+}
+
+.tag-other {
+    -fx-background-color: rgba(148, 163, 184, 0.16);
+    -fx-text-fill: #94a3b8;
+}
+
+/* 最新 / 已安装 标记：与类型标签区分开（绿 / 紫） */
+.badge-latest {
+    -fx-background-color: rgba(34, 197, 94, 0.18);
+    -fx-text-fill: #4ade80;
+}
+
+.badge-installed {
+    -fx-background-color: rgba(167, 139, 250, 0.18);
+    -fx-text-fill: #c4b5fd;
+}
+
+.list-placeholder {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 12px;
 }
 
 /* ===== 底部启动条 ===== */
