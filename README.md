@@ -72,6 +72,20 @@ YLauncher/
 gradle build
 ```
 
+## 打包成免安装 exe
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build-exe.ps1
+```
+
+产物 `dist\YLauncher\`：`YLauncher.exe` + 内置裁剪 JRE，约 138 MB，
+整个目录拷走即可运行，**不依赖 JAVA_HOME / Gradle / WiX**。
+
+改完代码重新跑一次脚本就能出新版，这是把构建流程固化下来，不是一次性动作。
+
+图标由 `assets/make-icon.py` 生成（Pillow），`assets/app.ico` 是打包用的多尺寸 ico。
+注意：`.ps1` 脚本必须保存为 **UTF-8 with BOM**，否则 Windows PowerShell 会按 GBK 解码中文字符串导致语法错误。
+
 ## 命令行用法
 
 ```powershell
