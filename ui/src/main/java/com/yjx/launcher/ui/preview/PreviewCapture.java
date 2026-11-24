@@ -1,5 +1,6 @@
 package com.yjx.launcher.ui.preview;
 
+import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.ui.AppShell;
 import com.yjx.launcher.ui.config.LauncherConfig;
@@ -19,7 +20,7 @@ import java.util.function.BooleanSupplier;
 
 /**
  * 开发期截图脚本：设置 {@code -Dylauncher.preview.out=<目录>} 启动应用后会依次
- * 逛一遍主界面 / 下载第一级 / 下载第二级，把 PNG 存到该目录并自动退出。
+ * 逛一遍启动页 / 版本选择 / 设置 / 版本设置 / 启动与终止 / 下载中心，把 PNG 存到该目录并自动退出。
  *
  * <p>只在系统属性存在时才会被执行，正常启动不影响任何行为。它驱动的是真实的
  * 界面对象（{@link AppShell} 的公开方法），所以截图内容与用户手点一致。</p>
@@ -44,28 +45,9 @@ public final class PreviewCapture {
         return enabled() && target != null && !target.isBlank();
     }
 
-    /** 浮层验证模式：依次打开「版本选择」「版本设置」，并留时间给外部截图。 */
+    /** 浮层验证模式：打开版本选择列表与版本设置，并留时间给外部截图。 */
     public static boolean popupEnabled() {
         return enabled() && "true".equalsIgnoreCase(System.getProperty(POPUP_PROPERTY));
-    }
-
-    public static void runPopupTest(Stage stage, AppShell shell, Path dir) {
-        try {
-            Files.createDirectories(dir);
-        } catch (IOException e) {
-            log("创建输出目录失败: " + e.getMessage());
-        }
-        after(2600, () -> {
-            shell.home().openVersionPicker();
-            after(6000, () -> {
-                log("「版本选择」浮层已打开");
-                shell.home().openVersionInfo();
-                after(8000, () -> {
-                    log("「版本设置」浮层已打开，退出");
-                    finish();
-                });
-            });
-        });
     }
 
     public static Path switchTarget() {
@@ -74,6 +56,27 @@ public final class PreviewCapture {
 
     public static Path outputDir() {
         return Path.of(System.getProperty(PROPERTY));
+    }
+
+    /** 浮层验证：左栏版本列表展开 + 版本设置页。 */
+    public static void runPopupTest(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        after(2600, () -> {
+            shell.accountPane().openVersionList();
+            after(4000, () -> {
+                log("版本列表已展开");
+                shell.accountPane().closeVersionList();
+                shell.openVersionSettings();
+                after(5000, () -> {
+                    log("版本设置页已打开，退出");
+                    finish();
+                });
+            });
+        });
     }
 
     /**
@@ -113,43 +116,115 @@ public final class PreviewCapture {
         log("预览模式启动，截图输出到 " + dir);
 
         after(2800, () -> {
+            log("启动后选中: " + describe(shell.selectedVersion()));
+            snapshot(stage, dir.resolve("preview-home3.png"));
             snapshot(stage, dir.resolve("preview-home.png"));
 
-            shell.showDownload();
-            await(() -> shell.downloadCenter().loadedProperty().get(), 60_000, "版本清单",
-                    () -> after(700, () -> {
-                        snapshot(stage, dir.resolve("preview-download.png"));
+            // ===== 左栏版本选择展开 + 切换版本 =====
+            shell.accountPane().openVersionList();
+            after(700, () -> {
+                snapshot(stage, dir.resolve("preview-version-picker.png"));
 
-                        shell.downloadCenter().vanillaPane().selectVersion("1.20.1");
-                        // 只自动探测 Fabric，进配置页基本秒出；等它的列表就够了
-                        await(() -> shell.downloadCenter().vanillaPane().selectRecommendedLoader(LoaderType.FABRIC),
-                                120_000, "Fabric 加载器列表", () -> {
-                                    log("已选加载器: "
-                                            + shell.downloadCenter().vanillaPane().pendingLoader());
-                                    after(500, () -> {
-                                        // 图一：四行加载器全貌（Forge/NeoForge 暂不支持、OptiFine 无）
-                                        snapshot(stage, dir.resolve("preview-download-config.png"));
+                var versions = shell.accountPane().installedVersions();
+                if (versions.size() > 1) {
+                    LauncherService.InstalledVersion first = versions.get(0);
+                    LauncherService.InstalledVersion last = versions.get(versions.size() - 1);
+                    String current = shell.selectedVersion() == null ? null : shell.selectedVersion().id();
+                    String target = last.id().equals(current) ? first.id() : last.id();
+                    log("切换版本 -> " + target);
+                    shell.accountPane().chooseVersion(target);
+                }
+                after(600, () -> {
+                    log("切换后选中: " + describe(shell.selectedVersion()));
+                    snapshot(stage, dir.resolve("preview-version-switched.png"));
 
-                                        // 图二：Fabric 展开，看推荐版本与测试版标记
-                                        shell.downloadCenter().vanillaPane().expandLoader(LoaderType.FABRIC);
-                                        after(700, () -> {
-                                            snapshot(stage, dir.resolve("preview-download-config-fabric.png"));
+                    // ===== 设置浮层 =====
+                    shell.openSettings();
+                    after(800, () -> {
+                        // 顺手验证「内存」能写回（写的是用户配置，脚本结束后由外部恢复）
+                        shell.settingsOverlay().setMemoryMb(3072);
+                        shell.settingsOverlay().applyMemoryValue();
+                        log("内存应用后 controller=" + shell.memoryMb() + " MB");
+                        snapshot(stage, dir.resolve("preview-settings.png"));
 
-                                            // 真正跑一次 Fabric 安装，验证状态栏进度链路
-                                            shell.downloadCenter().vanillaPane().startDownload();
-                                            after(1600,
-                                                    () -> snapshot(stage, dir.resolve("preview-fabric-installing.png")));
-                                            await(() -> !shell.launchBar().isBusy(), 240_000, "Fabric 安装",
-                                                    () -> after(900, () -> {
-                                                        snapshot(stage, dir.resolve("preview-fabric-done.png"));
-                                                        log("预览完成，退出");
-                                                        finish();
-                                                    }));
-                                        });
+                        // 验证 ESC 能关掉面板
+                        var esc = new javafx.scene.input.KeyEvent(javafx.scene.input.KeyEvent.KEY_PRESSED,
+                                "", "", javafx.scene.input.KeyCode.ESCAPE, false, false, false, false);
+                        stage.getScene().getRoot().fireEvent(esc);
+                        log("ESC 后设置面板 isOpen=" + shell.settingsOverlay().isOpen());
+                        shell.closeSettings();
+
+                        // ===== 版本设置页 =====
+                        shell.openVersionSettings();
+                        after(900, () -> {
+                            snapshot(stage, dir.resolve("preview-version-settings.png"));
+                            shell.showHome();
+                            after(500, () -> runLaunchSequence(stage, shell, dir));
+                        });
+                    });
+                });
+            });
+        });
+    }
+
+    /** 启动 -> 截图（启动中 / 运行中）-> 终止 -> 确认左栏回到启动按钮。 */
+    private static void runLaunchSequence(Stage stage, AppShell shell, Path dir) {
+        log("开始启动: " + describe(shell.selectedVersion()));
+        shell.launchSelected();
+
+        // 启动瞬间：左栏应切到「正在启动…」状态区
+        after(500, () -> {
+            snapshot(stage, dir.resolve("preview-starting.png"));
+            log("启动 0.5s 后左栏 busy=" + shell.accountPane().isBusy());
+        });
+
+        // 游戏进程拉起后：状态区显示「已启动游戏」
+        after(4000, () -> {
+            snapshot(stage, dir.resolve("preview-running.png"));
+            log("4s 后 busy=" + shell.accountPane().isBusy() + "，准备终止游戏");
+            shell.terminateGame();
+            await(() -> !shell.accountPane().isBusy(), 60_000, "游戏退出", () -> after(700, () -> {
+                snapshot(stage, dir.resolve("preview-terminated.png"));
+                log("终止后左栏已回到启动按钮");
+                after(300, () -> runDownloadFlow(stage, shell, dir));
+            }));
+        });
+    }
+
+    /** 下载中心回归截图：第一级 / 第二级 / 安装进度 / 安装完成。 */
+    private static void runDownloadFlow(Stage stage, AppShell shell, Path dir) {
+        shell.showDownload();
+        await(() -> shell.downloadCenter().loadedProperty().get(), 60_000, "版本清单",
+                () -> after(700, () -> {
+                    snapshot(stage, dir.resolve("preview-download.png"));
+
+                    shell.downloadCenter().vanillaPane().selectVersion("1.20.1");
+                    await(() -> shell.downloadCenter().vanillaPane().selectRecommendedLoader(LoaderType.FABRIC),
+                            120_000, "Fabric 加载器列表", () -> {
+                                log("已选加载器: "
+                                        + shell.downloadCenter().vanillaPane().pendingLoader());
+                                after(500, () -> {
+                                    snapshot(stage, dir.resolve("preview-download-config.png"));
+                                    shell.downloadCenter().vanillaPane().expandLoader(LoaderType.FABRIC);
+                                    after(700, () -> {
+                                        snapshot(stage, dir.resolve("preview-download-config-fabric.png"));
+                                        shell.downloadCenter().vanillaPane().startDownload();
+                                        after(1600,
+                                                () -> snapshot(stage, dir.resolve("preview-fabric-installing.png")));
+                                        await(() -> !shell.launchBar().isBusy(), 240_000, "Fabric 安装",
+                                                () -> after(900, () -> {
+                                                    snapshot(stage, dir.resolve("preview-fabric-done.png"));
+                                                    log("预览完成，退出");
+                                                    finish();
+                                                }));
                                     });
                                 });
-                    }));
-        });
+                            });
+                }));
+    }
+
+    private static String describe(LauncherService.InstalledVersion version) {
+        return version == null ? "null" : version.id() + " / " + version.displayName();
     }
 
     private static void after(long millis, Runnable action) {

@@ -61,7 +61,8 @@ public final class LaunchController implements AutoCloseable {
     }
 
     private final String username;
-    private final int memoryMb;
+    /** 最大堆内存（MB）：设置面板可改，启动游戏时读取当前值。 */
+    private volatile int memoryMb;
     private final ExecutorService worker;
     private final AtomicLong generation = new AtomicLong();
     private final AtomicLong lastProgressAt = new AtomicLong();
@@ -99,6 +100,13 @@ public final class LaunchController implements AutoCloseable {
 
     public int memoryMb() {
         return memoryMb;
+    }
+
+    /** 设置面板改内存（-Xmx）：只影响之后新启动的游戏。 */
+    public void setMemoryMb(int memoryMb) {
+        if (memoryMb > 0) {
+            this.memoryMb = memoryMb;
+        }
     }
 
     /** 是否有安装/启动任务正在跑；界面据此禁用切换目录、重复点击等入口。 */

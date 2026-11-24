@@ -4,128 +4,258 @@ import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
-import com.yjx.launcher.ui.view.HomeView;
 import com.yjx.launcher.ui.view.LaunchBar;
+import com.yjx.launcher.ui.view.SettingsOverlay;
+import com.yjx.launcher.ui.view.VersionSettingsPage;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.scene.Node;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 
 import java.nio.file.Path;
+import java.util.List;
 
 /**
- * 应用外壳：左账号栏 / 中间「启动页 ↔ 下载中心」整页切换 / 底部状态条。
+ * 应用外壳：左侧栏（账号 + 启动区 + 版本选择，固定 360px） / 右侧整块留给背景图 /
+ * 底部状态条（只在下载中心用） / 全窗设置浮层。
  *
- * <p>启动页与下载中心是同一个 {@link StackPane} 里的两张页面，同一时刻只有一张
- * visible + managed；下载是独立区域，启动页不再展示官方版本清单。</p>
- *
- * <p>游戏目录切换在这里收口：持久化 → {@link LaunchController#switchGameDir(Path)}
- * 重建 LauncherService → 刷新启动页并让下载中心标记为需要重新加载。</p>
+ * <p>右侧「内容区」只有两个可选页面：下载中心、版本设置页；启动页时两张都隐藏，
+ * 什么都不铺，背景图完整露出来。启动进度显示在左栏的状态区（{@link AccountPane}
+ * 实现 {@link LaunchController.LaunchUi}），底部状态条只负责下载中心的进度，
+ * 同一个任务不会在两处重复显示。</p>
  */
-public final class AppShell extends BorderPane {
+public final class AppShell extends StackPane {
 
     private final LaunchController controller;
     private final AccountPane account;
     private final LaunchBar launchBar = new LaunchBar();
-    private final HomeView home;
     private final DownloadCenterView downloadCenter;
-    private final StackPane center = new StackPane();
+    private final VersionSettingsPage versionSettings;
+    private final SettingsOverlay settings = new SettingsOverlay();
+    private final StackPane pages = new StackPane();
+    private final BorderPane layout = new BorderPane();
+    private final BooleanProperty busyAll = new SimpleBooleanProperty(false);
+
+    private List<LauncherService.InstalledVersion> installed = List.of();
+    private LauncherService.InstalledVersion selected;
+    private String pendingSelectId;
 
     public AppShell(LaunchController controller, AccountPane account) {
         this.controller = controller;
         this.account = account;
         getStyleClass().addAll("app-content", "app-shell");
 
-        home = new HomeView(controller, launchBar);
         downloadCenter = new DownloadCenterView(controller, launchBar);
-        center.getChildren().addAll(home, downloadCenter);
-        showHome();
+        versionSettings = new VersionSettingsPage(controller);
+        pages.getChildren().addAll(downloadCenter, versionSettings);
 
-        setLeft(account);
-        setCenter(center);
-        setBottom(launchBar);
+        layout.setLeft(account);
+        layout.setCenter(pages);
+        layout.setBottom(launchBar);
 
-        home.setOnOpenDownload(this::showDownload);
-        home.setOnSelectionChanged(this::onSelectionChanged);
+        getChildren().addAll(layout, settings);
+
+        downloadCenter.setBusyModel(busyAll);
+        account.bindBusyAll(busyAll);
+
+        // ===== 左栏 =====
+        account.setOnLaunchRequested(this::launchSelected);
+        account.setOnVersionChosen(this::selectVersionById);
+        account.setOnTerminate(controller::terminate);
+        account.setOnOpenSettings(this::openSettings);
+        account.setOnOpenDownload(this::showDownload);
+        account.setOnOpenVersionSettings(this::openVersionSettings);
+
+        // ===== 右侧页面 =====
         downloadCenter.setOnBack(this::showHome);
         downloadCenter.setOnInstalled(id -> {
             downloadCenter.markDirty();
+            pendingSelectId = id;
             showHome();
-            home.reloadThenSelect(id);
+            reloadInstalled();
         });
+        versionSettings.setOnBack(this::showHome);
+
+        // ===== 底部状态条（只服务下载中心） =====
+        launchBar.setOnTerminate(controller::terminate);
         launchBar.setOnIdle(() -> {
-            if (home.isVisible()) {
-                home.reload();
+            if (downloadCenter.isVisible()) {
+                reloadInstalled();
             }
         });
-        launchBar.setOnTerminate(controller::terminate);
-        account.setOnChooseGameDir(this::switchGameDir);
-        account.bindChooseGameDirDisabled(launchBar.busyProperty());
+        launchBar.busyProperty().addListener((obs, oldValue, value) -> updateBusy());
+        account.busyProperty().addListener((obs, oldValue, value) -> updateBusy());
+
+        // ===== 设置浮层 =====
+        settings.setOnGameDirChosen(this::switchGameDir);
+        settings.setOnMemoryChanged(this::applyMemory);
+
+        account.setGameDir(controller.gameDir().toString());
+        settings.setGameDir(controller.gameDir().toString());
+        settings.setMemoryMb(controller.memoryMb());
+
+        showHome();
+        updateBusy();
     }
+
+    // ===== 启动流程 =====
 
     /** 首次进入：读本地已安装版本，并恢复上次选中的版本。 */
     public void start() {
         String saved = LauncherConfig.savedSelectedVersion();
         if (saved != null && !saved.isBlank()) {
-            home.reloadThenSelect(saved);
-        } else {
-            home.reload();
+            pendingSelectId = saved;
+        }
+        reloadInstalled();
+    }
+
+    /** 左栏点了「启动游戏」：先把左栏切到状态区，再把任务交给 controller。 */
+    public void launchSelected() {
+        LauncherService.InstalledVersion version = selected;
+        if (version == null) {
+            account.setHint("还没有选择要启动的版本");
+            return;
+        }
+        if (busyAll.get()) {
+            account.setHint("正在安装/启动，请稍候");
+            return;
+        }
+        account.beginLaunch(version.displayName());
+        controller.launch(version.id(), account);
+    }
+
+    /** 终止当前运行中的游戏（预览脚本 / 外部入口）。 */
+    public void terminateGame() {
+        controller.terminate();
+    }
+
+    // ===== 版本数据 =====
+
+    private void reloadInstalled() {
+        controller.loadInstalled(this::renderInstalled, this::installedError);
+    }
+
+    private void renderInstalled(List<LauncherService.InstalledVersion> list) {
+        installed = list == null ? List.of() : list;
+        String keepId = selected == null ? null : selected.id();
+        selected = null;
+
+        String wantedId = pendingSelectId != null ? pendingSelectId : keepId;
+        pendingSelectId = null;
+        if (wantedId != null) {
+            for (LauncherService.InstalledVersion version : installed) {
+                if (version.id().equals(wantedId)) {
+                    selected = version;
+                    break;
+                }
+            }
+        }
+        if (selected == null && !installed.isEmpty()) {
+            selected = installed.get(0);
+        }
+
+        account.setInstalledVersions(installed);
+        account.setSelectedVersion(selected);
+        if (selected != null) {
+            LauncherConfig.saveSelectedVersion(selected.id());
         }
     }
 
-    public LaunchBar launchBar() {
-        return launchBar;
+    private void installedError(String message) {
+        installed = List.of();
+        selected = null;
+        account.setInstalledVersions(List.of());
+        account.setSelectedVersion(null);
+        account.setHint("读取本地版本失败：" + message);
     }
 
-    public HomeView home() {
-        return home;
+    private void selectVersionById(String versionId) {
+        for (LauncherService.InstalledVersion version : installed) {
+            if (version.id().equals(versionId)) {
+                selected = version;
+                account.setSelectedVersion(version);
+                LauncherConfig.saveSelectedVersion(version.id());
+                return;
+            }
+        }
     }
 
-    public DownloadCenterView downloadCenter() {
-        return downloadCenter;
-    }
+    // ===== 页面切换 =====
 
     public void showHome() {
-        home.setVisible(true);
-        home.setManaged(true);
-        downloadCenter.setVisible(false);
-        downloadCenter.setManaged(false);
-        if (!launchBar.isBusy()) {
-            launchBar.setStatus(statusFor(home.selectedVersion()));
-        }
+        showPage(null);
+        updateBottomBar();
     }
 
     public void showDownload() {
-        home.setVisible(false);
-        home.setManaged(false);
-        downloadCenter.setVisible(true);
-        downloadCenter.setManaged(true);
+        showPage(downloadCenter);
         downloadCenter.onShown();
+        updateBottomBar();
         if (!launchBar.isBusy()) {
             launchBar.setStatus("下载中心 · 先选 Minecraft 版本，再决定加载器");
         }
     }
 
-    private void onSelectionChanged(LauncherService.InstalledVersion version) {
-        if (!launchBar.isBusy()) {
-            launchBar.setStatus(statusFor(version));
+    /** 打开版本设置页（整页覆盖右侧内容区）。 */
+    public void openVersionSettings() {
+        if (selected == null) {
+            account.setHint("还没有选择版本");
+            return;
         }
-        // 记住选择，下次打开启动器直接回到这个版本
-        if (version != null) {
-            LauncherConfig.saveSelectedVersion(version.id());
+        versionSettings.show(selected);
+        showPage(versionSettings);
+        updateBottomBar();
+    }
+
+    private void showPage(Node page) {
+        for (Node child : pages.getChildren()) {
+            boolean active = child == page;
+            child.setVisible(active);
+            child.setManaged(active);
         }
     }
 
-    private static String statusFor(LauncherService.InstalledVersion version) {
-        return version == null
-                ? LaunchBar.IDLE_STATUS
-                : "已选择 " + version.displayName() + " · 点击「启动游戏」开始";
+    /** 底部状态条只在下载中心、或真有下载任务时出现。 */
+    private void updateBottomBar() {
+        boolean show = downloadCenter.isVisible() || launchBar.isBusy();
+        launchBar.setVisible(show);
+        launchBar.setManaged(show);
     }
 
-    /** 切换游戏目录：持久化 + 重建 LauncherService + 立刻刷新启动页与下载中心。 */
+    private void updateBusy() {
+        boolean busy = account.isBusy() || launchBar.isBusy();
+        busyAll.set(busy);
+        settings.setGameDirSwitchEnabled(!busy);
+        updateBottomBar();
+    }
+
+    // ===== 设置面板 =====
+
+    public void openSettings() {
+        settings.setGameDir(controller.gameDir().toString());
+        settings.setMemoryMb(controller.memoryMb());
+        settings.setGameDirSwitchEnabled(!busyAll.get());
+        settings.open();
+    }
+
+    public void closeSettings() {
+        settings.close();
+    }
+
+    private void applyMemory(int memoryMb) {
+        controller.setMemoryMb(memoryMb);
+        LauncherConfig.saveMemoryMb(memoryMb);
+        settings.setMemoryMb(controller.memoryMb());
+        account.setHint("内存已设为 " + controller.memoryMb() + " MB（下次启动游戏生效）");
+    }
+
+    /** 切换游戏目录：持久化 + 重建 LauncherService + 立刻刷新左栏版本列表与下载中心。 */
     public void switchGameDir(Path dir) {
         if (dir == null) {
             return;
         }
-        if (launchBar.isBusy()) {
+        if (busyAll.get()) {
             account.setHint("正在安装/启动，稍后再切换游戏目录");
             return;
         }
@@ -134,16 +264,51 @@ public final class AppShell extends BorderPane {
         LauncherConfig.saveGameDir(normalized);
         controller.switchGameDir(normalized);
         account.setGameDir(controller.gameDir().toString());
+        settings.setGameDir(controller.gameDir().toString());
 
-        home.reset();
-        home.reload();
+        installed = List.of();
+        selected = null;
+        account.setInstalledVersions(List.of());
+        account.setSelectedVersion(null);
+        reloadInstalled();
+
         downloadCenter.reset();
         if (downloadCenter.isVisible()) {
             downloadCenter.onShown();
         }
-        launchBar.reset("已切换游戏目录：" + controller.gameDir());
-        if (home.isVisible()) {
-            launchBar.setStatus(statusFor(home.selectedVersion()));
+        if (versionSettings.isVisible()) {
+            showHome();
         }
+        launchBar.reset("已切换游戏目录：" + controller.gameDir());
+    }
+
+    // ===== 访问器（预览脚本 / 外部接线用） =====
+
+    public LaunchBar launchBar() {
+        return launchBar;
+    }
+
+    public AccountPane accountPane() {
+        return account;
+    }
+
+    public DownloadCenterView downloadCenter() {
+        return downloadCenter;
+    }
+
+    public VersionSettingsPage versionSettingsPage() {
+        return versionSettings;
+    }
+
+    public SettingsOverlay settingsOverlay() {
+        return settings;
+    }
+
+    public LauncherService.InstalledVersion selectedVersion() {
+        return selected;
+    }
+
+    public int memoryMb() {
+        return controller.memoryMb();
     }
 }

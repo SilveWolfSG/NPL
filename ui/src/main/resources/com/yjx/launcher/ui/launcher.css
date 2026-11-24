@@ -20,13 +20,166 @@
     -fx-background-color: rgba(0, 0, 0, 0.35);
 }
 
-/* ===== 左侧账号区 ===== */
+/* ===== 左侧栏（账号 + 启动区 + 版本选择，固定 360px） ===== */
 .account-pane {
-    -fx-background-color: rgba(15, 18, 24, 0.80);
-    -fx-padding: 26 20 22 20;
-    -fx-spacing: 12;
-    -fx-border-color: rgba(255, 255, 255, 0.08) transparent transparent transparent;
+    -fx-background-color: rgba(13, 16, 22, 0.88);
+    -fx-padding: 20 24 16 24;
+    -fx-spacing: 10;
+    -fx-border-color: transparent rgba(255, 255, 255, 0.08) transparent transparent;
     -fx-border-width: 0 1 0 0;
+}
+
+.launch-area {
+    -fx-padding: 4 0 6 0;
+}
+
+.launch-box {
+    -fx-spacing: 10;
+}
+
+.launch-main-button {
+    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
+    -fx-text-fill: #ffffff;
+    -fx-background-radius: 12;
+    -fx-padding: 12 20 12 20;
+    -fx-cursor: hand;
+}
+
+.launch-main-button:hover {
+    -fx-background-color: linear-gradient(to right, #669dff, #9d74ff);
+}
+
+.launch-main-button:pressed {
+    -fx-background-color: linear-gradient(to right, #3d78e6, #7a4ae0);
+}
+
+.launch-main-button:disabled {
+    -fx-opacity: 0.5;
+}
+
+.launch-main-title {
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 19px;
+    -fx-font-weight: bold;
+}
+
+.launch-main-version {
+    -fx-text-fill: #e3ecff;
+    -fx-font-size: 11px;
+}
+
+.launch-status-box {
+    -fx-spacing: 10;
+    -fx-padding: 4 2 4 2;
+}
+
+.status-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+}
+
+.status-version {
+    -fx-text-fill: #9fc2ff;
+    -fx-font-size: 12px;
+}
+
+.status-progress {
+    -fx-pref-height: 8;
+}
+
+.status-progress > .track {
+    -fx-background-color: #2b3241;
+    -fx-background-radius: 6;
+}
+
+.status-row {
+    -fx-padding: 0;
+}
+
+.status-key {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+}
+
+.status-value {
+    -fx-text-fill: #dbe4f2;
+    -fx-font-size: 12px;
+}
+
+.terminate-side-button {
+    -fx-background-color: rgba(239, 68, 68, 0.16);
+    -fx-text-fill: #fca5a5;
+    -fx-border-color: rgba(239, 68, 68, 0.45);
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 9 16 9 16;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+
+.terminate-side-button:hover {
+    -fx-background-color: rgba(239, 68, 68, 0.28);
+    -fx-text-fill: #fecaca;
+}
+
+/* ===== 左栏版本选择 ===== */
+.version-scroll {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.version-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.version-option-list {
+    -fx-spacing: 2;
+    -fx-padding: 2 0 2 0;
+}
+
+.version-option {
+    -fx-background-color: rgba(21, 26, 35, 0.86);
+    -fx-background-radius: 8;
+    -fx-border-color: transparent;
+    -fx-border-radius: 8;
+    -fx-padding: 8 12 8 12;
+    -fx-cursor: hand;
+}
+
+.version-option:hover {
+    -fx-background-color: rgba(30, 38, 51, 0.95);
+    -fx-border-color: #3a4a63;
+}
+
+.version-option-selected {
+    -fx-background-color: rgba(30, 44, 68, 0.95);
+    -fx-border-color: #4f8cff;
+}
+
+.version-option-name {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 12px;
+}
+
+.version-option-check {
+    -fx-text-fill: #4ade80;
+    -fx-font-size: 12px;
+}
+
+.settings-entry {
+    -fx-background-color: transparent;
+    -fx-text-fill: #b9c4d4;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 9 14 9 14;
+    -fx-cursor: hand;
+}
+
+.settings-entry:hover {
+    -fx-border-color: #4f8cff;
+    -fx-text-fill: #e8ecf3;
 }
 
 .avatar {
@@ -70,29 +223,6 @@
     -fx-border-width: 1 0 0 0;
 }
 
-/* ===== 按钮 ===== */
-.primary-button {
-    -fx-background-color: #4f8cff;
-    -fx-text-fill: #ffffff;
-    -fx-font-size: 14px;
-    -fx-font-weight: bold;
-    -fx-background-radius: 9;
-    -fx-padding: 12 26 12 26;
-    -fx-cursor: hand;
-}
-
-.primary-button:hover {
-    -fx-background-color: #6a9dff;
-}
-
-.primary-button:pressed {
-    -fx-background-color: #3d78e6;
-}
-
-.primary-button:disabled {
-    -fx-opacity: 0.55;
-}
-
 .ghost-button {
     -fx-background-color: transparent;
     -fx-text-fill: #b9c4d4;
@@ -108,59 +238,15 @@
     -fx-text-fill: #e8ecf3;
 }
 
-.link-button {
-    -fx-background-color: transparent;
-    -fx-text-fill: #7b8494;
-    -fx-font-size: 12px;
-    -fx-padding: 6 0 6 0;
-    -fx-cursor: hand;
-}
-
-.link-button:hover {
-    -fx-text-fill: #7fb0ff;
-    -fx-underline: true;
-}
-
 .version-tag {
     -fx-background-radius: 6;
     -fx-padding: 3 9 3 9;
     -fx-font-size: 11px;
 }
 
-.tag-release {
-    -fx-background-color: rgba(79, 140, 255, 0.16);
-    -fx-text-fill: #7fb0ff;
-}
-
-.tag-snapshot {
-    -fx-background-color: rgba(245, 158, 11, 0.16);
-    -fx-text-fill: #f5b34b;
-}
-
-.tag-modd {
-    -fx-background-color: rgba(139, 92, 246, 0.18);
-    -fx-text-fill: #b79bff;
-}
-
-.tag-other {
-    -fx-background-color: rgba(148, 163, 184, 0.16);
-    -fx-text-fill: #94a3b8;
-}
-
-/* 最新 / 已安装 标记：与类型标签区分开（绿 / 紫） */
-.badge-latest {
-    -fx-background-color: rgba(34, 197, 94, 0.18);
-    -fx-text-fill: #4ade80;
-}
-
 .badge-installed {
     -fx-background-color: rgba(167, 139, 250, 0.18);
     -fx-text-fill: #c4b5fd;
-}
-
-.list-placeholder {
-    -fx-text-fill: #7b8494;
-    -fx-font-size: 12px;
 }
 
 /* ===== 底部启动条 ===== */
@@ -223,85 +309,6 @@
     -fx-background-color: transparent;
 }
 
-/* ===== 启动页 ===== */
-.home-pane {
-    -fx-padding: 22 26 12 26;
-    -fx-spacing: 16;
-}
-
-.download-entry {
-    -fx-background-color: #4f8cff;
-    -fx-text-fill: #ffffff;
-    -fx-font-size: 13px;
-    -fx-font-weight: bold;
-    -fx-background-radius: 9;
-    -fx-padding: 9 20 9 20;
-    -fx-cursor: hand;
-}
-
-.download-entry:hover {
-    -fx-background-color: #6a9dff;
-}
-
-.download-entry:pressed {
-    -fx-background-color: #3d78e6;
-}
-
-.launch-card {
-    -fx-background-color: rgba(14, 17, 24, 0.72);
-    -fx-background-radius: 16;
-    -fx-border-color: rgba(255, 255, 255, 0.07);
-    -fx-border-radius: 16;
-    -fx-padding: 22 26 22 26;
-}
-
-.launch-main-button {
-    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
-    -fx-text-fill: #ffffff;
-    -fx-font-size: 19px;
-    -fx-font-weight: bold;
-    -fx-background-radius: 12;
-    -fx-padding: 14 46 14 46;
-    -fx-cursor: hand;
-}
-
-.launch-main-button:hover {
-    -fx-background-color: linear-gradient(to right, #669dff, #9d74ff);
-}
-
-.launch-main-button:pressed {
-    -fx-background-color: linear-gradient(to right, #3d78e6, #7a4ae0);
-}
-
-.launch-main-button:disabled {
-    -fx-opacity: 0.5;
-}
-
-.selected-version-name {
-    -fx-text-fill: #dbe4f2;
-    -fx-font-size: 13px;
-}
-
-.mini-button {
-    -fx-background-color: transparent;
-    -fx-text-fill: #9fc2ff;
-    -fx-border-color: #2f3746;
-    -fx-border-radius: 7;
-    -fx-background-radius: 7;
-    -fx-padding: 5 16 5 16;
-    -fx-font-size: 12px;
-    -fx-cursor: hand;
-}
-
-.mini-button:hover {
-    -fx-border-color: #4f8cff;
-    -fx-text-fill: #dbe4f2;
-    -fx-background-color: rgba(79, 140, 255, 0.14);
-}
-
-.mini-button:disabled {
-    -fx-opacity: 0.45;
-}
 
 /* ===== 折叠组（启动页 / 下载中心共用） ===== */
 .group {
@@ -342,114 +349,6 @@
     -fx-padding: 8 4 4 12;
 }
 
-/* ===== 已安装版本行 ===== */
-.installed-groups {
-    -fx-padding: 0 2 0 0;
-}
-
-.installed-row {
-    -fx-background-color: rgba(21, 26, 35, 0.88);
-    -fx-background-radius: 9;
-    -fx-border-color: transparent;
-    -fx-border-radius: 9;
-    -fx-padding: 10 14 10 14;
-    -fx-cursor: hand;
-}
-
-.installed-row:hover {
-    -fx-background-color: rgba(30, 38, 51, 0.92);
-    -fx-border-color: #3a4a63;
-}
-
-.installed-row-selected {
-    -fx-background-color: rgba(29, 36, 49, 0.95);
-    -fx-border-color: #4f8cff;
-}
-
-.installed-row-name {
-    -fx-text-fill: #e8ecf3;
-    -fx-font-size: 13px;
-    -fx-font-weight: bold;
-}
-
-.installed-row-id {
-    -fx-text-fill: #5c6473;
-    -fx-font-size: 11px;
-}
-
-/* ===== 滚动容器 ===== */
-.home-scroll,
-.download-scroll {
-    -fx-background-color: transparent;
-    -fx-padding: 0;
-}
-
-.home-scroll > .viewport,
-.download-scroll > .viewport {
-    -fx-background-color: transparent;
-}
-
-/* ===== 空状态 ===== */
-.empty-state {
-    -fx-background-color: rgba(18, 22, 29, 0.55);
-    -fx-background-radius: 14;
-    -fx-border-color: rgba(255, 255, 255, 0.06);
-    -fx-border-radius: 14;
-    -fx-padding: 40;
-}
-
-.empty-text {
-    -fx-text-fill: #9aa4b4;
-    -fx-font-size: 14px;
-}
-
-/* ===== 弹出面板（版本选择 / 版本信息） ===== */
-.popup-card {
-    -fx-background-color: #171b23;
-    -fx-background-radius: 12;
-    -fx-border-color: #2f3746;
-    -fx-border-radius: 12;
-    -fx-padding: 14;
-}
-
-.popup-title {
-    -fx-text-fill: #e8ecf3;
-    -fx-font-size: 13px;
-    -fx-font-weight: bold;
-}
-
-.popup-list {
-    -fx-background-color: transparent;
-    -fx-control-inner-background: transparent;
-    -fx-background-insets: 0;
-    -fx-padding: 0;
-}
-
-.popup-list .list-cell {
-    -fx-background-color: transparent;
-    -fx-padding: 8 10 8 10;
-}
-
-.popup-list .list-cell:filled:hover {
-    -fx-background-color: rgba(79, 140, 255, 0.14);
-    -fx-background-radius: 8;
-}
-
-.popup-list .list-cell:filled:selected {
-    -fx-background-color: rgba(79, 140, 255, 0.24);
-    -fx-background-radius: 8;
-}
-
-.popup-item-name {
-    -fx-text-fill: #e8ecf3;
-    -fx-font-size: 13px;
-}
-
-.popup-item-id {
-    -fx-text-fill: #5c6473;
-    -fx-font-size: 11px;
-}
-
 .info-key {
     -fx-text-fill: #7b8494;
     -fx-font-size: 12px;
@@ -484,6 +383,7 @@
 
 /* ===== 下载中心 ===== */
 .download-center {
+    -fx-background-color: rgba(11, 14, 20, 0.97);
     -fx-padding: 18 26 10 26;
 }
 
@@ -819,3 +719,145 @@
     -fx-background-color: rgba(180, 52, 52, 1);
 }
 
+
+/* ===== 下载中心滚动容器 ===== */
+.download-scroll {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.download-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+/* ===== 设置面板（全窗浮层，ESC / 关闭 / 点遮罩都能收） ===== */
+.settings-overlay {
+    -fx-background-color: transparent;
+}
+
+.settings-backdrop {
+    -fx-background-color: rgba(6, 8, 12, 0.62);
+}
+
+.settings-card {
+    -fx-background-color: rgba(20, 24, 32, 0.98);
+    -fx-background-radius: 14;
+    -fx-border-color: rgba(255, 255, 255, 0.10);
+    -fx-border-radius: 14;
+    -fx-padding: 22 26 24 26;
+}
+
+.settings-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 18px;
+    -fx-font-weight: bold;
+}
+
+.settings-section-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+}
+
+.settings-value {
+    -fx-text-fill: #b9c4d4;
+    -fx-font-size: 12px;
+}
+
+.settings-hint {
+    -fx-text-fill: #5c6473;
+    -fx-font-size: 11px;
+}
+
+.settings-field {
+    -fx-background-color: rgba(14, 18, 24, 0.9);
+    -fx-text-fill: #e8ecf3;
+    -fx-prompt-text-fill: #5c6473;
+    -fx-background-radius: 8;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 8;
+    -fx-padding: 8 10 8 10;
+}
+
+/* ===== 版本设置页（整页覆盖右侧内容区） ===== */
+.version-settings-page {
+    -fx-background-color: rgba(11, 14, 20, 0.97);
+    -fx-padding: 18 26 12 26;
+}
+
+.page-header {
+    -fx-padding: 0 0 6 0;
+}
+
+.page-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 18px;
+    -fx-font-weight: bold;
+}
+
+.page-body {
+    -fx-padding: 6 0 0 0;
+}
+
+.page-nav {
+    -fx-background-color: rgba(15, 18, 24, 0.72);
+    -fx-background-radius: 12;
+    -fx-padding: 12 10 12 10;
+    -fx-spacing: 4;
+}
+
+.page-nav-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #b9c4d4;
+    -fx-background-radius: 8;
+    -fx-padding: 9 12 9 12;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+
+.page-nav-button:hover {
+    -fx-background-color: rgba(79, 140, 255, 0.12);
+    -fx-text-fill: #e8ecf3;
+}
+
+.page-nav-button-active {
+    -fx-background-color: rgba(79, 140, 255, 0.20);
+    -fx-text-fill: #9fc2ff;
+    -fx-font-weight: bold;
+}
+
+.page-scroll {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.page-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.page-cards {
+    -fx-spacing: 14;
+    -fx-padding: 0 4 8 0;
+}
+
+.page-card {
+    -fx-background-color: rgba(20, 25, 33, 0.92);
+    -fx-background-radius: 12;
+    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-radius: 12;
+    -fx-padding: 16 18 18 18;
+}
+
+.card-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+
+.page-placeholder {
+    -fx-background-color: rgba(20, 25, 33, 0.72);
+    -fx-background-radius: 12;
+    -fx-border-color: rgba(255, 255, 255, 0.06);
+    -fx-border-radius: 12;
+    -fx-padding: 22;
+}

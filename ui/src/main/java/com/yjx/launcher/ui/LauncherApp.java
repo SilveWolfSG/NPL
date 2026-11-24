@@ -24,7 +24,8 @@ public class LauncherApp extends Application {
     @Override
     public void start(Stage stage) {
         Path gameDir = LauncherConfig.resolveGameDir();
-        controller = new LaunchController(gameDir);
+        int memoryMb = LauncherConfig.savedMemoryMb(LaunchController.DEFAULT_MEMORY_MB);
+        controller = new LaunchController(gameDir, System.getProperty("user.name", "Player"), memoryMb);
 
         AccountPane account = new AccountPane();
         account.setOfflineUser(controller.username());
@@ -38,8 +39,9 @@ public class LauncherApp extends Application {
         StackPane root = new StackPane(background, shell);
         root.getStyleClass().add("app-root");
 
-        account.setOnChangeBackground(() -> backgroundManager.change(stage));
-        account.setOnResetBackground(backgroundManager::reset);
+        // 背景设置从左侧栏搬进了设置面板，逻辑仍然是 BackgroundManager
+        shell.settingsOverlay().setOnChangeBackground(() -> backgroundManager.change(stage));
+        shell.settingsOverlay().setOnResetBackground(backgroundManager::reset);
         backgroundManager.loadInitial();
 
         Scene scene = new Scene(root, 1180, 720);

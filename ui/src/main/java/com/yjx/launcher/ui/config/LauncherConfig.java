@@ -26,6 +26,7 @@ public final class LauncherConfig {
     private static final String CONFIG_FILE = "launcher.properties";
     private static final String KEY_GAME_DIR = "gameDir";
     private static final String KEY_SELECTED_VERSION = "selectedVersion";
+    private static final String KEY_MEMORY = "memoryMb";
     private static final String SYSTEM_PROPERTY = "ylauncher.gameDir";
 
     private LauncherConfig() {
@@ -130,6 +131,29 @@ public final class LauncherConfig {
     /** 记住用户选中的版本，下次打开自动选中它。 */
     public static void saveSelectedVersion(String versionId) {
         put(KEY_SELECTED_VERSION, versionId);
+    }
+
+    // ===== 最大堆内存（-Xmx） =====
+
+    /** 配置里的最大内存（MB）；没有配置或非法时返回 fallback。 */
+    public static int savedMemoryMb(int fallback) {
+        String value = readAll().get(KEY_MEMORY);
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        try {
+            int mb = Integer.parseInt(value.strip());
+            return mb > 0 ? mb : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /** 记录最大内存（MB）；写入失败只影响下次启动。 */
+    public static void saveMemoryMb(int mb) {
+        if (mb > 0) {
+            put(KEY_MEMORY, String.valueOf(mb));
+        }
     }
 
     /**

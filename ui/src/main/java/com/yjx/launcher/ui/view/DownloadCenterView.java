@@ -66,6 +66,11 @@ public final class DownloadCenterView extends BorderPane {
         } : action;
     }
 
+    /** 全局忙碌模型：启动页正在启动游戏时，这里也要禁用安装入口。 */
+    public void setBusyModel(javafx.beans.value.ObservableValue<Boolean> busy) {
+        vanilla.setBusyModel(busy);
+    }
+
     public ReadOnlyBooleanProperty loadedProperty() {
         return vanilla.loadedProperty();
     }

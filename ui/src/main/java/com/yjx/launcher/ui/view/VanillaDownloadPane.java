@@ -3,9 +3,11 @@ package com.yjx.launcher.ui.view;
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.ui.LaunchController;
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.value.ObservableValue;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
@@ -99,6 +101,9 @@ public final class VanillaDownloadPane extends StackPane {
     private final Button retryButton = new Button("重试");
     private final VBox statusLayer = new VBox(14);
 
+    /** 全局忙碌模型（启动页启动游戏时也要禁用「开始下载」）。 */
+    private ObservableValue<Boolean> busyModel;
+
     public VanillaDownloadPane(LaunchController controller, LaunchBar launchBar) {
         this.controller = controller;
         this.launchBar = launchBar;
@@ -114,10 +119,25 @@ public final class VanillaDownloadPane extends StackPane {
         statusLayer.setVisible(false);
         statusLayer.setManaged(false);
 
-        startButton.disableProperty().bind(launchBar.busyProperty());
+        busyModel = launchBar.busyProperty();
+        startButton.disableProperty().bind(Bindings.createBooleanBinding(this::isBusy, busyModel));
     }
 
     // ===== 对外 API =====
+
+    /** 换一个全局忙碌模型：启动页开始启动游戏时，下载按钮也要禁用。 */
+    public void setBusyModel(ObservableValue<Boolean> busy) {
+        if (busy == null) {
+            return;
+        }
+        this.busyModel = busy;
+        startButton.disableProperty().unbind();
+        startButton.disableProperty().bind(Bindings.createBooleanBinding(this::isBusy, busy));
+    }
+
+    private boolean isBusy() {
+        return Boolean.TRUE.equals(busyModel.getValue());
+    }
 
     public void setOnInstalled(Consumer<String> onInstalled) {
         this.onInstalled = onInstalled == null ? id -> {
@@ -198,7 +218,7 @@ public final class VanillaDownloadPane extends StackPane {
     /** 触发底部「开始下载」。 */
     public void startDownload() {
         String mc = currentMc;
-        if (mc == null || launchBar.isBusy()) {
+        if (mc == null || isBusy()) {
             return;
         }
         if (pendingType == null) {
