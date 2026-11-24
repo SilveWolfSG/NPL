@@ -50,6 +50,12 @@ public final class LaunchController implements AutoCloseable {
         /** 确定进度：0..1 + 状态文字。 */
         void showProgress(double fraction, String text);
 
+        /**
+         * 游戏进程已拉起：保持 busy（禁止重复启动、禁止切目录），
+         * 直到进程退出才复位。避免「游戏已启动」被瞬间刷回「点击启动」。
+         */
+        void showRunning(String text);
+
         /** 流程结束：复位/填满进度条、恢复按钮，显示最终状态。 */
         void showFinished(String text, boolean success);
     }
@@ -280,6 +286,7 @@ public final class LaunchController implements AutoCloseable {
         lastProgressAt.set(0L);
         worker.execute(() -> {
             AtomicReference<String> stageText = new AtomicReference<>("准备中…");
+            boolean gameStarted = false;
             try {
                 Files.createDirectories(dir);
                 Installer.Installed installed = svc.install(versionId, listener(ui, gen, stageText));
@@ -303,13 +310,39 @@ public final class LaunchController implements AutoCloseable {
 
                 fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));
                 Process process = svc.launch(installed, username, memoryMb);
-                fxIf(gen, () -> ui.showFinished("游戏已启动 (pid=" + process.pid() + ")", true));
+
+                // 启动成功后保持「运行中」状态，直到进程真正退出。
+                // 之前这里直接 showFinished，会把状态刷回「点击启动」，导致用户以为没启动而重复点击。
+                gameStarted = true;
+                fxIf(gen, () -> ui.showRunning("游戏运行中 (pid=" + process.pid()
+                        + ") · 窗口出现可能需要十几秒，请稍候"));
+                watchGame(process, ui, gen);
             } catch (Throwable t) {
                 fail(ui, gen, "启动失败：" + describe(t));
             } finally {
-                busy.set(false);
+                if (!gameStarted) {
+                    busy.set(false);
+                }
             }
         });
+    }
+
+    /** 监视游戏进程：退出后才释放 busy 并刷新状态。 */
+    private void watchGame(Process process, LaunchUi ui, long gen) {
+        Thread watcher = new Thread(() -> {
+            int code;
+            try {
+                code = process.waitFor();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                busy.set(false);
+                return;
+            }
+            busy.set(false);
+            fxIf(gen, () -> ui.showFinished("游戏已退出（退出码 " + code + "）", true));
+        }, "ylauncher-game-watch");
+        watcher.setDaemon(true);
+        watcher.start();
     }
 
     /** 通用安装监听器：阶段名翻译成中文，进度走 100ms 节流。 */

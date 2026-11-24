@@ -109,4 +109,16 @@ public final class LaunchBar extends HBox implements LaunchController.LaunchUi {
         status.setText(text);
         onIdle.run();
     }
+
+    /**
+     * 游戏已在运行：保持 busy（按钮禁用、不允许重复启动），进度条归零，
+     * 不触发 onIdle —— 否则状态文字会被刷回「点击启动」，让人误以为没启动。
+     */
+    @Override
+    public void showRunning(String text) {
+        busy.set(true);
+        progress.setProgress(0);
+        percent.setText("");
+        status.setText(text);
+    }
 }

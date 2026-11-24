@@ -1,4 +1,4 @@
-﻿/* YLauncher 娣辫壊涓婚 鈥斺€?JavaFX CSS锛堟棤 box-shadow / transition 绛夋祻瑙堝櫒鐙湁灞炴€э級 */
+/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
 
 .root {
     -fx-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -11,7 +11,7 @@
     -fx-background-color: transparent;
 }
 
-/* ===== 鑳屾櫙灞?===== */
+/* ===== 背景层 ===== */
 .background-view {
     -fx-background-color: #12151b;
 }
@@ -20,7 +20,7 @@
     -fx-background-color: rgba(0, 0, 0, 0.35);
 }
 
-/* ===== 宸︿晶璐﹀彿鍖?===== */
+/* ===== 左侧账号区 ===== */
 .account-pane {
     -fx-background-color: rgba(15, 18, 24, 0.80);
     -fx-padding: 26 20 22 20;
@@ -70,7 +70,7 @@
     -fx-border-width: 1 0 0 0;
 }
 
-/* ===== 鎸夐挳 ===== */
+/* ===== 按钮 ===== */
 .primary-button {
     -fx-background-color: #4f8cff;
     -fx-text-fill: #ffffff;
@@ -121,62 +121,6 @@
     -fx-underline: true;
 }
 
-/* ===== 涓棿鐗堟湰鍒楄〃 ===== */
-.version-pane {
-    -fx-background-color: rgba(10, 12, 17, 0.34);
-    -fx-background-radius: 12;
-    -fx-padding: 22 26 8 26;
-    -fx-spacing: 6;
-}
-
-.version-list {
-    -fx-background-color: transparent;
-    -fx-padding: 10 0 0 0;
-}
-
-.version-list .virtual-flow .clipped-container .sheet {
-    -fx-background-color: transparent;
-}
-
-.version-list .viewport {
-    -fx-background-color: transparent;
-}
-
-.version-list .list-cell {
-    -fx-background-color: transparent;
-    -fx-padding: 5 2 5 2;
-}
-
-.version-list .list-cell:filled:hover .version-row {
-    -fx-border-color: #3a4a63;
-}
-
-.version-list .list-cell:filled:selected .version-row {
-    -fx-background-color: rgba(29, 36, 49, 0.90);
-    -fx-border-color: #4f8cff;
-}
-
-.version-row {
-    -fx-background-color: rgba(18, 22, 29, 0.84);
-    -fx-background-radius: 10;
-    -fx-border-radius: 10;
-    -fx-border-color: rgba(255, 255, 255, 0.10);
-    -fx-border-width: 1;
-    -fx-padding: 12 16 12 16;
-    -fx-spacing: 12;
-}
-
-.version-id {
-    -fx-text-fill: #e8ecf3;
-    -fx-font-size: 14px;
-    -fx-font-weight: bold;
-}
-
-.version-detail {
-    -fx-text-fill: #7b8494;
-    -fx-font-size: 11px;
-}
-
 .version-tag {
     -fx-background-radius: 6;
     -fx-padding: 3 9 3 9;
@@ -203,7 +147,7 @@
     -fx-text-fill: #94a3b8;
 }
 
-/* 鏈€鏂?/ 宸插畨瑁?鏍囪锛氫笌绫诲瀷鏍囩鍖哄垎寮€锛堢豢 / 绱級 */
+/* 最新 / 已安装 标记：与类型标签区分开（绿 / 紫） */
 .badge-latest {
     -fx-background-color: rgba(34, 197, 94, 0.18);
     -fx-text-fill: #4ade80;
@@ -219,7 +163,7 @@
     -fx-font-size: 12px;
 }
 
-/* ===== 搴曢儴鍚姩鏉?===== */
+/* ===== 底部启动条 ===== */
 .launch-bar {
     -fx-background-color: rgba(15, 18, 24, 0.82);
     -fx-padding: 18 26 20 26;
@@ -248,7 +192,7 @@
     -fx-padding: 4;
 }
 
-/* 婊氬姩鏉?*/
+/* 滚动条 */
 .scroll-bar:vertical {
     -fx-background-color: transparent;
     -fx-pref-width: 10;
@@ -272,13 +216,14 @@
 }
 
 /* ============================================================
-   鍚姩椤?/ 涓嬭浇涓績锛圥CL 寮忓竷灞€锛?   ============================================================ */
+   启动页 / 下载中心（PCL 式布局）
+   ============================================================ */
 
 .app-shell {
     -fx-background-color: transparent;
 }
 
-/* ===== 鍚姩椤?===== */
+/* ===== 启动页 ===== */
 .home-pane {
     -fx-padding: 22 26 12 26;
     -fx-spacing: 16;
@@ -358,7 +303,7 @@
     -fx-opacity: 0.45;
 }
 
-/* ===== 鎶樺彔缁勶紙鍚姩椤?/ 涓嬭浇涓績鍏辩敤锛?===== */
+/* ===== 折叠组（启动页 / 下载中心共用） ===== */
 .group {
     -fx-spacing: 0;
 }
@@ -397,7 +342,7 @@
     -fx-padding: 8 4 4 12;
 }
 
-/* ===== 宸插畨瑁呯増鏈 ===== */
+/* ===== 已安装版本行 ===== */
 .installed-groups {
     -fx-padding: 0 2 0 0;
 }
@@ -432,7 +377,7 @@
     -fx-font-size: 11px;
 }
 
-/* ===== 婊氬姩瀹瑰櫒 ===== */
+/* ===== 滚动容器 ===== */
 .home-scroll,
 .download-scroll {
     -fx-background-color: transparent;
@@ -444,7 +389,7 @@
     -fx-background-color: transparent;
 }
 
-/* ===== 绌虹姸鎬?===== */
+/* ===== 空状态 ===== */
 .empty-state {
     -fx-background-color: rgba(18, 22, 29, 0.55);
     -fx-background-radius: 14;
@@ -458,7 +403,7 @@
     -fx-font-size: 14px;
 }
 
-/* ===== 寮瑰嚭闈㈡澘锛堢増鏈€夋嫨 / 鐗堟湰淇℃伅锛?===== */
+/* ===== 弹出面板（版本选择 / 版本信息） ===== */
 .popup-card {
     -fx-background-color: #171b23;
     -fx-background-radius: 12;
@@ -515,7 +460,7 @@
     -fx-font-size: 12px;
 }
 
-/* ===== 璐﹀彿鏍忚ˉ鍏?===== */
+/* ===== 账号栏补充 ===== */
 .mode-tag {
     -fx-background-radius: 6;
     -fx-padding: 3 10 3 10;
@@ -537,7 +482,7 @@
     -fx-font-size: 11px;
 }
 
-/* ===== 涓嬭浇涓績 ===== */
+/* ===== 下载中心 ===== */
 .download-center {
     -fx-padding: 18 26 10 26;
 }
@@ -629,7 +574,7 @@
     -fx-cursor: default;
 }
 
-/* 鑽夋柟鍧楀崰浣嶅浘鏍囷細涓婂崐鑽夌豢銆佷笅鍗婃偿鍦?*/
+/* 草方块占位图标：上半草绿、下半泥土 */
 .grass-block {
     -fx-background-color: linear-gradient(to bottom, #4ade80 0%, #4ade80 45%, #8d6e4f 45%, #8d6e4f 100%);
     -fx-background-radius: 7;
@@ -686,7 +631,7 @@
     -fx-font-size: 14px;
 }
 
-/* ===== 涓嬭浇绗簩绾э細閫夌増鏈悗鐨勯厤缃〉 ===== */
+/* ===== 下载第二级：选版本后的配置页 ===== */
 .config-pane {
     -fx-padding: 6 0 0 0;
 }
@@ -726,7 +671,10 @@
 }
 
 .loader-row-static {
-    -fx-opacity: 0.72;
+    -fx-background-color: rgba(16, 20, 27, 0.92);
+    -fx-border-color: rgba(255, 255, 255, 0.06);
+    -fx-padding: 14 16 14 16;
+    -fx-cursor: default;
 }
 
 .loader-header {
@@ -741,7 +689,7 @@
 }
 
 .loader-subtitle {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: #7b8494;
     -fx-font-size: 11px;
 }
 
@@ -763,6 +711,11 @@
 
 .loader-status-unavailable {
     -fx-text-fill: #5c6473;
+}
+
+/* Forge / NeoForge 当前不支持自动安装：灰色但能看清 */
+.loader-status-unsupported {
+    -fx-text-fill: #8b95a6;
 }
 
 .loader-chevron {

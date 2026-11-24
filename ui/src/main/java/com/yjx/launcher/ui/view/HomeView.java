@@ -169,6 +169,7 @@ public final class HomeView extends VBox {
         installed = List.of();
         selected = null;
         rowNodes.clear();
+        rowButtons.clear();
         expandedGroups.clear();
         groupBox.getChildren().clear();
         hint.setText("正在读取本地已安装版本…");
@@ -195,6 +196,7 @@ public final class HomeView extends VBox {
         String keepId = selected == null ? null : selected.id();
         selected = null;
         rowNodes.clear();
+        rowButtons.clear();
         groupBox.getChildren().clear();
 
         if (installed.isEmpty()) {
@@ -466,6 +468,13 @@ public final class HomeView extends VBox {
 
     // ===== 状态 =====
 
+    /** 任务开始时禁用所有行内「启动」按钮（不用 bind，避免每次刷新累积监听器）。 */
+    private void applyBusyToRows() {
+        boolean busy = launchBar.isBusy();
+        for (Button button : rowButtons.values()) {
+            button.setDisable(busy);
+        }
+    }
     private void showEmptyState(boolean visible) {
         emptyState.setVisible(visible);
         emptyState.setManaged(visible);

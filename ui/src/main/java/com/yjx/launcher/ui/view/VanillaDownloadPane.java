@@ -39,6 +39,16 @@ import java.util.function.Consumer;
  */
 public final class VanillaDownloadPane extends StackPane {
 
+    /**
+     * 是否自动探测 Forge / NeoForge 的加载器版本。
+     *
+     * <p>core 的 {@code installLoader} 对这两个加载器还会抛「自动安装尚未实现」，探测出来也装不了；
+     * 而它们的元数据接口（promotions_slim.json / maven-metadata.xml）在部分网络下要几十秒甚至超时，
+     * 会把单线程 worker 占住、拖慢后面的 Fabric 安装。所以当前关闭：第二级只探测 Fabric，
+     * Forge / NeoForge 显示「暂不支持自动安装」。core 实现后把这里改成 true 即可恢复探测。</p>
+     */
+    private static final boolean PROBE_UNSUPPORTED_LOADERS = false;
+
     /** 版本分组：对应 PCL 的正式版 / 预览版 / 远古版 / 愚人节版。 */
     private enum Category {
         RELEASE("正式版"),
@@ -243,14 +253,26 @@ public final class VanillaDownloadPane extends StackPane {
         loaderHint.getStyleClass().add("section-hint");
         VBox loaderTitleBox = new VBox(3, loaderTitle, loaderHint);
 
-        rows.put(LoaderType.FORGE, new LoaderRow(LoaderType.FORGE, "老牌加载器，模组生态最广",
-                controller, new RowHandler()));
-        rows.put(LoaderType.NEOFORGE, new LoaderRow(LoaderType.NEOFORGE, "Forge 社区分支，面向新版本",
-                controller, new RowHandler()));
         rows.put(LoaderType.FABRIC, new LoaderRow(LoaderType.FABRIC, "轻量，兼容绝大多数现代模组",
                 controller, new RowHandler()));
-        loaderRowsBox.getChildren().addAll(rows.get(LoaderType.FORGE), rows.get(LoaderType.NEOFORGE),
-                rows.get(LoaderType.FABRIC), buildOptiFineRow());
+        if (PROBE_UNSUPPORTED_LOADERS) {
+            // core 支持 Forge / NeoForge 自动安装后把上面的开关改成 true，这两行会自动探测
+            rows.put(LoaderType.FORGE, new LoaderRow(LoaderType.FORGE, "老牌加载器，模组生态最广",
+                    controller, new RowHandler()));
+            rows.put(LoaderType.NEOFORGE, new LoaderRow(LoaderType.NEOFORGE, "Forge 社区分支，面向新版本",
+                    controller, new RowHandler()));
+            loaderRowsBox.getChildren().addAll(rows.get(LoaderType.FORGE), rows.get(LoaderType.NEOFORGE),
+                    rows.get(LoaderType.FABRIC),
+                    buildStaticLoaderRow("OptiFine", "光影 / 画质增强", "无", "loader-status-unavailable"));
+        } else {
+            loaderRowsBox.getChildren().addAll(
+                    buildStaticLoaderRow("Forge", "需要运行官方 installer，后续版本支持",
+                            "暂不支持自动安装", "loader-status-unsupported"),
+                    buildStaticLoaderRow("NeoForge", "需要运行官方 installer，后续版本支持",
+                            "暂不支持自动安装", "loader-status-unsupported"),
+                    rows.get(LoaderType.FABRIC),
+                    buildStaticLoaderRow("OptiFine", "光影 / 画质增强", "无", "loader-status-unavailable"));
+        }
 
         ScrollPane loaderScroll = new ScrollPane(loaderRowsBox);
         loaderScroll.getStyleClass().add("download-scroll");
@@ -276,18 +298,19 @@ public final class VanillaDownloadPane extends StackPane {
         level2.getStyleClass().add("config-pane");
     }
 
-    private Node buildOptiFineRow() {
-        Label name = new Label("OptiFine");
+    private Node buildStaticLoaderRow(String nameText, String subtitleText, String statusText,
+                                      String statusStyleClass) {
+        Label name = new Label(nameText);
         name.getStyleClass().add("loader-name");
-        Label subtitle = new Label("光影 / 画质增强");
+        Label subtitle = new Label(subtitleText);
         subtitle.getStyleClass().add("loader-subtitle");
         VBox texts = new VBox(2, name, subtitle);
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        Label status = new Label("无");
-        status.getStyleClass().addAll("loader-status", "loader-status-unavailable");
+        Label status = new Label(statusText);
+        status.getStyleClass().addAll("loader-status", statusStyleClass);
 
         HBox row = new HBox(12, texts, spacer, status);
         row.getStyleClass().addAll("loader-row", "loader-row-static");
@@ -503,11 +526,15 @@ public final class VanillaDownloadPane extends StackPane {
         pendingVersion = null;
         configVersion.setText(mcVersion);
 
-        probesRemaining = 3;
+        // 只自动探测 Fabric：它是当前唯一能真正安装的加载器，BMCLAPI 镜像几乎秒回。
+        // Forge / NeoForge 的 installLoader 在 core 里还没实现，探测也没有意义，
+        // 而且它们的元数据接口很慢，会把单 worker 线程占住，所以这里直接不请求。
+        List<LoaderType> probeTypes = PROBE_UNSUPPORTED_LOADERS
+                ? List.of(LoaderType.FABRIC, LoaderType.FORGE, LoaderType.NEOFORGE)
+                : List.of(LoaderType.FABRIC);
+        probesRemaining = probeTypes.size();
         loadersSettled.set(false);
-        // 先探测 Fabric：它是当前唯一能真正安装的加载器，先让它显示出来；
-        // Forge / NeoForge 的元数据接口在部分网络下会很慢，排在后面不挡 Fabric。
-        for (LoaderType type : List.of(LoaderType.FABRIC, LoaderType.FORGE, LoaderType.NEOFORGE)) {
+        for (LoaderType type : probeTypes) {
             LoaderRow row = rows.get(type);
             if (row != null) {
                 row.loadFor(mcVersion);

@@ -13,17 +13,29 @@
 | 平台规则判定（os.name / arch / versionRange / features） | ✅ |
 | 多线程下载 + SHA1 校验 + 断点跳过 | ✅ |
 | libraries 解析与 classpath 组装 | ✅ |
-| 旧版本 natives 解压 | ✅（1.19+ 版本走 classpath，无需解压） |
+| 旧版本 natives 解压 | ✅（1.19+ 走 classpath，无需解压） |
 | assets 索引与对象下载 | ✅ |
 | log4j 配置下载 | ✅ |
 | 离线账号 UUID 生成 | ✅ |
 | 启动参数组装与进程启动 | ✅ |
-| **Java 运行时自动选择**（按版本要求挑 JRE） | ✅ |
-| JavaFX 图形界面（可自定义背景） | ✅ |
+| Java 运行时自动选择（按版本要求挑 JRE） | ✅ |
+| **Fabric 安装与启动** | ✅ |
+| `inheritsFrom` 版本合并 | ✅ |
+| JavaFX 界面：已安装版本折叠 / 版本选择 / 切换游戏目录 | ✅ |
+| 下载中心（版本按类型折叠 + 加载器联动） | ✅ |
+| 自定义背景图 | ✅ |
+| Forge / NeoForge 自动安装 | ❌ 需运行官方 installer |
+| 模组 / 整合包下载 | ⬜ 待做 |
 | 微软正版登录 | ⬜ 待做 |
-| Fabric / Forge / NeoForge 安装 | ⬜ 待做 |
 | 下载源镜像切换 | ⬜ 待做 |
-| 多实例管理 | ⬜ 待做 |
+
+## 界面
+
+- **启动页**：左侧账号与设置（离线账号、游戏目录、背景），中间已安装版本按大版本折叠，大按钮「启动游戏」+「版本选择」「版本设置」
+- **下载中心**：整页切换，左侧资源分类（原版游戏；Mod/整合包等占位），右侧「最新版本卡片 + 按 正式版/预览版/远古版/愚人节版 折叠」
+- **加载器选择**：选定 MC 版本后才进入，Fabric 自动列出可用 loader（推荐版默认选中），Forge/NeoForge 明确标注暂不支持
+
+
 
 ## 模块结构
 
@@ -116,6 +128,12 @@ gradle :cli:run --args="run 1.20.1 --dir D:\mc-test --username Steve"
 ## 踩过的坑
 
 **HTTP/2 协商挂起**：`libraries.minecraft.net` 在 Java `HttpClient` 默认的 HTTP/2 下会握手成功但**不发送数据**，表现为 `.part` 文件恒为 0 字节且永不超时（curl 正常，因为它走 1.1）。解决办法是强制 `HttpClient.Version.HTTP_1_1`，并在下载器里加 3 次重试。
+
+**合并时 natives 被吃掉**：`inheritsFrom` 合并去重的 key 如果用 `group:artifact`，会把 `org.lwjgl:lwjgl:3.3.1` 和 `org.lwjgl:lwjgl:3.3.1:natives-windows` 当成同一个库。原版 49 个 lwjgl 条目合并后只剩 7 个，启动即崩在 `Failed to load a library` / `NoClassDefFoundError: RenderSystem`。去重 key 必须带上 classifier。
+
+**Fabric profile 没有下载地址**：官方版 JSON 有 `downloads.artifact`，但 Fabric 的 profile 只给 maven 坐标 `name` + 仓库根 `url`，需要自行拼 `group/artifact/version/artifact-version.jar`。
+
+**meta.fabricmc.net 会卡死 Java 客户端**：curl 能下（慢），Java `HttpClient` 同步 `send` 会永久挂住（实测 449 秒不返回，`HttpRequest.timeout` 也不生效）——Cloudflare 对非浏览器 TLS 指纹的处理。改用 `sendAsync + orTimeout` 做硬超时，加载器元数据优先走 BMCLAPI 镜像（profile 0.2 秒 vs 官方 60 秒没下完）。
 
 **增量编译残留**：`core/build/classes` 里残留源码已删除的旧 class 会导致「找不到符号」的假编译错误，先 `gradle :core:clean` 即可。
 

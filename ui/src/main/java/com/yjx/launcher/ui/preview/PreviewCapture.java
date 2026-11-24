@@ -121,25 +121,31 @@ public final class PreviewCapture {
                         snapshot(stage, dir.resolve("preview-download.png"));
 
                         shell.downloadCenter().vanillaPane().selectVersion("1.20.1");
-                        // Forge / NeoForge 的元数据接口在部分网络下很慢，这里只等 Fabric 拿到列表
+                        // 只自动探测 Fabric，进配置页基本秒出；等它的列表就够了
                         await(() -> shell.downloadCenter().vanillaPane().selectRecommendedLoader(LoaderType.FABRIC),
-                                240_000, "Fabric 加载器列表", () -> {
-                                    shell.downloadCenter().vanillaPane().expandLoader(LoaderType.FABRIC);
-                                    after(700, () -> {
-                                        log("已选加载器: "
-                                                + shell.downloadCenter().vanillaPane().pendingLoader());
+                                120_000, "Fabric 加载器列表", () -> {
+                                    log("已选加载器: "
+                                            + shell.downloadCenter().vanillaPane().pendingLoader());
+                                    after(500, () -> {
+                                        // 图一：四行加载器全貌（Forge/NeoForge 暂不支持、OptiFine 无）
                                         snapshot(stage, dir.resolve("preview-download-config.png"));
 
-                                        // 真正跑一次 Fabric 安装，验证状态栏进度链路
-                                        shell.downloadCenter().vanillaPane().startDownload();
-                                        after(1600,
-                                                () -> snapshot(stage, dir.resolve("preview-fabric-installing.png")));
-                                        await(() -> !shell.launchBar().isBusy(), 240_000, "Fabric 安装",
-                                                () -> after(900, () -> {
-                                                    snapshot(stage, dir.resolve("preview-fabric-done.png"));
-                                                    log("预览完成，退出");
-                                                    finish();
-                                                }));
+                                        // 图二：Fabric 展开，看推荐版本与测试版标记
+                                        shell.downloadCenter().vanillaPane().expandLoader(LoaderType.FABRIC);
+                                        after(700, () -> {
+                                            snapshot(stage, dir.resolve("preview-download-config-fabric.png"));
+
+                                            // 真正跑一次 Fabric 安装，验证状态栏进度链路
+                                            shell.downloadCenter().vanillaPane().startDownload();
+                                            after(1600,
+                                                    () -> snapshot(stage, dir.resolve("preview-fabric-installing.png")));
+                                            await(() -> !shell.launchBar().isBusy(), 240_000, "Fabric 安装",
+                                                    () -> after(900, () -> {
+                                                        snapshot(stage, dir.resolve("preview-fabric-done.png"));
+                                                        log("预览完成，退出");
+                                                        finish();
+                                                    }));
+                                        });
                                     });
                                 });
                     }));
