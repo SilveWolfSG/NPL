@@ -139,13 +139,21 @@ public final class LaunchController implements AutoCloseable {
 
             Installer.Installed installed = service.install(versionId, listener);
 
-            // Java 大版本校验：不满足时只提示，不抛异常、不启动。
+            // Java 大版本校验：core 会自动挑选满足要求的 JRE，这里只检查本机是否存在。
             int required = safeRequiredJava(versionId);
-            int current = Runtime.version().feature();
-            if (required > 0 && required > current) {
-                finish(ui, "该版本需要 Java " + required + "，当前环境为 Java " + current
-                        + "，已跳过启动（游戏已下载完成）", true);
-                return;
+            if (required > 0) {
+                var runtimes = service.availableRuntimes();
+                boolean hasRuntime = runtimes.stream().anyMatch(r -> r.majorVersion() >= required);
+                if (!hasRuntime) {
+                    String available = runtimes.stream()
+                            .map(r -> "Java " + r.majorVersion())
+                            .distinct()
+                            .reduce((x, y) -> x + "/" + y)
+                            .orElse("无");
+                    finish(ui, "该版本需要 Java " + required + "，但本机只有 " + available
+                            + "，已跳过启动（游戏已下载完成）", true);
+                    return;
+                }
             }
 
             fx(() -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));

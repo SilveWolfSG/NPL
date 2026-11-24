@@ -18,7 +18,8 @@
 | log4j 配置下载 | ✅ |
 | 离线账号 UUID 生成 | ✅ |
 | 启动参数组装与进程启动 | ✅ |
-| JavaFX 图形界面（可自定义背景） | 🚧 开发中 |
+| **Java 运行时自动选择**（按版本要求挑 JRE） | ✅ |
+| JavaFX 图形界面（可自定义背景） | ✅ |
 | 微软正版登录 | ⬜ 待做 |
 | Fabric / Forge / NeoForge 安装 | ⬜ 待做 |
 | 下载源镜像切换 | ⬜ 待做 |
@@ -103,6 +104,20 @@ gradle :cli:run --args="run 1.20.1 --dir D:\mc-test --username Steve"
 - 目前只支持**不带 `inheritsFrom` 的完整版本 JSON**（加载器版本需先合并父版本，尚未实现）
 - 无正版登录，仅离线账号
 - 下载源暂固定为官方源，尚未支持镜像切换
+- Java 运行时只做**本机扫描**，找不到匹配版本时不会自动下载 JRE
+
+## 实测记录
+
+| 版本 | Java 需求 | 结果 |
+|---|---|---|
+| 1.20.1 | 17 | ✅ 3645 文件 / 704.5 MB，进主菜单 |
+| 26.3（最新正式版） | 25 | ✅ 5242 文件 / 606.8 MB，自动选中 `java-runtime-epsilon` 并进主菜单 |
+
+## 踩过的坑
+
+**HTTP/2 协商挂起**：`libraries.minecraft.net` 在 Java `HttpClient` 默认的 HTTP/2 下会握手成功但**不发送数据**，表现为 `.part` 文件恒为 0 字节且永不超时（curl 正常，因为它走 1.1）。解决办法是强制 `HttpClient.Version.HTTP_1_1`，并在下载器里加 3 次重试。
+
+**增量编译残留**：`core/build/classes` 里残留源码已删除的旧 class 会导致「找不到符号」的假编译错误，先 `gradle :core:clean` 即可。
 
 ## 免责声明
 

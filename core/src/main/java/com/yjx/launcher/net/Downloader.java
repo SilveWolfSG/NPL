@@ -117,12 +117,31 @@ public final class Downloader implements AutoCloseable {
         }
     }
 
+    /** 带重试的下载：连接被重置、读超时、SHA1 不符都会重试。 */
     private void fetch(Task t) throws IOException, InterruptedException {
+        IOException last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                fetchOnce(t);
+                return;
+            } catch (IOException e) {
+                last = e;
+                if (attempt < 3) {
+                    Thread.sleep(800L * attempt);
+                }
+            }
+        }
+        throw last == null ? new IOException("download failed: " + t.url()) : last;
+    }
+
+    private void fetchOnce(Task t) throws IOException, InterruptedException {
         Files.createDirectories(t.target().getParent());
         Path part = t.target().resolveSibling(t.target().getFileName() + ".part");
+        Files.deleteIfExists(part);
 
         HttpRequest req = HttpRequest.newBuilder(URI.create(t.url()))
-                .timeout(java.time.Duration.ofMinutes(10))
+                .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .timeout(java.time.Duration.ofMinutes(5))
                 .header("User-Agent", "YLauncher/0.1.0 (self-use launcher)")
                 .GET()
                 .build();

@@ -2,6 +2,7 @@ package com.yjx.launcher;
 
 import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.launch.LaunchBuilder;
+import com.yjx.launcher.env.JavaRuntimeResolver;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.model.VersionManifest;
 import com.yjx.launcher.net.Http;
@@ -117,14 +118,42 @@ public final class LauncherService implements AutoCloseable {
         }
     }
 
-    /** 用当前 JVM 启动游戏。 */
+    /**
+     * 启动游戏：按版本 JSON 声明的 javaVersion.majorVersion 自动挑选合适的 JRE。
+     * 找不到满足要求的运行时会抛 IOException，调用方应把消息展示给用户。
+     */
     public Process launch(Installer.Installed installed, String username, int maxMemoryMb) throws IOException {
+        int required = installed.version().javaVersion == null
+                ? -1
+                : installed.version().javaVersion.majorVersion;
+
+        JavaRuntimeResolver.JavaRuntime runtime = JavaRuntimeResolver.select(required);
+        if (runtime == null) {
+            String available = availableRuntimes().stream()
+                    .map(r -> "Java " + r.majorVersion())
+                    .reduce((a, b) -> a + ", " + b)
+                    .orElse("无");
+            throw new IOException("该版本需要 Java " + required
+                    + "，但本机只找到: " + available + "。请安装对应版本的 Java，"
+                    + "或用 -Dylauncher.javaDirs=<JRE目录> 指定");
+        }
+
         LaunchBuilder builder = new LaunchBuilder(paths);
-        String javaPath = currentJavaExecutable();
+        String javaPath = runtime.javaExe().toString();
         List<String> command = builder.buildCommand(installed,
                 LaunchBuilder.OfflineAccount.of(username),
                 new LaunchBuilder.LaunchOptions(javaPath, maxMemoryMb, 854, 480, "YLauncher", ""));
         return builder.launch(command, paths.root());
+    }
+
+    /** 本机可用的 Java 运行时（供 UI 展示 / 诊断）。 */
+    public List<JavaRuntimeResolver.JavaRuntime> availableRuntimes() {
+        return JavaRuntimeResolver.scan();
+    }
+
+    /** 该版本要求的最低 Java 大版本；-1 表示未知。 */
+    public static int requiredJavaOf(Installer.Installed installed) {
+        return installed.version().javaVersion == null ? -1 : installed.version().javaVersion.majorVersion;
     }
 
     /** 该版本 JSON 声明的 Java 大版本（决定用哪个 JRE；当前环境未必满足）。 */
@@ -135,12 +164,6 @@ public final class LauncherService implements AutoCloseable {
         }
         VersionJson json = source.gson().fromJson(Files.readString(jsonPath), VersionJson.class);
         return json.javaVersion == null ? -1 : json.javaVersion.majorVersion;
-    }
-
-    private static String currentJavaExecutable() {
-        String home = System.getProperty("java.home");
-        boolean win = System.getProperty("os.name", "").toLowerCase().contains("win");
-        return Path.of(home, "bin", win ? "java.exe" : "java").toString();
     }
 
     @Override

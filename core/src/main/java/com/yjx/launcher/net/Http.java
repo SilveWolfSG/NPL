@@ -16,6 +16,9 @@ public final class Http {
 
     public Http() {
         this.client = HttpClient.newBuilder()
+                // 强制 HTTP/1.1：libraries.minecraft.net 走 HTTP/2 时会协商成功但不发数据，
+                // 表现为 .part 恒为 0 字节、无超时地挂起。curl 能下正是因为走了 1.1。
+                .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .connectTimeout(Duration.ofSeconds(15))
                 .build();

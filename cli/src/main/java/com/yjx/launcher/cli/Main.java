@@ -1,8 +1,9 @@
 package com.yjx.launcher.cli;
 
 import com.yjx.launcher.LauncherPaths;
+import com.yjx.launcher.LauncherService;
+import com.yjx.launcher.env.JavaRuntimeResolver;
 import com.yjx.launcher.install.Installer;
-import com.yjx.launcher.launch.LaunchBuilder;
 import com.yjx.launcher.model.VersionManifest;
 import com.yjx.launcher.net.Http;
 import com.yjx.launcher.net.MojangSource;
@@ -53,26 +54,40 @@ public final class Main {
 
         switch (cmd) {
             case "list" -> listVersions();
+            case "runtimes" -> listRuntimes();
             case "install" -> {
                 requireVersion(a);
                 new Installer(paths).install(a.get(1), new ConsoleListener());
             }
             case "run" -> {
                 requireVersion(a);
-                Installer.Installed installed = new Installer(paths).install(a.get(1), new ConsoleListener());
-                LaunchBuilder lb = new LaunchBuilder(paths);
-                String javaPath = javaExecutable();
-                System.out.println("[启动] " + javaPath);
-                List<String> command = lb.buildCommand(installed,
-                        LaunchBuilder.OfflineAccount.of(username),
-                        LaunchBuilder.LaunchOptions.defaults(javaPath));
-                System.out.println("[命令] " + String.join(" ", command));
-                Process p = lb.launch(command, paths.root());
-                System.out.println("[运行中] pid=" + p.pid());
-                System.out.println("[退出码] " + p.waitFor());
+                // 走 LauncherService：自动按版本要求挑选合适的 JRE
+                try (LauncherService svc = new LauncherService(Path.of(dir))) {
+                    ConsoleListener listener = new ConsoleListener();
+                    Installer.Installed installed = svc.install(a.get(1), listener);
+                    int required = LauncherService.requiredJavaOf(installed);
+                    System.out.println("[Java] 该版本要求 Java " + (required > 0 ? required : "未知"));
+                    Process p = svc.launch(installed, username, 4096);
+                    System.out.println("[运行中] pid=" + p.pid());
+                    System.out.println("[退出码] " + p.waitFor());
+                }
             }
             default -> usage();
         }
+    }
+
+    private static void listRuntimes() {
+        var list = JavaRuntimeResolver.scan();
+        if (list.isEmpty()) {
+            System.out.println("没有找到任何 Java 运行时");
+            return;
+        }
+        System.out.println("检测到 " + list.size() + " 个 Java 运行时：");
+        for (var r : list) {
+            System.out.println("  Java " + r.majorVersion() + "  " + r.javaExe());
+        }
+        System.out.println();
+        System.out.println("当前 JVM: Java " + Runtime.version().feature());
     }
 
     private static void requireVersion(List<String> a) {
@@ -103,11 +118,11 @@ public final class Main {
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase().contains("win");
     }
-
     private static void usage() {
         System.out.println("""
                 用法: cli <命令> [参数]
                   list                        列出版本
+                  runtimes                    列出本机可用的 Java 运行时
                   install <版本>               仅下载
                   run     <版本>               下载并启动
                 选项:
@@ -118,8 +133,8 @@ public final class Main {
                 """);
     }
 
-    /** 控制台进度输出（节流，避免刷屏）。 */
-    private static final class ConsoleListener implements Installer.Listener {
+    /** 控制台进度输出（节流，避免刷屏）。两个 Listener 接口方法签名一致，一处实现即可。 */
+    private static final class ConsoleListener implements Installer.Listener, LauncherService.Listener {
         private String lastStage = "";
         private long lastPrint;
 
