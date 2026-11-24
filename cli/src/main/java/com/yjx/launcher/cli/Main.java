@@ -56,6 +56,18 @@ public final class Main {
         switch (cmd) {
             case "list" -> listVersions();
             case "runtimes" -> listRuntimes();
+            case "installed" -> {
+                try (LauncherService svc = new LauncherService(Path.of(dir))) {
+                    var list = svc.installedVersionDetails();
+                    System.out.println("目录 " + svc.paths().root() + " 下已安装 " + list.size() + " 个版本：");
+                    for (var v : list) {
+                        String loader = v.loaderType() == null
+                                ? "原版"
+                                : v.loaderType().displayName() + " " + v.loaderVersion();
+                        System.out.println("  " + v.id() + "   [" + loader + "]   mc=" + v.mcVersion());
+                    }
+                }
+            }
             case "install" -> {
                 requireVersion(a);
                 new Installer(paths).install(a.get(1), new ConsoleListener());
@@ -147,6 +159,7 @@ public final class Main {
         System.out.println("""
                 用法: cli <命令> [参数]
                   list                        列出版本
+                  installed                   列出本地已安装版本（含加载器归属）
                   runtimes                    列出本机可用的 Java 运行时
                   install <版本>               仅下载
                   run     <版本>               下载并启动

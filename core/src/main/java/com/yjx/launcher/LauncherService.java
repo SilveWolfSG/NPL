@@ -193,13 +193,38 @@ public final class LauncherService implements AutoCloseable {
         return out;
     }
 
+    /**
+     * PCL / HMCL 的版本目录命名：1.20.1-Fabric 0.15.11 / 26.3-Fabric 0.20.1 / 1.20.1-Forge 47.3.0
+     */
+    private static final java.util.regex.Pattern PCL_STYLE_ID =
+            java.util.regex.Pattern.compile(
+                    "^(.+?)-\\s*(Fabric|Forge|NeoForge|OptiFine|Quilt)\\s*[- ]?(.+)$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
     private static InstalledVersion parseInstalled(String id) {
+        // 本启动器自己的格式：1.20.1-fabric-0.15.11
         for (LoaderType t : LoaderType.values()) {
             String marker = "-" + t.idPrefix() + "-";
             int idx = id.indexOf(marker);
             if (idx > 0) {
                 return new InstalledVersion(id, id.substring(0, idx), t, id.substring(idx + marker.length()));
             }
+        }
+        // 其他启动器常见的格式：1.20.1-Fabric 0.15.11
+        var m = PCL_STYLE_ID.matcher(id);
+        if (m.matches()) {
+            String loaderName = m.group(2);
+            LoaderType type = null;
+            for (LoaderType t : LoaderType.values()) {
+                if (t.name().equalsIgnoreCase(loaderName)) {
+                    type = t;
+                    break;
+                }
+            }
+            if (type != null) {
+                return new InstalledVersion(id, m.group(1).trim(), type, m.group(3).trim());
+            }
+            // Quilt / OptiFine 之类暂不归入已知类型，按原版展示但不丢名字
         }
         return new InstalledVersion(id, id, null, null);
     }
