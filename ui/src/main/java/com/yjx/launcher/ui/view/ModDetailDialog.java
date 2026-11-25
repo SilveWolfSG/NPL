@@ -440,11 +440,14 @@ public final class ModDetailDialog {
         compat.getStyleClass().add("mod-tag");
 
         VBox text = new VBox(3, versionLabel, meta, compat);
+        text.setMinWidth(0);
         HBox.setHgrow(text, Priority.ALWAYS);
 
         Path dir = target == null ? null : controller.modsDir(target.id());
         Button download = new Button("下载");
         download.getStyleClass().add("ghost-button");
+        // 防止长文件名把按钮压成「...」
+        download.setMinWidth(Region.USE_PREF_SIZE);
         downloadButtons.add(download);
 
         if (dir == null) {

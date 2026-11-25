@@ -392,20 +392,28 @@ public final class VersionSettingsPage extends VBox {
     private HBox buildModRow(ModScanner.ModInfo info) {
         Label name = new Label(info.displayName());
         name.getStyleClass().add("mod-detail-version");
+        name.setWrapText(true);
+        name.setMaxWidth(Double.MAX_VALUE);
 
         Label meta = new Label(modMetaText(info));
         meta.getStyleClass().add("mod-meta");
         meta.setWrapText(true);
+        meta.setMaxWidth(Double.MAX_VALUE);
 
         VBox text = new VBox(2, name, meta);
+        // 长文件名会把文本撑得很宽，HBox 挤掉后面按钮（按钮被压成「...」）：
+        // 文本允许收缩，按钮禁止收缩到 pref 以下
+        text.setMinWidth(0);
         HBox.setHgrow(text, Priority.ALWAYS);
 
         Button toggle = new Button(info.enabled() ? "禁用" : "启用");
         toggle.getStyleClass().add("ghost-button");
+        toggle.setMinWidth(Region.USE_PREF_SIZE);
         toggle.setOnAction(e -> toggleMod(info));
 
         Button delete = new Button("删除");
         delete.getStyleClass().add("ghost-button");
+        delete.setMinWidth(Region.USE_PREF_SIZE);
         delete.setOnAction(e -> deleteMod(info, delete));
 
         HBox row = new HBox(10, text, toggle, delete);
