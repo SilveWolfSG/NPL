@@ -26,6 +26,8 @@ public final class LauncherConfig {
 
     private static final String CONFIG_FILE = "launcher.properties";
     private static final String KEY_GAME_DIR = "gameDir";
+    /** 最近用过的游戏目录（最近在前，{@code |} 分隔），切目录时不用每次重新找。 */
+    private static final String KEY_GAME_DIR_HISTORY = "gameDirHistory";
     private static final String KEY_SELECTED_VERSION = "selectedVersion";
     private static final String KEY_MEMORY = "memoryMb";
     /** 强调色（旧版本里是「左栏底色」，现在语义改成强调色，见 {@link #migrateTheme()}）。 */
@@ -122,12 +124,60 @@ public final class LauncherConfig {
         }
     }
 
-    /** 记录游戏目录；写入失败只影响下次启动。 */
+    /** 记录游戏目录；写入失败只影响下次启动。同时记入「最近使用」历史。 */
     public static void saveGameDir(Path dir) {
         if (dir == null) {
             return;
         }
-        put(KEY_GAME_DIR, dir.toAbsolutePath().normalize().toString());
+        Path normalized = dir.toAbsolutePath().normalize();
+        put(KEY_GAME_DIR, normalized.toString());
+        recordGameDirHistory(normalized);
+    }
+
+    /**
+     * 最近用过的游戏目录（最近在前，最多 8 个，只保留仍然存在的目录）。
+     *
+     * <p>切换目录时不用再每次去文件选择器里翻——尤其是同时有几个
+     * {.minecraft}（自己的整合包 / 测试目录）的情况。</p>
+     */
+    public static List<Path> gameDirHistory() {
+        List<Path> result = new ArrayList<>();
+        String raw = readAll().get(KEY_GAME_DIR_HISTORY);
+        if (raw == null || raw.isBlank()) {
+            return result;
+        }
+        for (String part : raw.split("\\|")) {
+            if (part.isBlank()) {
+                continue;
+            }
+            try {
+                Path path = Paths.get(part).toAbsolutePath().normalize();
+                if (Files.isDirectory(path) && !result.contains(path)) {
+                    result.add(path);
+                }
+            } catch (RuntimeException ignored) {
+                // 非法路径直接忽略
+            }
+        }
+        return result;
+    }
+
+    /** 把目录记入历史（去重、移到最前、上限 8 个）。 */
+    private static void recordGameDirHistory(Path dir) {
+        List<Path> history = gameDirHistory();
+        history.remove(dir);
+        history.add(0, dir);
+        while (history.size() > 8) {
+            history.remove(history.size() - 1);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Path path : history) {
+            if (sb.length() > 0) {
+                sb.append('|');
+            }
+            sb.append(path);
+        }
+        put(KEY_GAME_DIR_HISTORY, sb.toString());
     }
 
     // ===== 上次选中的版本 =====

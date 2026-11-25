@@ -52,6 +52,8 @@ public final class SettingsOverlay extends StackPane {
     public static final int MEMORY_MAX = 32768;
 
     private final Label gameDirValue = new Label();
+    /** 最近用过的游戏目录：点一下直接切，不用每次重新翻文件选择器。 */
+    private final ComboBox<Path> gameDirHistoryBox = new ComboBox<>();
     private final TextField memoryField = new TextField();
     private final Label memorySummary = new Label();
     private final Label memoryHint = new Label("单位 MB（-Xmx），下次启动游戏生效");
@@ -439,7 +441,37 @@ public final class SettingsOverlay extends StackPane {
         HBox gameDirRow = row(10, gameDirValue, chooseGameDirButton);
         HBox.setHgrow(gameDirValue, Priority.ALWAYS);
 
-        return new VBox(4, title, gameDirRow);
+        // 最近使用过的目录：选中即切换，免去每次去文件选择器里翻
+        gameDirHistoryBox.setPromptText("最近使用过的目录…");
+        gameDirHistoryBox.setMaxWidth(Double.MAX_VALUE);
+        gameDirHistoryBox.setConverter(new javafx.util.StringConverter<>() {
+            @Override
+            public String toString(Path path) {
+                return path == null ? "" : path.toString();
+            }
+
+            @Override
+            public Path fromString(String string) {
+                return null;
+            }
+        });
+        gameDirHistoryBox.setOnAction(e -> {
+            Path chosen = gameDirHistoryBox.getValue();
+            if (chosen != null) {
+                gameDirHistoryBox.setValue(null);
+                onGameDirChosen.accept(chosen);
+            }
+        });
+        HBox historyRow = row(10, gameDirHistoryBox);
+        HBox.setHgrow(gameDirHistoryBox, Priority.ALWAYS);
+
+        return new VBox(4, title, gameDirRow, historyRow);
+    }
+
+    /** 刷新「最近使用过的目录」下拉（打开设置 / 切目录后调用）。 */
+    private void refreshGameDirHistory() {
+        gameDirHistoryBox.getItems().setAll(
+                com.yjx.launcher.ui.config.LauncherConfig.gameDirHistory());
     }
 
     private static Label sectionTitle(String text) {
@@ -615,6 +647,7 @@ public final class SettingsOverlay extends StackPane {
                 currentGameDir = null;
             }
         }
+        refreshGameDirHistory();
     }
 
     public void setMemoryMb(int mb) {

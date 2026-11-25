@@ -519,6 +519,8 @@ public final class AppShell extends StackPane {
                     ? "正在处理任务…"
                     : "目前还没有下载内容");
         }
+        // 展开后胶囊在抽屉左边缘，点它是收回 → 箭头朝右
+        expandButton.setText("›");
         downloadPane.setMinWidth(drawer);
         downloadPane.setPrefWidth(drawer);
         downloadPane.setMaxWidth(drawer);
@@ -594,6 +596,8 @@ public final class AppShell extends StackPane {
         dim.setOpacity(0);
         expandButton.setTranslateX(0);
         expandButton.setVisible(true);
+        // 收起后胶囊回到右侧边缘，点它是展开 → 箭头朝左
+        expandButton.setText("‹");
     }
 
     /** 停掉正在播放的抽屉动画（不触发 onFinished 收尾）。 */
