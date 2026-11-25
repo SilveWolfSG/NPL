@@ -82,6 +82,13 @@ final class LoaderRow extends VBox {
         list.getStyleClass().add("loader-version-list");
         list.setFixedCellSize(38);
         list.setPrefHeight(200);
+        // 空列表被点击时 JavaFX 的 ListViewBehavior 会越界（size:0 的 clearAndSelect），
+        // 直接把空列表上的鼠标按下吞掉，避免启动器整个崩掉
+        list.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_PRESSED, e -> {
+            if (list.getItems().isEmpty()) {
+                e.consume();
+            }
+        });
         list.setCellFactory(view -> new ListCell<>() {
             @Override
             protected void updateItem(LoaderVersion item, boolean empty) {

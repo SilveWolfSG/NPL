@@ -297,6 +297,13 @@ public final class ModDownloadPane extends BorderPane {
 
         resultList.getStyleClass().add("mod-list");
         resultList.setCellFactory(view -> new ModCell());
+        // 空结果列表被点击时 JavaFX 的 ListViewBehavior 会越界（size:0 的
+        // clearAndSelect），吞掉空列表上的鼠标按下，避免整个启动器崩掉
+        resultList.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_PRESSED, e -> {
+            if (resultList.getItems().isEmpty()) {
+                e.consume();
+            }
+        });
         resultList.setOnMouseClicked(e -> {
             ResourceProject project = resultList.getSelectionModel().getSelectedItem();
             if (project != null) {
