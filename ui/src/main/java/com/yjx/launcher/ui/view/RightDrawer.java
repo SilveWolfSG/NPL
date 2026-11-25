@@ -108,7 +108,7 @@ public final class RightDrawer extends StackPane {
         slide.play();
     }
 
-    /** 顶替出现：从左上角向右下角展开。 */
+    /** 顶替出现：底板常驻，只让内容从左上角向右下角展开。 */
     public void wipeIn(String titleText) {
         if (titleText != null) {
             title.setText(titleText);
@@ -118,16 +118,16 @@ public final class RightDrawer extends StackPane {
         double w = getWidth() > 0 ? getWidth() : 900;
         double h = getHeight() > 0 ? getHeight() : 640;
         Rectangle clip = new Rectangle(0, 0, 0, 0);
-        setClip(clip);
+        layout.setClip(clip);
         Timeline t = new Timeline(new KeyFrame(Duration.millis(360),
                 new KeyValue(clip.widthProperty(), w, Interpolator.EASE_OUT),
                 new KeyValue(clip.heightProperty(), h, Interpolator.EASE_OUT)));
-        t.setOnFinished(e -> setClip(null));
+        t.setOnFinished(e -> layout.setClip(null));
         anim = t;
         t.play();
     }
 
-    /** 被顶替消失：从左上角向右下角收起，结束后隐藏。 */
+    /** 被顶替消失：底板常驻，只让内容从左上角向右下角收起，结束后隐藏。 */
     public void wipeOut() {
         if (!isVisible() || closing) {
             return;
@@ -137,14 +137,14 @@ public final class RightDrawer extends StackPane {
         double w = getWidth() > 0 ? getWidth() : 900;
         double h = getHeight() > 0 ? getHeight() : 640;
         Rectangle clip = new Rectangle(0, 0, w, h);
-        setClip(clip);
+        layout.setClip(clip);
         Timeline t = new Timeline(new KeyFrame(Duration.millis(360),
                 new KeyValue(clip.xProperty(), w, Interpolator.EASE_IN),
                 new KeyValue(clip.yProperty(), h, Interpolator.EASE_IN),
                 new KeyValue(clip.widthProperty(), 0, Interpolator.EASE_IN),
                 new KeyValue(clip.heightProperty(), 0, Interpolator.EASE_IN)));
         t.setOnFinished(e -> {
-            setClip(null);
+            layout.setClip(null);
             setVisible(false);
             setTranslateX(0);
             closing = false;
