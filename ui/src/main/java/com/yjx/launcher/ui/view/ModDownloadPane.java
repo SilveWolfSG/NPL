@@ -500,7 +500,8 @@ public final class ModDownloadPane extends BorderPane {
     // ===== 搜索 =====
 
     public void search(boolean append) {
-        if (loading) {
+        // 允许新搜索覆盖在途搜索（searchSeq 自增后旧回调作废）；「加载更多」进行中不重复翻页
+        if (append && loading) {
             return;
         }
         int offset = append ? nextOffset : 0;
@@ -681,6 +682,13 @@ public final class ModDownloadPane extends BorderPane {
         if (index >= 0 && index < hits.size()) {
             resultList.scrollTo(index);
         }
+    }
+
+    /** 当前筛选条状态（预览日志核对用）。 */
+    public String filterStateText() {
+        return "名称=" + nameField.getText() + ", 版本=" + readVersionFilter()
+                + ", 加载器=" + loadersMenu.getText() + ", 类型=" + categoryBox.getValue()
+                + ", 来源=" + sourceBox.getValue();
     }
 
     public int hitCount() {

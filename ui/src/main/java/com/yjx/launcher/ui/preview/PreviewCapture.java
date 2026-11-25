@@ -251,8 +251,10 @@ public final class PreviewCapture {
                 pane.setLoaders(LoaderType.FABRIC);
                 pane.setSource("全部");
                 pane.setQuery("sodium");
+                log("筛选条(搜索前): " + pane.filterStateText());
                 pane.search(false);
                 await(() -> pane.hitCount() > 0, 60_000, "双源搜索结果", () -> {
+                    log("筛选条(结果后): " + pane.filterStateText());
                     log("搜索 sodium: 条数=" + pane.hitCount() + "，总命中=" + pane.totalHits()
                             + "，CurseForge=" + pane.countBySource(true)
                             + "，Modrinth=" + pane.countBySource(false)
@@ -293,7 +295,8 @@ public final class PreviewCapture {
         after(700, () -> {
             snapshot(stage, dir.resolve("preview-mod-results.png"));
 
-            int index = pane.hitCount() > 1 ? 1 : 0;
+            // 优先用 Modrinth 结果（加载器过滤更严格），避免把别的加载器构建下到 mods 里
+            int index = pane.firstModrinthIndex() >= 0 ? pane.firstModrinthIndex() : 0;
             ModDetailDialog dialog = pane.openHit(index);
             if (dialog == null) {
                 log("没有结果，退出");
@@ -304,10 +307,12 @@ public final class PreviewCapture {
                 log("详情: 可用文件 " + dialog.versionCount() + " 个");
                 snapshot(dialog.stage(), dir.resolve("preview-mod-detail2.png"));
 
-                if (!dialog.isFirstDownloaded()) {
-                    dialog.clickFirstDownload();
-                }
-                await(() -> dialog.isFirstDownloaded() && !shell.launchBar().isBusy(),
+                log("按钮状态: " + dialog.downloadStates());
+                // 首个文件可能已经装过，clickFirstDownload 会自动跳到第一个「下载」按钮
+                dialog.clickFirstDownload();
+                await(() -> dialog.statusText().startsWith("已安装")
+                                || dialog.statusText().startsWith("下载失败")
+                                || dialog.statusText().contains("稍后再下载"),
                         240_000, "文件下载完成", () -> {
                             log("下载后状态: " + dialog.statusText());
                             dialog.close();
@@ -320,7 +325,7 @@ public final class PreviewCapture {
                                 pane.setCategoryLabel("性能优化");
                                 pane.setQuery("");
                                 pane.search(false);
-                                await(() -> !pane.statusText().startsWith("正在"), 60_000,
+                                await(() -> pane.totalHits() != before, 90_000,
                                         "类型筛选搜索", () -> {
                                             log("类型=性能优化: 总命中=" + pane.totalHits()
                                                     + "（默认类型时 " + before + "）");
@@ -331,10 +336,11 @@ public final class PreviewCapture {
 
                                                 // 版本下拉可编辑：手输一个不在列表里的版本也能搜
                                                 pane.setCategoryLabel("全部");
+                                                int categoryTotal = pane.totalHits();
                                                 pane.setVersionFilter("1.21.9");
                                                 pane.setQuery("");
                                                 pane.search(false);
-                                                await(() -> !pane.statusText().startsWith("正在"), 60_000,
+                                                await(() -> pane.totalHits() != categoryTotal, 90_000,
                                                         "手输版本搜索", () -> {
                                                             log("手输版本 1.21.9: 总命中=" + pane.totalHits()
                                                                     + "（可编辑下拉生效）");

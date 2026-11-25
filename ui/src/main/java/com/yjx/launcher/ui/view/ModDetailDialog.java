@@ -109,6 +109,15 @@ public final class ModDetailDialog {
         return statusLabel.getText();
     }
 
+    /** 当前各行的按钮文字（预览脚本诊断用）。 */
+    public List<String> downloadStates() {
+        List<String> out = new ArrayList<>();
+        for (Button button : downloadButtons) {
+            out.add(button.getText() + (button.isDisable() ? "(禁用)" : ""));
+        }
+        return out;
+    }
+
     /** 点第一个可下载的按钮（预览脚本用）。 */
     public void clickFirstDownload() {
         for (Button button : downloadButtons) {
