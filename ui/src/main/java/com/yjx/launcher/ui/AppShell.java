@@ -448,15 +448,8 @@ public final class AppShell extends StackPane {
             return;
         }
         hideDownloadPane();
-        // 从别的抽屉切过来 = 顶替，用果冻弹入；首次打开用普通滑入
-        boolean replacing = versionDrawer.isOpen() || settingsDrawer.isOpen();
-        hideRightDrawersImmediately();
         downloadCenter.onShown();
-        if (replacing) {
-            downloadDrawer.openWithJelly("下载中心");
-        } else {
-            downloadDrawer.open("下载中心");
-        }
+        openDrawer(downloadDrawer, "下载中心");
         updateBottomBar();
         if (!launchBar.isBusy()) {
             launchBar.setStatus("下载中心 · 先选 Minecraft 版本，再决定加载器");
@@ -474,13 +467,7 @@ public final class AppShell extends StackPane {
             return;
         }
         versionSettings.show(selected);
-        boolean replacing = versionDrawer.isOpen() || downloadDrawer.isOpen();
-        hideRightDrawersImmediately();
-        if (replacing) {
-            settingsDrawer.openWithJelly("版本设置");
-        } else {
-            settingsDrawer.open("版本设置");
-        }
+        openDrawer(settingsDrawer, "版本设置");
         updateBottomBar();
     }
 
@@ -490,13 +477,29 @@ public final class AppShell extends StackPane {
             versionDrawer.close();
             return;
         }
-        boolean replacing = downloadDrawer.isOpen() || settingsDrawer.isOpen();
-        hideRightDrawersImmediately();
         versionDrawer.setContent(buildVersionPickerPane());
+        openDrawer(versionDrawer, "版本选择");
+    }
+
+    /**
+     * 打开抽屉的统一入口。
+     * 首次打开：果冻滑入；已有别的抽屉开着（顶替）：旧抽屉从左上往右下消失，
+     * 新抽屉从左上展开补上。
+     */
+    private void openDrawer(com.yjx.launcher.ui.view.RightDrawer target, String title) {
+        boolean replacing = false;
+        for (com.yjx.launcher.ui.view.RightDrawer drawer
+                : new com.yjx.launcher.ui.view.RightDrawer[]{versionDrawer, downloadDrawer,
+                        settingsDrawer, appSettingsDrawer}) {
+            if (drawer != target && drawer.isOpen()) {
+                drawer.wipeOut();
+                replacing = true;
+            }
+        }
         if (replacing) {
-            versionDrawer.openWithJelly("版本选择");
+            target.wipeIn(title);
         } else {
-            versionDrawer.open("版本选择");
+            target.open(title);
         }
     }
 
@@ -514,14 +517,6 @@ public final class AppShell extends StackPane {
         if (appSettingsDrawer.isOpen()) {
             appSettingsDrawer.close();
         }
-    }
-
-    /** 切换抽屉时立即顶替：把开着的抽屉直接隐藏，不播滑出（避免和新抽屉的滑入交错）。 */
-    private void hideRightDrawersImmediately() {
-        versionDrawer.hideImmediately();
-        downloadDrawer.hideImmediately();
-        settingsDrawer.hideImmediately();
-        appSettingsDrawer.hideImmediately();
     }
 
     /** 版本选择抽屉内容：已安装版本列表。 */
@@ -964,13 +959,7 @@ public final class AppShell extends StackPane {
         settings.setMemoryMb(launchSettings.memoryMb());
         settings.setGameDirSwitchEnabled(!busyAll.get());
         settings.open();
-        boolean replacing = versionDrawer.isOpen() || downloadDrawer.isOpen() || settingsDrawer.isOpen();
-        hideRightDrawersImmediately();
-        if (replacing) {
-            appSettingsDrawer.openWithJelly("设置");
-        } else {
-            appSettingsDrawer.open("设置");
-        }
+        openDrawer(appSettingsDrawer, "设置");
     }
 
     public void closeSettings() {

@@ -1,7 +1,10 @@
 package com.yjx.launcher.ui.view;
 
+import javafx.animation.Interpolator;
+import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
+import javafx.animation.Timeline;
 import javafx.animation.TranslateTransition;
-import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
@@ -11,14 +14,20 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.shape.Rectangle;
 import javafx.util.Duration;
 
 /**
- * 右侧全屏抽屉：从右往左滑入、占满右侧内容区（背景图所在整块）。
+ * 右侧抽屉：占满右侧内容区（壁纸那块），左上角是「‹ 返回」。
  *
- * <p>和「下载进度抽屉」的区别：这个不带胶囊，左上角是「← 返回」按钮，
- * 点返回 / 外部遮罩都没设计——它本身就是整块内容，返回就是滑出去。
- * 每个功能（版本选择 / 下载中心 / 版本设置）各开一个自己的抽屉。</p>
+ * <p>三种出现/消失方式：</p>
+ * <ul>
+ *   <li>{@link #open(String)}：首次打开——从右滑入，带一点回弹的果冻感；</li>
+ *   <li>{@link #wipeIn(String)}：顶替出现——从左上角向右下角展开；</li>
+ *   <li>{@link #wipeOut()}：被顶替消失——从左上角向右下角收起（旧内容一边消失，
+ *       新内容一边从左上补上）。</li>
+ * </ul>
+ * <p>{@link #close()} 是正常关闭（滑回右侧）。</p>
  */
 public final class RightDrawer extends StackPane {
 
@@ -29,7 +38,7 @@ public final class RightDrawer extends StackPane {
 
     private Runnable onClose = () -> {
     };
-    private TranslateTransition anim;
+    private javafx.animation.Animation anim;
     private boolean closing;
 
     public RightDrawer() {
@@ -77,42 +86,21 @@ public final class RightDrawer extends StackPane {
         return isVisible();
     }
 
-    /** 打开：从右侧滑入。 */
+    /** 首次打开：从右滑入，带一点回弹的果冻感。 */
     public void open(String titleText) {
         if (titleText != null) {
             title.setText(titleText);
         }
-        stopAnim();
-        closing = false;
-        setVisible(true);
+        prepareOpen();
         double width = getWidth() > 0 ? getWidth() : 900;
         setTranslateX(width);
-        anim = new TranslateTransition(Duration.millis(280), this);
-        anim.setToX(0);
-        anim.play();
-    }
-
-    /**
-     * 打开（顶替切换专用）：从右侧滑入，带一点回弹的「果冻」感——
-     * 先冲过头一点（-12px），再弹回 0，最后完全静止。
-     */
-    public void openWithJelly(String titleText) {
-        if (titleText != null) {
-            title.setText(titleText);
-        }
-        stopAnim();
-        closing = false;
-        setVisible(true);
-        double width = getWidth() > 0 ? getWidth() : 900;
-        setTranslateX(width);
-
         TranslateTransition slide = new TranslateTransition(Duration.millis(300), this);
         slide.setToX(-28);
-        slide.setInterpolator(javafx.animation.Interpolator.EASE_OUT);
+        slide.setInterpolator(Interpolator.EASE_OUT);
         slide.setOnFinished(e -> {
             TranslateTransition back = new TranslateTransition(Duration.millis(170), this);
             back.setToX(0);
-            back.setInterpolator(javafx.animation.Interpolator.EASE_BOTH);
+            back.setInterpolator(Interpolator.EASE_BOTH);
             anim = back;
             back.play();
         });
@@ -120,7 +108,53 @@ public final class RightDrawer extends StackPane {
         slide.play();
     }
 
-    /** 关闭：滑回右侧。 */
+    /** 顶替出现：从左上角向右下角展开。 */
+    public void wipeIn(String titleText) {
+        if (titleText != null) {
+            title.setText(titleText);
+        }
+        prepareOpen();
+        setTranslateX(0);
+        double w = getWidth() > 0 ? getWidth() : 900;
+        double h = getHeight() > 0 ? getHeight() : 640;
+        Rectangle clip = new Rectangle(0, 0, 0, 0);
+        setClip(clip);
+        Timeline t = new Timeline(new KeyFrame(Duration.millis(360),
+                new KeyValue(clip.widthProperty(), w, Interpolator.EASE_OUT),
+                new KeyValue(clip.heightProperty(), h, Interpolator.EASE_OUT)));
+        t.setOnFinished(e -> setClip(null));
+        anim = t;
+        t.play();
+    }
+
+    /** 被顶替消失：从左上角向右下角收起，结束后隐藏。 */
+    public void wipeOut() {
+        if (!isVisible() || closing) {
+            return;
+        }
+        stopAnim();
+        closing = true;
+        double w = getWidth() > 0 ? getWidth() : 900;
+        double h = getHeight() > 0 ? getHeight() : 640;
+        Rectangle clip = new Rectangle(0, 0, w, h);
+        setClip(clip);
+        Timeline t = new Timeline(new KeyFrame(Duration.millis(360),
+                new KeyValue(clip.xProperty(), w, Interpolator.EASE_IN),
+                new KeyValue(clip.yProperty(), h, Interpolator.EASE_IN),
+                new KeyValue(clip.widthProperty(), 0, Interpolator.EASE_IN),
+                new KeyValue(clip.heightProperty(), 0, Interpolator.EASE_IN)));
+        t.setOnFinished(e -> {
+            setClip(null);
+            setVisible(false);
+            setTranslateX(0);
+            closing = false;
+            onClose.run();
+        });
+        anim = t;
+        t.play();
+    }
+
+    /** 正常关闭：滑回右侧。 */
     public void close() {
         if (!isVisible() || closing) {
             return;
@@ -128,23 +162,33 @@ public final class RightDrawer extends StackPane {
         closing = true;
         stopAnim();
         double width = getWidth() > 0 ? getWidth() : 900;
-        anim = new TranslateTransition(Duration.millis(220), this);
-        anim.setToX(width);
-        anim.setOnFinished(e -> {
+        TranslateTransition t = new TranslateTransition(Duration.millis(220), this);
+        t.setToX(width);
+        t.setOnFinished(e -> {
             setVisible(false);
             setTranslateX(0);
             closing = false;
             onClose.run();
         });
-        anim.play();
+        anim = t;
+        t.play();
     }
 
-    /** 立即隐藏（切换抽屉时用，不播滑出动画，避免两个动画交错）。 */
+    /** 立即隐藏（切换时作兜底，不播动画）。 */
     public void hideImmediately() {
         stopAnim();
         closing = false;
+        setClip(null);
         setVisible(false);
         setTranslateX(0);
+    }
+
+    private void prepareOpen() {
+        stopAnim();
+        closing = false;
+        setClip(null);
+        setVisible(true);
+        toFront();
     }
 
     private void stopAnim() {
