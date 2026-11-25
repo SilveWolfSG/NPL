@@ -210,9 +210,9 @@ public final class DownloadProgressPane extends VBox {
         result.setVisible(false);
         result.setManaged(false);
         result.getStyleClass().removeAll("download-result-ok", "download-result-fail");
-        // 空闲时「收起」可用（收回抽屉），「取消」没意义
-        collapseButton.setVisible(true);
-        collapseButton.setManaged(true);
+        // 空闲时「收起」没意义（点空白/胶囊都能收回），「取消」也没任务可取消
+        collapseButton.setVisible(false);
+        collapseButton.setManaged(false);
         cancelButton.setVisible(false);
         cancelButton.setManaged(false);
         cancelButton.setText("取消");
