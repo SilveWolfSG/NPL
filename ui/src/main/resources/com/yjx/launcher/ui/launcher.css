@@ -1433,6 +1433,107 @@
     -fx-border-color: -np-accent;
 }
 
+/* ===== 离线账号历史（列表浮层） =====
+   离线 UUID 按名字算，历史里的每条都要能一眼认出「是哪个身份」：
+   名字 + UUID 前 8 位 + 最后使用时间。配色只用 -np-* 变量，
+   浅色 / 深色主题都会跟着 UiTheme 广播自动变。 */
+.offline-history-current {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+}
+
+.offline-history-scroll {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.offline-history-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.offline-history-list {
+    -fx-spacing: 2;
+    -fx-padding: 2 2 2 0;
+}
+
+.offline-history-row {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 9;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 9;
+    -fx-border-width: 1;
+    -fx-padding: 8 12 8 10;
+    -fx-cursor: hand;
+}
+
+.offline-history-row:hover {
+    -fx-background-color: -np-card-3;
+    -fx-border-color: -np-border-strong;
+}
+
+/* 当前正在用的那条：强调色描边 + 淡底 + 名字上色，和版本列表选中态一致 */
+.offline-history-row-active {
+    -fx-background-color: -np-accent-soft;
+    -fx-border-color: -np-accent;
+}
+
+.offline-history-row-active:hover {
+    -fx-background-color: -np-accent-soft;
+    -fx-border-color: -np-accent;
+}
+
+.offline-history-name {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 13.5px;
+    -fx-font-weight: bold;
+}
+
+.offline-history-name-active {
+    -fx-text-fill: -np-accent-text;
+}
+
+.offline-history-meta {
+    -fx-text-fill: -np-text-dim;
+    -fx-font-size: 11.5px;
+}
+
+.offline-history-check {
+    -fx-text-fill: -np-accent;
+    -fx-font-size: 13px;
+}
+
+.offline-history-delete {
+    -fx-background-color: transparent;
+    -fx-text-fill: -np-text-dim;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-padding: 2 9 2 9;
+    -fx-font-size: 11px;
+    -fx-cursor: hand;
+}
+
+.offline-history-delete:hover {
+    -fx-text-fill: -np-danger-text;
+    -fx-border-color: -np-danger;
+    -fx-background-color: -np-danger-soft;
+}
+
+/* 当前正在使用的那条禁止删除：灰掉但仍占位，避免列表跳动 */
+.offline-history-delete:disabled {
+    -fx-opacity: 0.35;
+}
+
+.offline-history-empty {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 9;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 9;
+    -fx-padding: 14 14 14 14;
+}
+
 /* ===== 无边框窗口外壳 ===== */
 .window-root {
     -fx-background-color: transparent;

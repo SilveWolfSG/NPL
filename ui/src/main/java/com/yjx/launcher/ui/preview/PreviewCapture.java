@@ -5,12 +5,14 @@ import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.AccountStore;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
+import com.yjx.launcher.auth.OfflineAccountHistory;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.ui.AppShell;
 import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.ModDetailDialog;
 import com.yjx.launcher.ui.view.ModDownloadPane;
+import com.yjx.launcher.ui.view.OfflineHistoryDialog;
 import com.yjx.launcher.ui.view.RenameDialog;
 import com.yjx.launcher.ui.background.BackgroundCropDialog;
 import com.yjx.launcher.ui.background.BackgroundStore;
@@ -36,6 +38,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -902,6 +905,193 @@ public final class PreviewCapture {
                 });
             });
         });
+    }
+
+    // ===== 离线账号历史 =====
+
+    private static final String OFFLINE_HISTORY_PROPERTY = "ylauncher.preview.offlineHistory";
+
+    /** 离线账号历史验证模式：{@code =true} 走完整流程，{@code =restart} 只验证重启后历史还在。 */
+    public static boolean offlineHistoryEnabled() {
+        return enabled() && offlineHistoryMode() != null;
+    }
+
+    private static String offlineHistoryMode() {
+        String value = System.getProperty(OFFLINE_HISTORY_PROPERTY);
+        return value == null || value.isBlank() ? null : value.strip().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    public static void runOfflineHistoryPreview(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        if ("restart".equals(offlineHistoryMode())) {
+            offlineHistoryRestart(stage, shell, dir);
+        } else {
+            offlineHistoryStart(stage, shell, dir);
+        }
+    }
+
+    /** 第一次运行：改名两条 → 历史浮层 → 切回原身份 → 深色 / 空状态 → 还原历史。 */
+    private static void offlineHistoryStart(Stage stage, AppShell shell, Path dir) {
+        after(2600, () -> {
+            log("==== 离线账号历史（第一次运行） ====");
+            log("启动时：离线用户名=" + shell.offlineUsername()
+                    + "，历史文件=" + OfflineAccountHistory.storePath()
+                    + "，历史条数=" + shell.offlineHistory().list().size());
+            shell.offlineHistory().clear();
+            log("已清空历史文件（模拟第一次用这个功能）");
+
+            if (!"YJX".equals(shell.offlineUsername())) {
+                log("当前不是 YJX（" + shell.offlineUsername() + "），先走一次改名把起点设成 YJX");
+                shell.applyOfflineUsername("YJX");
+                shell.offlineHistory().clear();
+            }
+            log("改名前：用户名=" + shell.offlineUsername()
+                    + "，离线 UUID=" + AccountInfo.offlineUuid(shell.offlineUsername()));
+
+            // 真实的改名路径（和改名对话框保存后走的是同一个方法）
+            shell.applyOfflineUsername("YJX_Alex");
+            log("改名后：用户名=" + shell.offlineUsername()
+                    + "，账号区=" + shell.accountPane().accountName()
+                    + "，启动区=" + shell.accountPane().identityText()
+                    + "，配置 offlineUsername=" + LauncherConfig.offlineUsername());
+            log("改名后历史（应有两条）：" + describeHistory(shell));
+            snapshotNode(shell.accountPane(), dir.resolve("preview-offline-pane.png"));
+
+            // 再造两条「以前用过」的记录，让相对时间有层次（等价于历史里真有旧账号）
+            long now = System.currentTimeMillis();
+            shell.offlineHistory().touch("Steve123", now - ((3L * 24 + 4) * 3600L) * 1000L);
+            shell.offlineHistory().touch("Alex_PvP", now - 2L * 3600L * 1000L);
+            log("补两条旧记录后：" + describeHistory(shell));
+
+            OfflineHistoryDialog dialog = shell.openOfflineHistory();
+            after(900, () -> {
+                log("历史浮层已打开：条目=" + dialog.rowCount() + "，" + dialog.currentText());
+                for (String row : dialog.rowTexts()) {
+                    log("  · " + row);
+                }
+                snapshot(dialog.stage(), dir.resolve("preview-offline-history.png"));
+
+                log("点列表里的 YJX 行 → 切回原身份");
+                dialog.selectAccount("YJX");
+                after(900, () -> {
+                    log("切换后：用户名=" + shell.offlineUsername()
+                            + "，账号区=" + shell.accountPane().accountName()
+                            + "，启动区=" + shell.accountPane().identityText()
+                            + "，配置 offlineUsername=" + LauncherConfig.offlineUsername());
+                    log("切换后提示：" + shell.accountPane().hintText());
+                    log("切换后历史：" + describeHistory(shell));
+                    snapshotNode(shell.accountPane(), dir.resolve("preview-offline-switched.png"));
+                    after(300, () -> offlineHistoryDark(stage, shell, dir));
+                });
+            });
+        });
+    }
+
+    /** 深色主题下同一浮层：确认 -np-* 变量都生效。 */
+    private static void offlineHistoryDark(Stage stage, AppShell shell, Path dir) {
+        shell.openSettings();
+        shell.settingsOverlay().selectThemeMode(LauncherTheme.Mode.DARK);
+        shell.settingsOverlay().selectAccent(LauncherTheme.accentFor(LauncherTheme.Mode.DARK));
+        after(600, () -> {
+            shell.closeSettings();
+            after(600, () -> {
+                log("深色主题：界面=" + UiTheme.mode()
+                        + "，强调色=" + LauncherTheme.toHex(UiTheme.accent()));
+                OfflineHistoryDialog dark = shell.openOfflineHistory();
+                after(900, () -> {
+                    snapshot(dark.stage(), dir.resolve("preview-offline-history-dark.png"));
+                    log("深色浮层：" + dark.currentText() + "，条目=" + dark.rowCount());
+                    dark.close();
+                    after(400, () -> offlineHistoryEmpty(stage, shell, dir));
+                });
+            });
+        });
+    }
+
+    /** 空状态（浅色）+ 还原历史，别把测试数据留成唯一内容。 */
+    private static void offlineHistoryEmpty(Stage stage, AppShell shell, Path dir) {
+        shell.openSettings();
+        shell.settingsOverlay().selectThemeMode(LauncherTheme.Mode.LIGHT);
+        shell.settingsOverlay().selectAccent(LauncherTheme.accentFor(LauncherTheme.Mode.LIGHT));
+        after(500, () -> {
+            shell.closeSettings();
+            shell.offlineHistory().clear();
+            OfflineHistoryDialog empty = shell.openOfflineHistory();
+            after(900, () -> {
+                log("空历史：isEmptyList=" + empty.isEmptyList() + "，文案=" + empty.emptyText());
+                snapshot(empty.stage(), dir.resolve("preview-offline-history-empty.png"));
+                empty.close();
+                after(300, () -> {
+                    // 还原成「改名两条」的状态，留给重启验证
+                    long now = System.currentTimeMillis();
+                    shell.offlineHistory().touch("YJX_Alex", now - 5L * 60L * 1000L);
+                    shell.offlineHistory().touch(shell.offlineUsername());
+                    log("还原后历史：" + describeHistory(shell));
+                    log("第一次运行完成，退出（历史文件已落盘，下一步重启验证）");
+                    finish();
+                });
+            });
+        });
+    }
+
+    /** 第二次运行：进程重开，只确认历史还在 + 仍能切换。 */
+    private static void offlineHistoryRestart(Stage stage, AppShell shell, Path dir) {
+        after(2600, () -> {
+            log("==== 重启后检查（第二次运行） ====");
+            log("配置 offlineUsername=" + LauncherConfig.offlineUsername()
+                    + "，账号区=" + shell.accountPane().accountName()
+                    + "，启动区=" + shell.accountPane().identityText());
+            log("历史文件存在=" + Files.isRegularFile(OfflineAccountHistory.storePath())
+                    + "，路径=" + OfflineAccountHistory.storePath());
+            log("重启后历史：" + describeHistory(shell));
+
+            OfflineHistoryDialog dialog = shell.openOfflineHistory();
+            after(900, () -> {
+                for (String row : dialog.rowTexts()) {
+                    log("  · " + row);
+                }
+                snapshot(dialog.stage(), dir.resolve("preview-offline-restart.png"));
+
+                log("重启后从历史切到 YJX_Alex");
+                dialog.selectAccount("YJX_Alex");
+                after(900, () -> {
+                    log("切换后：用户名=" + shell.offlineUsername()
+                            + "，账号区=" + shell.accountPane().accountName()
+                            + "，启动区=" + shell.accountPane().identityText()
+                            + "，配置 offlineUsername=" + LauncherConfig.offlineUsername());
+                    log("切换后历史：" + describeHistory(shell));
+                    snapshotNode(shell.accountPane(), dir.resolve("preview-offline-restart-switched.png"));
+                    // 测试完把测试用的名字从配置里清掉（历史文件保留，作为功能证据）
+                    LauncherConfig.saveOfflineUsername(null);
+                    log("已清理 offlineUsername（回到 user.name 兜底），当前="
+                            + LauncherConfig.offlineUsername());
+                    log("重启验证完成，退出");
+                    finish();
+                });
+            });
+        });
+    }
+
+    private static String describeHistory(AppShell shell) {
+        List<OfflineAccountHistory.OfflineAccount> entries = shell.offlineHistory().list();
+        if (entries.isEmpty()) {
+            return "空";
+        }
+        StringBuilder sb = new StringBuilder(String.valueOf(entries.size())).append(" 条：");
+        for (int i = 0; i < entries.size(); i++) {
+            OfflineAccountHistory.OfflineAccount account = entries.get(i);
+            if (i > 0) {
+                sb.append("；");
+            }
+            sb.append(account.name())
+                    .append("(").append(OfflineHistoryDialog.shortUuid(account.uuid())).append("… ")
+                    .append(OfflineHistoryDialog.relativeTime(account.lastUsedAt())).append(")");
+        }
+        return sb.toString();
     }
 
     private static void snapshot(Stage stage, Path out) {

@@ -46,6 +46,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private final Button loginButton = new Button("正版登录");
     private final Button logoutButton = new Button("退出登录");
     private final Button editOfflineButton = new Button("✎");
+    /** 「离线账号历史」入口：改过名的账号都留在这里，点开能切回去。 */
+    private final Button historyButton = new Button("历史");
     private final Label avatarInitial = new Label("Y");
     private final StackPane avatar = new StackPane(avatarInitial);
     private boolean microsoft;
@@ -109,6 +111,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     };
     private Runnable onEditOfflineUsername = () -> {
     };
+    private Runnable onOpenOfflineHistory = () -> {
+    };
     private int avatarClicks;
     private long lastAvatarClickAt;
 
@@ -147,8 +151,10 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         name.getStyleClass().add("account-name");
         state.getStyleClass().add("section-hint");
         state.setWrapText(true);
-        state.setMaxWidth(250);
         state.getStyleClass().add("account-state-edit");
+        // 这一行右侧有两个入口按钮（历史 / 改名），给文字留窄一点：
+        // 16 个字符的长名字会换行，而不是把按钮挤出左栏
+        state.setMaxWidth(210);
         state.setTooltip(new Tooltip("点这里可以改离线用户名"));
         state.setOnMouseClicked(e -> {
             if (!microsoft) {
@@ -161,9 +167,17 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         editOfflineButton.setTooltip(new Tooltip("修改离线用户名"));
         editOfflineButton.setFocusTraversable(false);
         editOfflineButton.setOnAction(e -> onEditOfflineUsername.run());
+
+        // 离线账号历史入口：改过名的名字都留着，点开能随时切回去
+        // （离线 UUID 按名字算，切回旧名字 = 回到旧身份，见 OfflineHistoryDialog）
+        historyButton.getStyleClass().add("account-edit-button");
+        historyButton.setTooltip(new Tooltip("离线账号历史（切回用过的用户名）"));
+        historyButton.setFocusTraversable(false);
+        historyButton.setOnAction(e -> onOpenOfflineHistory.run());
+
         Region stateSpacer = new Region();
         HBox.setHgrow(stateSpacer, Priority.ALWAYS);
-        HBox stateRow = new HBox(6, state, stateSpacer, editOfflineButton);
+        HBox stateRow = new HBox(6, state, stateSpacer, historyButton, editOfflineButton);
         stateRow.setAlignment(Pos.CENTER_LEFT);
 
         buildLaunchBox();
@@ -349,6 +363,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         // 正版登录时改名没有意义（身份来自账号），把入口收起来
         editOfflineButton.setVisible(!microsoft);
         editOfflineButton.setManaged(!microsoft);
+        historyButton.setVisible(!microsoft);
+        historyButton.setManaged(!microsoft);
         loginButton.setVisible(!microsoft);
         loginButton.setManaged(!microsoft);
         logoutButton.setVisible(microsoft);
@@ -391,6 +407,12 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         } : action;
     }
 
+    /** 点「历史」入口的回调（打开离线账号历史浮层）。 */
+    public void setOnOpenOfflineHistory(Runnable action) {
+        this.onOpenOfflineHistory = action == null ? () -> {
+        } : action;
+    }
+
     /** 当前身份文字（预览脚本断言用）：正版 / 离线 + 名字。 */
     public String identityText() {
         return launchIdentity.getText();
@@ -399,6 +421,16 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     /** 点一下改名入口（预览脚本用真实控件路径，而不是直接调外层）。 */
     public void fireEditOfflineUsername() {
         editOfflineButton.fire();
+    }
+
+    /** 点一下「历史」入口（预览脚本用真实控件路径）。 */
+    public void fireOpenOfflineHistory() {
+        historyButton.fire();
+    }
+
+    /** 历史入口是否可见（预览断言：正版登录时应收起来）。 */
+    public boolean isOfflineHistoryVisible() {
+        return historyButton.isVisible();
     }
 
     /** 点一下「正版登录」（预览脚本用）。 */
@@ -642,6 +674,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         loginButton.setDisable(blocked);
         logoutButton.setDisable(blocked);
         editOfflineButton.setDisable(blocked);
+        historyButton.setDisable(blocked);
     }
 
     private void rebuildOptions() {

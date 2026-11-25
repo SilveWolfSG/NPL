@@ -77,6 +77,13 @@ public final class Main {
                 }
             }
             case "runtimes" -> listRuntimes();
+            case "resource" -> {
+                if (a.size() < 2) {
+                    ResourceCommand.run(List.of("--help"));
+                    return;
+                }
+                ResourceCommand.run(new ArrayList<>(a.subList(1, a.size())));
+            }
             case "jre" -> {
                 if (a.size() < 2) {
                     System.out.println("用法: jre <大版本>   例如 jre 21 / jre 25（缺失时自动下载 Temurin）");
@@ -280,6 +287,13 @@ public final class Main {
                   install <版本>               仅下载
                   run     <版本>               下载并启动
                   fabric  <MC版本> [加载器版本]  安装 Fabric（不填加载器版本则用推荐版）
+
+                资源搜索（CurseForge 镜像 + Modrinth 双源）:
+                  resource <类型> [关键词] [--mc 版本] [--loader fabric] [--source all]
+                  resource categories [类型]           打印分类表
+                  resource versions --project mr:sodium
+                  resource download --project mr:sodium
+                  （完整参数见 cli resource --help）
 
                 账号:
                   login   <client_id>         微软正版登录（设备码流程）

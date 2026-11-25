@@ -127,7 +127,9 @@ public class LauncherApp extends Application {
 
         shell.start();
 
-        if (PreviewCapture.switchEnabled()) {
+        if (PreviewCapture.offlineHistoryEnabled()) {
+            PreviewCapture.runOfflineHistoryPreview(stage, shell, PreviewCapture.outputDir());
+        } else if (PreviewCapture.switchEnabled()) {
             PreviewCapture.runSwitch(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.popupEnabled()) {
             PreviewCapture.runPopupTest(stage, shell, PreviewCapture.outputDir());

@@ -76,25 +76,36 @@ public final class ModrinthClient {
      */
     public SearchResult search(String query, String mcVersion, LoaderType loader, int offset, int limit)
             throws IOException {
-        List<String> facets = new ArrayList<>();
-        facets.add("[\"project_type:mod\"]");
-        if (mcVersion != null && !mcVersion.isBlank()) {
-            facets.add("[\"versions:" + mcVersion + "\"]");
-        }
-        if (loader != null) {
-            facets.add("[\"categories:" + loader.idPrefix() + "\"]");
-        }
-        String facetJson = "[" + String.join(",", facets) + "]";
+        return search(query, mcVersion,
+                loader == null ? java.util.Set.of() : java.util.Set.of(loader),
+                ResourceType.MOD.modrinthProjectType(), null, offset, limit);
+    }
 
-        StringBuilder url = new StringBuilder(API)
-                .append("/search?query=").append(enc(query == null ? "" : query))
-                .append("&limit=").append(Math.max(1, Math.min(100, limit)))
-                .append("&offset=").append(Math.max(0, offset))
-                .append("&facets=").append(enc(facetJson));
-
-        JsonObject json = parse(http.getString(url.toString()));
+    /**
+     * 支持多加载器 + 分类 + 资源大类的搜索。
+     *
+     * <p>facets 的分组语义：同一组内是 <b>OR</b>，组与组之间是 <b>AND</b>。
+     * 所以加载器要放在同一组里用 OR 连接，而「资源大类（project_type）」和
+     * 「分类」必须各自单独成组，否则会变成 AND 过滤不到东西。例如：</p>
+     * <pre>
+     * [["project_type:mod"],["versions:1.20.1"],
+     *  ["categories:fabric","categories:forge"],["categories:optimization"]]
+     * </pre>
+     *
+     * @param projectType  Modrinth 的 project_type（mod / modpack / resourcepack / shader / datapack）
+     * @param categorySlug 分类 slug，null 表示不限
+     */
+    public SearchResult search(String query,
+                               String mcVersion,
+                               java.util.Set<LoaderType> loaders,
+                               String projectType,
+                               String categorySlug,
+                               int offset,
+                               int limit) throws IOException {
+        JsonObject json = parse(http.getString(
+                searchUrl(query, mcVersion, loaders, projectType, categorySlug, offset, limit)));
         List<ModHit> hits = new ArrayList<>();
-        JsonArray arr = json.has("hits") ? json.getAsJsonArray("hits") : new JsonArray();
+        JsonArray arr = hitsOf(json);
         for (JsonElement el : arr) {
             JsonObject o = el.getAsJsonObject();
             hits.add(new ModHit(
@@ -104,7 +115,7 @@ public final class ModrinthClient {
                     str(o, "description"),
                     str(o, "icon_url"),
                     o.has("downloads") ? o.get("downloads").getAsLong() : 0L,
-                    str(o, "author"),
+                    authorOf(o),
                     strList(o, "categories"),
                     strList(o, "versions")
             ));
@@ -113,16 +124,172 @@ public final class ModrinthClient {
         return new SearchResult(hits, total);
     }
 
+    /** 归一化后的搜索页（ResourceSearcher 双源合并用，比 {@link ModHit} 多带更新时间）。 */
+    public record ProjectSearch(List<ResourceProject> items, int totalHits) {
+    }
+
+    /**
+     * 与 {@link #search} 同一个请求，但结果直接抹平成 {@link ResourceProject}。
+     *
+     * <p>之所以不直接改 {@link ModHit}：UI 侧已经在用它，加字段会让 record 的
+     * 构造签名变化，容易把别人正在改的界面代码弄崩。</p>
+     */
+    public ProjectSearch searchProjects(String query,
+                                        String mcVersion,
+                                        java.util.Set<LoaderType> loaders,
+                                        String projectType,
+                                        String categorySlug,
+                                        int offset,
+                                        int limit) throws IOException {
+        JsonObject json = parse(http.getString(
+                searchUrl(query, mcVersion, loaders, projectType, categorySlug, offset, limit)));
+        List<ResourceProject> items = new ArrayList<>();
+        for (JsonElement el : hitsOf(json)) {
+            JsonObject o = el.getAsJsonObject();
+            String slug = str(o, "slug");
+            String projectId = str(o, "project_id");
+            items.add(new ResourceProject(
+                    "mr:" + (projectId == null ? slug : projectId),
+                    "modrinth",
+                    str(o, "title"),
+                    str(o, "description"),
+                    blankToNull(str(o, "icon_url")),
+                    o.has("downloads") ? o.get("downloads").getAsLong() : 0L,
+                    // Modrinth 用 date_modified（PCL 同款），没有就退回 updated
+                    dateOnly(firstNonNull(str(o, "date_modified"), str(o, "updated"))),
+                    loadersOf(o),
+                    strList(o, "categories"),
+                    authorOf(o),
+                    slug
+            ));
+        }
+        int total = json.has("total_hits") ? json.get("total_hits").getAsInt() : items.size();
+        return new ProjectSearch(items, total);
+    }
+
+    /**
+     * 拼搜索 URL。facets 的分组语义：同一组内是 <b>OR</b>，组与组之间是 <b>AND</b>。
+     * 所以加载器要放在同一组里用 OR 连接，而「资源大类（project_type）」和
+     * 「分类」必须各自单独成组，否则会变成 AND 过滤不到东西。例如：
+     * <pre>
+     * [["project_type:mod"],["versions:1.20.1"],
+     *  ["categories:fabric","categories:forge"],["categories:optimization"]]
+     * </pre>
+     */
+    private static String searchUrl(String query,
+                                    String mcVersion,
+                                    java.util.Set<LoaderType> loaders,
+                                    String projectType,
+                                    String categorySlug,
+                                    int offset,
+                                    int limit) {
+        String type = projectType == null || projectType.isBlank()
+                ? ResourceType.MOD.modrinthProjectType()
+                : projectType;
+
+        List<String> facets = new ArrayList<>();
+        facets.add("[\"project_type:" + type + "\"]");
+        if (mcVersion != null && !mcVersion.isBlank()) {
+            facets.add("[\"versions:" + mcVersion.trim() + "\"]");
+        }
+        // 加载器：同组内 OR
+        if (loaders != null && !loaders.isEmpty()) {
+            List<String> or = new ArrayList<>();
+            for (LoaderType l : loaders) {
+                or.add("\"categories:" + l.idPrefix() + "\"");
+            }
+            facets.add("[" + String.join(",", or) + "]");
+        }
+        // 分类：单独成组，与加载器之间是 AND
+        if (categorySlug != null && !categorySlug.isBlank()) {
+            facets.add("[\"categories:" + categorySlug.trim() + "\"]");
+        }
+        String facetJson = "[" + String.join(",", facets) + "]";
+
+        return API + "/search?query=" + enc(query == null ? "" : query)
+                + "&limit=" + Math.max(1, Math.min(100, limit))
+                + "&offset=" + Math.max(0, offset)
+                + "&index=relevance"
+                + "&facets=" + enc(facetJson);
+    }
+
+    private static JsonArray hitsOf(JsonObject json) {
+        return json.has("hits") && json.get("hits").isJsonArray()
+                ? json.getAsJsonArray("hits") : new JsonArray();
+    }
+
+    /**
+     * 搜索结果里的加载器：{@code categories} 里混着加载器和业务分类，
+     * {@code loaders} 字段不一定有，所以两处合起来认一遍。
+     */
+    private static List<String> loadersOf(JsonObject o) {
+        List<String> merged = new ArrayList<>(strList(o, "loaders"));
+        merged.addAll(strList(o, "categories"));
+        List<String> out = new ArrayList<>();
+        for (String s : merged) {
+            String name = switch (s.toLowerCase()) {
+                case "fabric" -> "Fabric";
+                case "forge" -> "Forge";
+                case "neoforge" -> "NeoForge";
+                case "quilt" -> "Quilt";
+                case "liteloader" -> "LiteLoader";
+                default -> null;
+            };
+            if (name != null && !out.contains(name)) {
+                out.add(name);
+            }
+        }
+        return out;
+    }
+
+    private static String firstNonNull(String a, String b) {
+        return a != null ? a : b;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
+    }
+
+    private static String dateOnly(String iso) {
+        if (iso == null) {
+            return null;
+        }
+        return iso.length() >= 10 ? iso.substring(0, 10) : iso;
+    }
+
+    /**
+     * 取作者名。搜索接口不再直接给 {@code author} 字段（早期版本给），
+     * 现在只给 {@code author} 或 {@code organization}，两边都兜一下。
+     */
+    private static String authorOf(JsonObject o) {
+        String a = str(o, "author");
+        if (a != null && !a.isBlank()) {
+            return a;
+        }
+        return str(o, "organization");
+    }
+
     /** 查某个模组在指定 MC 版本 + 加载器下的可用版本，按发布时间倒序。 */
     public List<ModVersion> versions(String projectId, String mcVersion, LoaderType loader) throws IOException {
+        return versions(projectId, mcVersion,
+                loader == null ? java.util.Set.of() : java.util.Set.of(loader));
+    }
+
+    /** 多加载器版本的版本查询（请求参数里 loaders 是 JSON 数组，多值即 OR）。 */
+    public List<ModVersion> versions(String projectId, String mcVersion, java.util.Set<LoaderType> loaders)
+            throws IOException {
         StringBuilder url = new StringBuilder(API)
                 .append("/project/").append(enc(projectId)).append("/version");
         List<String> params = new ArrayList<>();
         if (mcVersion != null && !mcVersion.isBlank()) {
-            params.add("game_versions=" + enc("[\"" + mcVersion + "\"]"));
+            params.add("game_versions=" + enc("[\"" + mcVersion.trim() + "\"]"));
         }
-        if (loader != null) {
-            params.add("loaders=" + enc("[\"" + loader.idPrefix() + "\"]"));
+        if (loaders != null && !loaders.isEmpty()) {
+            List<String> or = new ArrayList<>();
+            for (LoaderType l : loaders) {
+                or.add("\"" + l.idPrefix() + "\"");
+            }
+            params.add("loaders=" + enc("[" + String.join(",", or) + "]"));
         }
         if (!params.isEmpty()) {
             url.append('?').append(String.join("&", params));

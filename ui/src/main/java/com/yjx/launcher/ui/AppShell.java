@@ -4,6 +4,7 @@ import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
+import com.yjx.launcher.auth.OfflineAccountHistory;
 import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.background.BackgroundManager;
@@ -14,6 +15,7 @@ import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
 import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.LaunchBar;
+import com.yjx.launcher.ui.view.OfflineHistoryDialog;
 import com.yjx.launcher.ui.view.RenameDialog;
 import com.yjx.launcher.ui.view.SettingsOverlay;
 import com.yjx.launcher.ui.view.VersionSettingsPage;
@@ -60,6 +62,15 @@ public final class AppShell extends StackPane {
     private String pendingSelectId;
     private LoginDialog loginDialog;
     private RenameDialog renameDialog;
+    private OfflineHistoryDialog historyDialog;
+    /**
+     * 离线账号历史：记录用过的所有离线用户名。
+     *
+     * <p>放 UI 层而不是 {@link com.yjx.launcher.LauncherService} 里，是因为它本身就是
+     * 「无状态文件读写」（每次操作都重新读 {@code offline-accounts.json}），UI 直接 new
+     * 一个用即可；改名 / 切换时各记一次，重复写盘的代价可以忽略（一次一个几 KB 的小文件）。</p>
+     */
+    private final OfflineAccountHistory offlineHistory = new OfflineAccountHistory();
 
     public AppShell(LaunchController controller, AccountPane account) {
         this.controller = controller;
@@ -117,6 +128,7 @@ public final class AppShell extends StackPane {
         account.setOnLogout(this::logoutMicrosoft);
         account.setOnEasterEgg(this::showEasterEgg);
         account.setOnEditOfflineUsername(this::openRenameDialog);
+        account.setOnOpenOfflineHistory(this::openOfflineHistory);
         controller.loadSavedAccount(this::restoreSavedAccount);
 
         // ===== 设置浮层 =====
@@ -330,14 +342,62 @@ public final class AppShell extends StackPane {
      *
      * <p>离线 UUID 是按名字算的，所以这里只改名字，不改已安装版本 / 存档；
      * 提示里说明「下次启动游戏即用新名字」。</p>
+     *
+     * <p>同时把<b>旧名字和新名字都记进离线账号历史</b>（{@link OfflineAccountHistory}）：
+     * 旧名字不记的话，用户改完名就再也算不回原来那个 UUID 了（{@code AccountInfo.offlineUuid}），
+     * 原来身份下的物品栏 / 成就也就找不回来。</p>
      */
     public void applyOfflineUsername(String name) {
+        String previous = controller.username();
         controller.setOfflineUsername(name);
         LauncherConfig.saveOfflineUsername(controller.username());
+        // 旧名字留档（等于当前名字时不用重复记，touch 本来也会去重）
+        if (previous != null && !previous.isBlank()) {
+            offlineHistory.touch(previous);
+        }
+        offlineHistory.touch(controller.username());
         if (!account.isMicrosoftLoggedIn()) {
             account.setOfflineUser(controller.username());
         }
         account.setHint("离线用户名已改为 " + controller.username() + "（下次启动游戏即用新名字）");
+    }
+
+    // ===== 离线账号历史 =====
+
+    /**
+     * 打开「离线账号历史」浮层（左栏「历史」按钮 / 预览脚本都走这里）。
+     *
+     * <p>浮层里点某一项 → {@link #switchToOfflineAccount(String)}，等价于改名。</p>
+     */
+    public OfflineHistoryDialog openOfflineHistory() {
+        if (historyDialog != null && historyDialog.stage().isShowing()) {
+            return historyDialog;
+        }
+        historyDialog = new OfflineHistoryDialog(window(), offlineHistory, controller.username(),
+                this::switchToOfflineAccount);
+        historyDialog.show();
+        return historyDialog;
+    }
+
+    /**
+     * 从历史里切回某个离线账号（等价于改名为该账号）。
+     *
+     * <p>切过去之后 touch 一次，把这个名字的 lastUsedAt 顶到最新，下次打开历史它排最前面；
+     * 切换前的名字不在这里补记——它要么是改名的旧名字（{@link #applyOfflineUsername} 已记），
+     * 要么本来就是历史里的条目。</p>
+     */
+    public void switchToOfflineAccount(String name) {
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        String clean = name.strip();
+        controller.setOfflineUsername(clean);
+        LauncherConfig.saveOfflineUsername(controller.username());
+        offlineHistory.touch(controller.username());
+        if (!account.isMicrosoftLoggedIn()) {
+            account.setOfflineUser(controller.username());
+        }
+        account.setHint("已切换到离线账号 " + controller.username() + "（下次启动游戏即用这个名字）");
     }
 
     // ===== 微软正版登录 =====
@@ -543,5 +603,10 @@ public final class AppShell extends StackPane {
     /** 当前离线用户名。 */
     public String offlineUsername() {
         return controller.username();
+    }
+
+    /** 离线账号历史存储（预览脚本读日志 / 造历史用；本身无状态，随时 new 也行）。 */
+    public OfflineAccountHistory offlineHistory() {
+        return offlineHistory;
     }
 }
