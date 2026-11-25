@@ -22,7 +22,6 @@ import java.util.Map;
  */
 public final class LauncherConfig {
 
-    private static final String CONFIG_DIR = ".ylauncher";
     private static final String CONFIG_FILE = "launcher.properties";
     private static final String KEY_GAME_DIR = "gameDir";
     private static final String KEY_SELECTED_VERSION = "selectedVersion";
@@ -35,12 +34,12 @@ public final class LauncherConfig {
     }
 
     public static Path configPath() {
-        return Paths.get(System.getProperty("user.home"), CONFIG_DIR, CONFIG_FILE);
+        return com.yjx.launcher.AppPaths.configDir().resolve(CONFIG_FILE);
     }
 
-    /** 默认游戏目录：{@code ~/.ylauncher/.minecraft}。 */
+    /** 默认游戏目录：{@code ~/.nullpointer/.minecraft}。 */
     public static Path defaultGameDir() {
-        return Paths.get(System.getProperty("user.home"), CONFIG_DIR, ".minecraft")
+        return com.yjx.launcher.AppPaths.configDir().resolve(".minecraft")
                 .toAbsolutePath().normalize();
     }
 
@@ -72,7 +71,7 @@ public final class LauncherConfig {
 
     private static void writeAll(Map<String, String> map) {
         List<String> lines = new ArrayList<>();
-        lines.add("# YLauncher 启动器配置（UTF-8）");
+        lines.add("# NullPointer 启动器配置（UTF-8）");
         for (Map.Entry<String, String> e : map.entrySet()) {
             if (e.getValue() != null && !e.getValue().isBlank()) {
                 lines.add(e.getKey() + "=" + e.getValue());

@@ -270,7 +270,7 @@ public final class LauncherService implements AutoCloseable {
         Path gameDir = resolveGameDir(installed.versionId());
         List<String> command = builder.buildCommand(installed,
                 account,
-                new LaunchBuilder.LaunchOptions(javaPath, maxMemoryMb, 854, 480, "YLauncher", ""),
+                new LaunchBuilder.LaunchOptions(javaPath, maxMemoryMb, 854, 480, "NullPointer Launcher", ""),
                 gameDir);
         return builder.launch(command, gameDir);
     }

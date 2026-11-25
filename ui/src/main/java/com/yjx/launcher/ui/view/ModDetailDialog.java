@@ -15,6 +15,7 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
+import javafx.stage.StageStyle;
 import javafx.stage.Window;
 
 import java.nio.file.Files;
@@ -43,6 +44,8 @@ public final class ModDetailDialog {
     private final Label statusLabel = new Label("正在获取可用版本…");
     private final List<Button> downloadButtons = new ArrayList<>();
     private boolean closed;
+    private double dragX;
+    private double dragY;
 
     public ModDetailDialog(Window owner, LaunchController controller, LaunchBar launchBar,
                            LauncherService.InstalledVersion version, ModrinthClient.ModHit hit,
@@ -55,6 +58,7 @@ public final class ModDetailDialog {
 
         stage.initOwner(owner);
         stage.initModality(Modality.APPLICATION_MODAL);
+        stage.initStyle(StageStyle.UNDECORATED);
         stage.setTitle("模组详情 - " + (hit.title() == null ? "" : hit.title()));
         stage.setResizable(false);
 
@@ -65,6 +69,18 @@ public final class ModDetailDialog {
         }
         stage.setScene(scene);
         stage.setOnHidden(e -> closed = true);
+
+        // 没有系统标题栏：整块卡片可拖动
+        scene.getRoot().setOnMousePressed(e -> {
+            dragX = e.getScreenX() - stage.getX();
+            dragY = e.getScreenY() - stage.getY();
+        });
+        scene.getRoot().setOnMouseDragged(e -> {
+            if (!isOverControl(e.getTarget())) {
+                stage.setX(e.getScreenX() - dragX);
+                stage.setY(e.getScreenY() - dragY);
+            }
+        });
     }
 
     // ===== 对外 =====
@@ -240,6 +256,19 @@ public final class ModDetailDialog {
             button.setDisable(false);
             statusLabel.setText("正在安装/启动，稍后再下载");
         }
+    }
+
+    private static boolean isOverControl(Object target) {
+        if (!(target instanceof javafx.scene.Node node)) {
+            return true;
+        }
+        while (node != null) {
+            if (node instanceof javafx.scene.control.Control) {
+                return true;
+            }
+            node = node.getParent();
+        }
+        return false;
     }
 
     private static String formatDate(String raw) {

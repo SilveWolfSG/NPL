@@ -104,6 +104,10 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     };
     private Runnable onLogout = () -> {
     };
+    private Runnable onEasterEgg = () -> {
+    };
+    private int avatarClicks;
+    private long lastAvatarClickAt;
 
     public AccountPane() {
         getStyleClass().add("account-pane");
@@ -134,6 +138,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         avatar.setMaxSize(68, 68);
         avatar.setMinSize(68, 68);
         avatar.setAlignment(Pos.CENTER);
+        avatar.setPickOnBounds(true);
+        avatar.setOnMouseClicked(e -> registerAvatarClick());
 
         name.getStyleClass().add("account-name");
         state.getStyleClass().add("section-hint");
@@ -341,6 +347,27 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     public void setOnLogout(Runnable action) {
         this.onLogout = action == null ? () -> {
         } : action;
+    }
+
+    /** 头像连点 7 次的彩蛋回调。 */
+    public void setOnEasterEgg(Runnable action) {
+        this.onEasterEgg = action == null ? () -> {
+        } : action;
+    }
+
+    /** 计数规则：两次点击间隔超过 800ms 重新计数，满 7 次触发一次。 */
+    private void registerAvatarClick() {
+        long now = System.currentTimeMillis();
+        if (now - lastAvatarClickAt > 800) {
+            avatarClicks = 0;
+        }
+        lastAvatarClickAt = now;
+        avatarClicks++;
+        if (avatarClicks >= 7) {
+            avatarClicks = 0;
+            lastAvatarClickAt = 0;
+            onEasterEgg.run();
+        }
     }
 
     public void setGameDir(String path) {

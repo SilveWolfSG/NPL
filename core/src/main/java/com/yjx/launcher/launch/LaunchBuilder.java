@@ -37,7 +37,7 @@ public final class LaunchBuilder {
                                 String extraJvmArgs) {
 
         public static LaunchOptions defaults(String javaPath) {
-            return new LaunchOptions(javaPath, 4096, 854, 480, "YLauncher", "");
+            return new LaunchOptions(javaPath, 4096, 854, 480, "NullPointer Launcher", "");
         }
     }
 
@@ -121,7 +121,7 @@ public final class LaunchBuilder {
         vars.put("natives_directory", installed.nativesDir().toString());
 
         // 启动器标识
-        vars.put("launcher_name", "YLauncher");
+        vars.put("launcher_name", "NullPointerLauncher");
         vars.put("launcher_version", "0.1.0");
 
         // classpath

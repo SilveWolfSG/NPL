@@ -35,7 +35,6 @@ public final class BackgroundStore {
     /** 内置默认背景（classpath 资源，1920x1080）。 */
     static final String DEFAULT_RESOURCE = "/backgrounds/default.jpg";
 
-    private static final String CONFIG_DIR = ".ylauncher";
     private static final String CONFIG_FILE = "background.properties";
     private static final String BACKGROUND_DIR = "backgrounds";
     private static final String KEY_CUSTOM = "background.custom";
@@ -60,12 +59,12 @@ public final class BackgroundStore {
     }
 
     public static Path configPath() {
-        return Paths.get(System.getProperty("user.home"), CONFIG_DIR, CONFIG_FILE);
+        return com.yjx.launcher.AppPaths.configDir().resolve(CONFIG_FILE);
     }
 
     /** 旧版裁剪文件目录；现在不再生成，但恢复默认时顺手清掉历史残留。 */
     public static Path customBackgroundDir() {
-        return Paths.get(System.getProperty("user.home"), CONFIG_DIR, BACKGROUND_DIR);
+        return com.yjx.launcher.AppPaths.configDir().resolve(BACKGROUND_DIR);
     }
 
     /** 内置默认背景；资源缺失时返回 null。 */
@@ -116,7 +115,7 @@ public final class BackgroundStore {
         values.put(KEY_ZOOM, format(Math.max(1.0, zoom)));
 
         List<String> lines = new ArrayList<>();
-        lines.add("# YLauncher 背景配置（UTF-8）");
+        lines.add("# NullPointer 背景配置（UTF-8）");
         for (Map.Entry<String, String> entry : values.entrySet()) {
             lines.add(entry.getKey() + "=" + entry.getValue());
         }

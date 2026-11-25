@@ -38,7 +38,7 @@ public final class AccountStore {
     }
 
     public static Path storePath() {
-        return Paths.get(System.getProperty("user.home"), ".ylauncher", "account.json");
+        return com.yjx.launcher.AppPaths.configDir().resolve("account.json");
     }
 
     /** 读取已登录账号；没有、损坏或不完整时返回 null。 */

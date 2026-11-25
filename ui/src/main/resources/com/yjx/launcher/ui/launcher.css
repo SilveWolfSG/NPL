@@ -1,4 +1,4 @@
-/* YLauncher 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
+/* NullPointer 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
 
 .root {
     -fx-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -1270,4 +1270,105 @@
     -fx-text-fill: #e8ecf3;
     -fx-font-size: 13px;
     -fx-font-weight: bold;
+}
+/* ===== 无边框窗口外壳 ===== */
+.window-root {
+    -fx-background-color: transparent;
+}
+
+.window-frame {
+    -fx-background-color: #0f1218;
+    -fx-background-radius: 12;
+    -fx-border-color: rgba(255, 255, 255, 0.10);
+    -fx-border-radius: 12;
+    -fx-border-width: 1;
+}
+
+/* ===== 自绘标题栏 ===== */
+.title-bar {
+    -fx-background-color: #0b0e14;
+    -fx-background-radius: 12 12 0 0;
+    -fx-border-color: transparent transparent rgba(255, 255, 255, 0.08) transparent;
+    -fx-border-width: 0 0 1 0;
+}
+
+.title-bar-title {
+    -fx-text-fill: #cfd7e5;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+}
+
+.title-bar-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #9aa4b4;
+    -fx-min-width: 40;
+    -fx-min-height: 28;
+    -fx-max-width: 40;
+    -fx-max-height: 28;
+    -fx-background-radius: 6;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+
+.title-bar-button:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.10);
+    -fx-text-fill: #ffffff;
+}
+
+.title-bar-close:hover {
+    -fx-background-color: #e0453e;
+    -fx-text-fill: white;
+}
+
+/* ===== 空指针彩蛋对话框 ===== */
+.egg-root {
+    -fx-background-color: transparent;
+}
+
+.egg-card {
+    -fx-background-radius: 14;
+}
+
+.egg-crash {
+    -fx-background-color: #170f12;
+    -fx-border-color: #5a2028;
+    -fx-border-radius: 14;
+    -fx-border-width: 1;
+}
+
+.egg-title {
+    -fx-text-fill: #ff6b6b;
+    -fx-font-family: "Consolas", "Courier New", monospace;
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+}
+
+.egg-trace {
+    -fx-text-fill: #c98b8b;
+    -fx-font-family: "Consolas", "Courier New", monospace;
+    -fx-font-size: 12px;
+}
+
+.egg-signature {
+    -fx-text-fill: #7b8494;
+    -fx-font-family: "Consolas", "Courier New", monospace;
+    -fx-font-size: 12px;
+}
+
+.egg-joke {
+    -fx-background-color: #14181f;
+    -fx-border-color: rgba(255, 255, 255, 0.10);
+    -fx-border-radius: 14;
+    -fx-border-width: 1;
+}
+
+.egg-joke-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 30px;
+    -fx-font-weight: bold;
+}
+
+.egg-joke-body {
+    -fx-text-fill: #c7d0de;
+    -fx-font-size: 18px;
 }

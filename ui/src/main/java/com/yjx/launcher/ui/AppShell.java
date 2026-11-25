@@ -11,6 +11,7 @@ import com.yjx.launcher.ui.background.BackgroundView;
 import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
+import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.LaunchBar;
 import com.yjx.launcher.ui.view.SettingsOverlay;
 import com.yjx.launcher.ui.view.VersionSettingsPage;
@@ -110,6 +111,7 @@ public final class AppShell extends StackPane {
         controller.setClientIdSupplier(LauncherConfig::microsoftClientId);
         account.setOnLogin(this::startMicrosoftLogin);
         account.setOnLogout(this::logoutMicrosoft);
+        account.setOnEasterEgg(this::showEasterEgg);
         controller.loadSavedAccount(this::restoreSavedAccount);
 
         // ===== 设置浮层 =====
@@ -351,6 +353,15 @@ public final class AppShell extends StackPane {
 
     private Window window() {
         return getScene() == null ? null : getScene().getWindow();
+    }
+
+    // ===== 空指针彩蛋 =====
+
+    /** 左栏头像连点 7 次触发：先装崩溃 2 秒，再变玩笑（见 EasterEggDialog）。 */
+    public EasterEggDialog showEasterEgg() {
+        EasterEggDialog dialog = new EasterEggDialog(window());
+        dialog.show();
+        return dialog;
     }
 
     // ===== 设置面板 =====

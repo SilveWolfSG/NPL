@@ -50,7 +50,7 @@ public final class Downloader implements AutoCloseable {
         this.http = http;
         this.threads = Math.max(1, threads);
         this.pool = Executors.newFixedThreadPool(this.threads, r -> {
-            Thread t = new Thread(r, "ylauncher-download");
+            Thread t = new Thread(r, "npl-download");
             t.setDaemon(true);
             return t;
         });
@@ -142,7 +142,7 @@ public final class Downloader implements AutoCloseable {
         HttpRequest req = HttpRequest.newBuilder(URI.create(t.url()))
                 .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .timeout(java.time.Duration.ofMinutes(5))
-                .header("User-Agent", "YLauncher/0.1.0 (self-use launcher)")
+                .header("User-Agent", "NullPointerLauncher/0.1.0 (self-use launcher)")
                 .GET()
                 .build();
 

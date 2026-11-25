@@ -13,7 +13,7 @@ import java.util.concurrent.TimeoutException;
 /** 统一的 HTTP 入口，负责 UA、强制 HTTP/1.1、硬超时与重试。 */
 public final class Http {
 
-    private static final String USER_AGENT = "YLauncher/0.1.0 (self-use launcher)";
+    private static final String USER_AGENT = "NullPointerLauncher/0.1.0 (self-use launcher)";
 
     /** 单次请求硬超时（秒）。用 orTimeout 保证底层卡死时也能返回。 */
     private static final long REQUEST_TIMEOUT_SECONDS = 45;

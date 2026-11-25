@@ -20,6 +20,7 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
+import javafx.stage.StageStyle;
 import javafx.stage.Window;
 import javafx.util.Duration;
 
@@ -55,6 +56,8 @@ public final class LoginDialog {
     private final Flow flow;
     private final Consumer<AccountInfo> onSuccess;
     private final AtomicBoolean cancelled = new AtomicBoolean();
+    private double dragX;
+    private double dragY;
     private Thread worker;
     private MicrosoftAuth.DeviceCode deviceCode;
 
@@ -75,6 +78,7 @@ public final class LoginDialog {
 
         stage.initOwner(owner);
         stage.initModality(Modality.APPLICATION_MODAL);
+        stage.initStyle(StageStyle.UNDECORATED);
         stage.setTitle("微软账号登录");
         stage.setResizable(false);
 
@@ -84,6 +88,17 @@ public final class LoginDialog {
             scene.getStylesheets().add(css.toExternalForm());
         }
         stage.setScene(scene);
+
+        // 没有系统标题栏：拖标题那行移动窗口
+        titleLabel.setOnMousePressed(e -> {
+            dragX = e.getScreenX() - stage.getX();
+            dragY = e.getScreenY() - stage.getY();
+        });
+        titleLabel.setOnMouseDragged(e -> {
+            stage.setX(e.getScreenX() - dragX);
+            stage.setY(e.getScreenY() - dragY);
+        });
+
         // 关窗：停止轮询（标志位 + 唤醒），不做 Thread.stop
         stage.setOnHidden(e -> cancelPolling());
         scene.setOnKeyPressed(e -> {

@@ -1,6 +1,6 @@
-﻿# 打包 YLauncher 为免安装绿色版（exe + 内置 JRE）
+﻿# 打包 NullPointer Launcher 为免安装绿色版（exe + 内置 JRE）
 # 用法：powershell -ExecutionPolicy Bypass -File build-exe.ps1
-# 产物：dist\YLauncher\ （整个目录可拷走，双击 YLauncher.exe 运行）
+# 产物：dist\NPL\ （整个目录可拷走，双击 NPL.exe 运行）
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -9,7 +9,7 @@ Set-Location $root
 $env:JAVA_HOME = 'D:\dev\java17'
 $env:Path = "D:\dev\java17\bin;D:\dev\gradle-8.14.3\bin;" + $env:Path
 
-$AppName = 'YLauncher'
+$AppName = 'NPL'
 $AppVersion = '0.1.0'
 $Vendor = 'YJX'
 $DistDir = Join-Path $root 'dist'

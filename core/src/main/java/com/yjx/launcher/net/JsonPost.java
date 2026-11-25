@@ -18,7 +18,7 @@ import java.util.concurrent.TimeoutException;
  */
 public final class JsonPost {
 
-    private static final String USER_AGENT = "YLauncher/0.1.0 (self-use launcher)";
+    private static final String USER_AGENT = "NullPointerLauncher/0.1.0 (self-use launcher)";
     private static final long TIMEOUT_SECONDS = 30;
 
     private JsonPost() {

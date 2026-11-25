@@ -7,6 +7,7 @@ import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.ui.AppShell;
 import com.yjx.launcher.ui.auth.LoginDialog;
+import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.ModDetailDialog;
 import com.yjx.launcher.ui.view.ModDownloadPane;
 import com.yjx.launcher.ui.background.BackgroundCropDialog;
@@ -17,6 +18,11 @@ import javafx.application.Platform;
 import javafx.scene.image.Image;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
+import javafx.scene.Node;
+import javafx.scene.Parent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.layout.Region;
 import javafx.stage.Stage;
 import javafx.util.Duration;
 
@@ -72,6 +78,144 @@ public final class PreviewCapture {
         return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.resetTheme"));
     }
 
+    /** 无边框窗口 + 空指针彩蛋验证模式。 */
+    public static boolean chromeEnabled() {
+        return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.chrome"));
+    }
+
+    public static void runChromePreview(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        after(2400, () -> {
+            log("窗口尺寸: " + Math.round(stage.getWidth()) + "x" + Math.round(stage.getHeight())
+                    + "，最大化=" + stage.isMaximized() + "，标题=" + stage.getTitle());
+            // 窗口本身是透明的（圆角 + 阴影），截图时垫一层深色底，否则透明区域在 PNG 里看不出来
+            stage.getScene().getRoot().setStyle("-fx-background-color: #1b2029;");
+            snapshot(stage, dir.resolve("preview-borderless.png"));
+
+            verifyResize(stage);
+            after(700, () -> {
+                verifyDrag(stage);
+                after(700, () -> {
+                    verifyMaximize(stage, dir);
+                    after(2400, () -> {
+                        verifyMinimize(stage);
+                        after(1100, () -> showChromeEgg(stage, shell, dir));
+                    });
+                });
+            });
+        });
+    }
+
+    /**
+     * 验证边缘缩放：直接向场景根派发 MOUSE_PRESSED/DRAGGED/RELEASED（坐标与真实鼠标一致），
+     * 走的是 {@link com.yjx.launcher.ui.view.WindowResize} 的同一套 handler。
+     * 用同步事件而不是 Robot，是因为自动化环境里 Robot 的鼠标事件不一定能送到窗口。
+     */
+    private static void verifyResize(Stage stage) {
+        Region root = (Region) stage.getScene().getRoot();
+        double width = root.getWidth();
+        double height = root.getHeight();
+        double startW = stage.getWidth();
+        double startH = stage.getHeight();
+        double startX = stage.getX();
+        double startY = stage.getY();
+
+        fireMouse(root, MouseEvent.MOUSE_PRESSED, width - 4, height - 4,
+                startX + startW - 4, startY + startH - 4, true);
+        fireMouse(root, MouseEvent.MOUSE_DRAGGED, width + 76, height + 56,
+                startX + startW + 76, startY + startH + 56, true);
+        fireMouse(root, MouseEvent.MOUSE_RELEASED, width + 76, height + 56,
+                startX + startW + 76, startY + startH + 56, false);
+
+        log("拖右下角缩放: " + Math.round(startW) + "x" + Math.round(startH)
+                + " -> " + Math.round(stage.getWidth()) + "x" + Math.round(stage.getHeight())
+                + "，可缩放=" + (stage.getWidth() > startW + 20 && stage.getHeight() > startH + 20));
+    }
+
+    /** 验证拖动标题栏移动窗口（同一套 handler，派发屏幕坐标）。 */
+    private static void verifyDrag(Stage stage) {
+        Node bar = stage.getScene().getRoot().lookup(".title-bar");
+        if (bar == null) {
+            log("找不到标题栏，跳过拖动验证");
+            return;
+        }
+        double startX = stage.getX();
+        double startY = stage.getY();
+        fireMouse(bar, MouseEvent.MOUSE_PRESSED, 320, 20, startX + 320, startY + 20, true);
+        fireMouse(bar, MouseEvent.MOUSE_DRAGGED, 380, 50, startX + 380, startY + 50, true);
+        fireMouse(bar, MouseEvent.MOUSE_RELEASED, 380, 50, startX + 380, startY + 50, false);
+        log("拖标题栏: (" + Math.round(startX) + "," + Math.round(startY) + ") -> ("
+                + Math.round(stage.getX()) + "," + Math.round(stage.getY()) + ")，可拖动="
+                + (Math.abs(stage.getX() - startX) > 10));
+    }
+
+    private static void fireMouse(Node target, javafx.event.EventType<MouseEvent> type,
+                                  double x, double y, double screenX, double screenY, boolean primaryDown) {
+        MouseEvent event = new MouseEvent(type, x, y, screenX, screenY, MouseButton.PRIMARY,
+                1, false, false, false, false, primaryDown, false, false, false, false, false, null);
+        javafx.event.Event.fireEvent(target, event);
+    }
+
+    /** 最小化再还原（关闭按钮走 stage.close，onHidden 里会释放 controller）。 */
+    private static void verifyMinimize(Stage stage) {
+        stage.setIconified(true);
+        after(600, () -> {
+            boolean iconified = stage.isIconified();
+            stage.setIconified(false);
+            after(400, () -> log("最小化再还原: iconified 变化=" + iconified + " -> " + stage.isIconified()));
+        });
+    }
+
+    /** 双击标题栏最大化/还原（含最大化截图）。 */
+    private static void verifyMaximize(Stage stage, Path dir) {
+        Node bar = stage.getScene().getRoot().lookup(".title-bar");
+        if (bar == null) {
+            log("找不到标题栏，跳过多双击验证");
+            return;
+        }
+        fireDoubleClick(bar);
+        after(1000, () -> {
+            log("双击标题栏: 最大化=" + stage.isMaximized()
+                    + " " + Math.round(stage.getWidth()) + "x" + Math.round(stage.getHeight()));
+            snapshot(stage, dir.resolve("preview-maximized.png"));
+            fireDoubleClick(bar);
+            after(1000, () -> log("再次双击还原: 最大化=" + stage.isMaximized()
+                    + " " + Math.round(stage.getWidth()) + "x" + Math.round(stage.getHeight())));
+        });
+    }
+
+    private static void fireDoubleClick(Node target) {
+        MouseEvent event = new MouseEvent(MouseEvent.MOUSE_CLICKED, 320, 20, 0, 0, MouseButton.PRIMARY,
+                2, false, false, false, false, false, false, false, false, false, false, null);
+        javafx.event.Event.fireEvent(target, event);
+    }
+    private static void showChromeEgg(Stage stage, AppShell shell, Path dir) {
+        EasterEggDialog dialog = shell.showEasterEgg();
+        dialog.stage().getScene().getRoot().setStyle("-fx-background-color: #1b2029;");
+        after(900, () -> {
+            log("彩蛋第一段状态（崩溃）");
+            snapshot(dialog.stage(), dir.resolve("preview-egg-1.png"));
+            after(2200, () -> {
+                log("彩蛋第二段状态（玩笑）");
+                snapshot(dialog.stage(), dir.resolve("preview-egg-2.png"));
+                dialog.close();
+                // 最后用标题栏关闭按钮关窗，验证 onHidden 里的 controller.close() 不漏
+                Node close = stage.getScene().getRoot().lookup(".title-bar-close");
+                if (close instanceof javafx.scene.control.Button button) {
+                    log("点击标题栏关闭按钮，验证关窗清理");
+                    button.fire();
+                } else {
+                    log("找不到关闭按钮，直接退出");
+                    finish();
+                }
+                after(2500, PreviewCapture::finish);
+            });
+        });
+    }
     /** Mod 页验证模式：真实联网搜 sodium → 打开详情 → 下载主文件 → 核对落盘。 */
     public static boolean modEnabled() {
         return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.mod"));
