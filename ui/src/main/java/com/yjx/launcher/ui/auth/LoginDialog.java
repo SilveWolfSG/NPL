@@ -200,8 +200,25 @@ public final class LoginDialog {
     private void renderCode(MicrosoftAuth.DeviceCode code) {
         String userCode = code.userCode() == null ? "" : code.userCode();
         codeLabel.setText(userCode.isBlank() ? "------" : userCode);
-        hintLabel.setText("在浏览器打开 " + code.verificationUri() + " 并输入上面的代码");
+        hintLabel.setText("浏览器已自动打开，请在网页中输入上面的代码。\n"
+                + "若网页一直加载不出来，可以用手机或另一台设备访问 "
+                + code.verificationUri() + " 输入同样的代码。");
         openButton.setDisable(false);
+    }
+
+    /** 设备码就绪后：自动复制到剪贴板 + 自动打开浏览器（省掉用户两步操作）。 */
+    private void autoCopyAndOpen(MicrosoftAuth.DeviceCode code) {
+        try {
+            if (code.userCode() != null && !code.userCode().isBlank()) {
+                ClipboardContent content = new ClipboardContent();
+                content.putString(code.userCode());
+                Clipboard.getSystemClipboard().setContent(content);
+                detailLabel.setText("设备码已自动复制，浏览器打开后直接粘贴即可");
+            }
+        } catch (RuntimeException ignored) {
+            // 剪贴板不可用不影响主流程
+        }
+        openVerificationPage();
     }
 
     private void copyCode() {
@@ -246,7 +263,10 @@ public final class LoginDialog {
                 return;
             }
             deviceCode = code;
-            Platform.runLater(() -> renderCode(code));
+            Platform.runLater(() -> {
+                renderCode(code);
+                autoCopyAndOpen(code);
+            });
 
             long deadlineNanos = System.nanoTime() + Math.max(30, code.expiresIn()) * 1_000_000_000L;
             int intervalSeconds = Math.max(1, code.interval());
