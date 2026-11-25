@@ -92,7 +92,8 @@ public final class Installer implements AutoCloseable {
 
     /** 创建下载器并登记，保证 {@link #cancel()} 能通知到它。 */
     private Downloader newDownloader() {
-        Downloader dl = newDownloader();
+        // 注意：这里必须是 new Downloader(http)，不能写成 newDownloader()（会无限递归）
+        Downloader dl = new Downloader(http);
         activeDownloader = dl;
         return dl;
     }
