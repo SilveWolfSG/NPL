@@ -876,16 +876,25 @@ public final class LaunchController implements AutoCloseable {
     }
     // ===== 微软正版登录（UI 接线） =====
 
+    /**
+     * 内置的公共 client_id（Minecraft 官方启动器应用，公开 ID，HMCL 等启动器也在用）。
+     * 只给自己 / 小范围用；将来公开发布请换成自己注册的 Azure 应用，避免被微软风控。
+     */
+    public static final String DEFAULT_CLIENT_ID = "00000000402b5328";
+
     /** client_id 来源：设置面板保存后立刻生效，不用重启。 */
     public void setClientIdSupplier(Supplier<String> supplier) {
         this.clientIdSupplier = supplier == null ? () -> null : supplier;
     }
 
-    /** 当前 client_id（去空白）；没配置返回 null。 */
+    /** 当前 client_id（去空白）：没配置时回退到内置公共 ID。 */
     public String clientId() {
         Supplier<String> supplier = clientIdSupplier;
         String value = supplier == null ? null : supplier.get();
-        return (value == null || value.isBlank()) ? null : value.strip();
+        if (value == null || value.isBlank()) {
+            return DEFAULT_CLIENT_ID;
+        }
+        return value.strip();
     }
 
     /** 后台读本地保存的账号，结果回到 JavaFX 线程（启动时显示正版身份）。 */

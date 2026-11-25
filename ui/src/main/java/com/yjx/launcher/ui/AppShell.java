@@ -195,6 +195,8 @@ public final class AppShell extends StackPane {
         account.setOnOpenVersionPicker(this::openVersionPicker);
         // 设置内容的 ESC / 关闭 → 收起抽屉
         settings.setOnClose(() -> appSettingsDrawer.close());
+        // 设置里的 client_id：留空 = 内置公共 ID，填了写配置
+        settings.setOnMicrosoftClientIdChanged(id -> LauncherConfig.saveMicrosoftClientId(id));
 
         // ===== 右侧页面 =====
         downloadCenter.setOnBack(this::showHome);
@@ -888,11 +890,11 @@ public final class AppShell extends StackPane {
         startMicrosoftLogin();
     }
 
-    /** 左栏「正版登录」：client_id 未配置前只给明确提示，不引导去设置（设置里已无入口）。 */
+    /** 左栏「正版登录」：设备码流（内置公共 client_id，设置里可换成自己的 Azure 应用）。 */
     private void startMicrosoftLogin() {
-        String clientId = LauncherConfig.microsoftClientId();
+        String clientId = controller.clientId();
         if (clientId == null || clientId.isBlank()) {
-            account.setHint("微软正版登录待接入（需要 Azure 应用 client_id），当前请用离线身份");
+            account.setHint("缺少 client_id：请在设置里填写，或使用内置公共 ID");
             return;
         }
         if (loginDialog != null && loginDialog.isShowing()) {
@@ -958,6 +960,7 @@ public final class AppShell extends StackPane {
                 modsCount(selected == null ? null : selected.id()));
         settings.setMemoryMb(launchSettings.memoryMb());
         settings.setGameDirSwitchEnabled(!busyAll.get());
+        settings.setMicrosoftClientId(LauncherConfig.microsoftClientId());
         settings.open();
         openDrawer(appSettingsDrawer, "设置");
     }

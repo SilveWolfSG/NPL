@@ -54,6 +54,8 @@ public final class SettingsOverlay extends StackPane {
     private final Label gameDirValue = new Label();
     /** 已添加进启动器的游戏目录（内联列表，不用弹层，避免浮出面板）。 */
     private final VBox gameDirHistoryList = new VBox(4);
+    /** 微软登录 client_id（留空 = 内置公共 ID）。 */
+    private final TextField clientIdField = new TextField();
     private final TextField memoryField = new TextField();
     private final Label memorySummary = new Label();
     private final Label memoryHint = new Label("单位 MB（-Xmx），下次启动游戏生效");
@@ -100,6 +102,8 @@ public final class SettingsOverlay extends StackPane {
     private Runnable onClose = () -> {
     };
     private Consumer<Path> onGameDirChosen = path -> {
+    };
+    private Consumer<String> onMicrosoftClientIdChanged = id -> {
     };
     private Consumer<Integer> onMemoryChanged = mb -> {
     };
@@ -155,7 +159,9 @@ public final class SettingsOverlay extends StackPane {
                 divider(),
                 buildGameArgsSection(),
                 divider(),
-                buildGameDirSection());
+                buildGameDirSection(),
+                divider(),
+                buildClientIdSection());
         VBox appearancePage = new VBox(6,
                 buildWindowSection(),
                 divider(),
@@ -455,6 +461,33 @@ public final class SettingsOverlay extends StackPane {
         Label historyTitle = new Label("已添加的目录（点击切换）");
         historyTitle.getStyleClass().add("settings-subtitle");
         return new VBox(4, title, gameDirRow, historyTitle, gameDirHistoryList);
+    }
+
+    /** 微软正版登录：client_id（留空用内置公共 ID）。 */
+    private VBox buildClientIdSection() {
+        Label title = sectionTitle("微软正版登录");
+        clientIdField.getStyleClass().add("settings-field");
+        clientIdField.setPromptText("留空 = 内置公共 ID（00000000402b5328）");
+        clientIdField.setMaxWidth(Double.MAX_VALUE);
+        clientIdField.textProperty().addListener((obs, old, value) ->
+                onMicrosoftClientIdChanged.accept(value == null ? "" : value.strip()));
+        Label hint = new Label("点左栏「正版登录」走设备码流程：弹出验证码，去 microsoft.com/link 授权即可。"
+                + "自己注册 Azure 应用后可填自己的 client_id；留空用内置公共 ID（小范围自用，公开发布请换自己的）。");
+        hint.getStyleClass().add("settings-hint");
+        hint.setWrapText(true);
+        hint.setMaxWidth(410);
+        return new VBox(4, title, clientIdField, hint);
+    }
+
+    /** 回填 client_id（打开设置时）。 */
+    public void setMicrosoftClientId(String id) {
+        clientIdField.setText(id == null ? "" : id);
+    }
+
+    /** client_id 变化回调（AppShell 存配置）。 */
+    public void setOnMicrosoftClientIdChanged(Consumer<String> action) {
+        this.onMicrosoftClientIdChanged = action == null ? id -> {
+        } : action;
     }
 
     /** 刷新「已添加进启动器的游戏目录」列表（打开设置 / 切目录后调用）。 */
