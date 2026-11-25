@@ -53,7 +53,8 @@ public final class ModrinthClient {
                              List<String> gameVersions,
                              List<String> loaders,
                              List<ModFile> files,
-                             String datePublished) {
+                             String datePublished,
+                             List<ResourceSearcher.ResourceDependency> dependencies) {
         /** 主文件（Modrinth 通常只有一个，标 primary）。 */
         public ModFile primaryFile() {
             return files.isEmpty() ? null : files.get(0);
@@ -145,23 +146,7 @@ public final class ModrinthClient {
                 searchUrl(query, mcVersion, loaders, projectType, categorySlug, offset, limit)));
         List<ResourceProject> items = new ArrayList<>();
         for (JsonElement el : hitsOf(json)) {
-            JsonObject o = el.getAsJsonObject();
-            String slug = str(o, "slug");
-            String projectId = str(o, "project_id");
-            items.add(new ResourceProject(
-                    "mr:" + (projectId == null ? slug : projectId),
-                    "modrinth",
-                    str(o, "title"),
-                    str(o, "description"),
-                    blankToNull(str(o, "icon_url")),
-                    o.has("downloads") ? o.get("downloads").getAsLong() : 0L,
-                    // Modrinth 用 date_modified（PCL 同款），没有就退回 updated
-                    dateOnly(firstNonNull(str(o, "date_modified"), str(o, "updated"))),
-                    loadersOf(o),
-                    strList(o, "categories"),
-                    authorOf(o),
-                    slug
-            ));
+            items.add(toProject(el.getAsJsonObject()));
         }
         int total = json.has("total_hits") ? json.get("total_hits").getAsInt() : items.size();
         return new ProjectSearch(items, total);
@@ -315,6 +300,22 @@ public final class ModrinthClient {
                     ));
                 }
             }
+            List<ResourceSearcher.ResourceDependency> dependencies = new ArrayList<>();
+            if (o.has("dependencies") && o.get("dependencies").isJsonArray()) {
+                for (JsonElement d : o.getAsJsonArray("dependencies")) {
+                    if (!d.isJsonObject()) {
+                        continue;
+                    }
+                    JsonObject dObj = d.getAsJsonObject();
+                    String depType = str(dObj, "dependency_type");
+                    dependencies.add(new ResourceSearcher.ResourceDependency(
+                            str(dObj, "project_id"),
+                            str(dObj, "version_id"),
+                            depType == null || depType.isBlank() ? "required" : depType,
+                            null,
+                            "modrinth"));
+                }
+            }
             out.add(new ModVersion(
                     str(o, "id"),
                     str(o, "project_id"),
@@ -323,10 +324,41 @@ public final class ModrinthClient {
                     strList(o, "game_versions"),
                     strList(o, "loaders"),
                     files,
-                    str(o, "date_published")
+                    str(o, "date_published"),
+                    dependencies
             ));
         }
         return out;
+    }
+
+    /**
+     * 按 project id / slug 查单个项目（依赖跳转用）。
+     * 详情接口的字段和搜索结果不同：项目 id 在 {@code id} 字段里，且没有 author（只有 team）。
+     */
+    public ResourceProject project(String idOrSlug) throws IOException {
+        if (idOrSlug == null || idOrSlug.isBlank()) {
+            throw new IOException("项目 id 不能为空");
+        }
+        JsonObject o = parse(http.getString(API + "/project/" + enc(idOrSlug)));
+        return toProject(o);
+    }
+
+    /** 搜索结果 / 项目详情通用：归一化成 ResourceProject。 */
+    private static ResourceProject toProject(JsonObject o) {
+        String projectId = firstNonNull(str(o, "id"), str(o, "project_id"));
+        String slug = str(o, "slug");
+        return new ResourceProject(
+                "mr:" + (projectId == null ? slug : projectId),
+                "modrinth",
+                str(o, "title"),
+                str(o, "description"),
+                blankToNull(str(o, "icon_url")),
+                o.has("downloads") ? o.get("downloads").getAsLong() : 0L,
+                dateOnly(firstNonNull(str(o, "date_modified"), str(o, "updated"))),
+                loadersOf(o),
+                strList(o, "categories"),
+                authorOf(o),
+                slug);
     }
 
     /** 下载模组文件到目标目录（通常是版本隔离下的 mods/），返回落地路径。 */

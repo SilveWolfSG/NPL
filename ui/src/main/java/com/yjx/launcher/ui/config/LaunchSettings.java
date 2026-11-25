@@ -28,8 +28,29 @@ public final class LaunchSettings {
     public static final String KEY_LAUNCHER_VISIBLE = "launcherVisible";
     public static final String KEY_RAM_MODE = "ramMode";
 
-    /** JVM 参数默认值：和 PCL 的默认值一致。 */
-    public static final String DEFAULT_JVM_ARGS = LaunchBuilder.DEFAULT_JVM_ARGS;
+    /**
+     * JVM 参数默认值：空串。
+     *
+     * <p>不抄 PCL 那几条（关 FastThrow 堆栈、放行 ambiguous 参数、忽略 Forge 证书校验）：
+     * 它们是 PCL 作者针对自己环境的调优，对不同整合包、不同 Java 版本并不通用，
+     * 默认注入反而让用户误以为「官方推荐」。谁需要谁自己填一次。</p>
+     */
+    public static final String DEFAULT_JVM_ARGS = "";
+
+    /**
+     * 新手推荐的一键填入参数：崩溃排查 + Forge 兼容。
+     *
+     * <p>只保留真正有用的三条：<br>
+     * ① {@code -XX:-OmitStackTraceInFastThrow}：异常保留完整堆栈（崩溃时唯一看得懂的线索）；<br>
+     * ②/{@code ③} {@code -Dfml.ignoreInvalidMinecraftCertificates} /
+     * {@code -Dfml.ignorePatchDiscrepancies}：客户端本体被改过（盗版补丁、预魔改整合包）时
+     * Forge 不再因签名/补丁不一致拒绝启动。<br>
+     * 刻意不含 {@code -Djdk.lang.Process.allowAmbiguousCommands}：对游戏本体毫无作用。</p>
+     */
+    public static final String RECOMMENDED_JVM_ARGS =
+            "-XX:-OmitStackTraceInFastThrow "
+                    + "-Dfml.ignoreInvalidMinecraftCertificates=True "
+                    + "-Dfml.ignorePatchDiscrepancies=True";
 
     public static final int DEFAULT_WINDOW_WIDTH = 854;
     public static final int DEFAULT_WINDOW_HEIGHT = 480;
@@ -281,7 +302,7 @@ public final class LaunchSettings {
 
         String jvm = map.get(KEY_JVM_ARGS);
         if (jvm == null) {
-            jvm = DEFAULT_JVM_ARGS;
+            jvm = "";
         }
         String game = map.get(KEY_GAME_ARGS);
         if (game == null) {

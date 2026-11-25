@@ -185,7 +185,8 @@ public final class CurseForgeClient {
                     fileName,
                     size,
                     sha1Of(o),
-                    "curseforge"
+                    "curseforge",
+                    fileDependencies(o)
             )));
         }
         // 按发布时间倒序（fileDate 是 ISO，字符串直接比即可）
@@ -193,6 +194,52 @@ public final class CurseForgeClient {
         List<ResourceSearcher.ResourceVersion> out = new ArrayList<>(dated.size());
         for (Dated d : dated) {
             out.add(d.version());
+        }
+        return out;
+    }
+
+    /** 按数字 modId 查单个项目（依赖跳转用）。 */
+    public ResourceProject project(String modId) throws IOException {
+        if (modId == null || modId.isBlank()) {
+            throw new IOException("项目 id 不能为空");
+        }
+        JsonObject json = parseObject(http.getString(BASE + "/v1/mods/" + enc(modId)));
+        if (!json.has("data") || !json.get("data").isJsonObject()) {
+            throw new IOException("CurseForge 没有返回项目数据");
+        }
+        return toProject(json.getAsJsonObject("data"), null);
+    }
+
+    /**
+     * CF 文件依赖：{@code relationType} 3 = 必需、2 = 可选、5 = 不兼容，
+     * 其余（1 嵌入库 / 4 工具 / 6 包含）对「缺了能不能启动」没意义，忽略。
+     */
+    private static List<ResourceSearcher.ResourceDependency> fileDependencies(JsonObject o) {
+        if (!o.has("dependencies") || !o.get("dependencies").isJsonArray()) {
+            return List.of();
+        }
+        List<ResourceSearcher.ResourceDependency> out = new ArrayList<>();
+        for (JsonElement el : o.getAsJsonArray("dependencies")) {
+            if (!el.isJsonObject()) {
+                continue;
+            }
+            JsonObject d = el.getAsJsonObject();
+            int relation = d.has("relationType") ? d.get("relationType").getAsInt() : 0;
+            String type = switch (relation) {
+                case 3 -> "required";
+                case 2 -> "optional";
+                case 5 -> "incompatible";
+                default -> null;
+            };
+            if (type == null || !d.has("modId")) {
+                continue;
+            }
+            out.add(new ResourceSearcher.ResourceDependency(
+                    String.valueOf(d.get("modId").getAsLong()),
+                    null,
+                    type,
+                    null,
+                    "curseforge"));
         }
         return out;
     }

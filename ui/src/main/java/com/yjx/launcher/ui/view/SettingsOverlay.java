@@ -59,9 +59,6 @@ public final class SettingsOverlay extends StackPane {
     private final Button changeBackground = new Button("更换背景");
     private final Button resetBackground = new Button("恢复默认背景");
     private final Button applyMemory = new Button("应用");
-    private final TextField clientIdField = new TextField();
-    private final Button saveClientId = new Button("保存");
-    private final Label clientIdHint = new Label("在 Azure 门户注册公共客户端应用后，把「应用程序(客户端) ID」填这里");
 
     // ===== 主题：基础主题（浅色 / 深色） + 强调色 =====
     private final Button lightModeButton = new Button("浅色");
@@ -114,8 +111,6 @@ public final class SettingsOverlay extends StackPane {
     };
     private Runnable onResetTheme = () -> {
     };
-    private Consumer<String> onMicrosoftClientIdSaved = id -> {
-    };
     private Consumer<LaunchSettings.Values> onLaunchSettingsChanged = values -> {
     };
 
@@ -164,9 +159,7 @@ public final class SettingsOverlay extends StackPane {
                 divider(),
                 buildJvmSection(),
                 divider(),
-                buildGameArgsSection(),
-                divider(),
-                buildMicrosoftSection());
+                buildGameArgsSection());
         leftColumn.setPrefWidth(430);
         leftColumn.setMinWidth(400);
 
@@ -281,9 +274,16 @@ public final class SettingsOverlay extends StackPane {
             }
         });
 
-        Label hint = hint("注入在 -Xmx 之后；这里的 GC 参数会先被清掉再按档位重写。");
+        Button recommend = new Button("填入新手推荐参数");
+        recommend.getStyleClass().add("ghost-button");
+        recommend.setOnAction(e -> {
+            jvmArgsArea.setText(LaunchSettings.RECOMMENDED_JVM_ARGS);
+            emitSettings();
+        });
+
+        Label hint = hint("默认留空（不适用所有人）。不确定填什么时点下方按钮，一键填入崩溃堆栈 + Forge 兼容参数。");
         hint.setMaxWidth(410);
-        return new VBox(4, title, jvmArgsArea, hint);
+        return new VBox(4, title, jvmArgsArea, recommend, hint);
     }
 
     private VBox buildGameArgsSection() {
@@ -442,33 +442,6 @@ public final class SettingsOverlay extends StackPane {
         return new VBox(4, title, gameDirRow);
     }
 
-    private VBox buildMicrosoftSection() {
-        Label title = sectionTitle("微软登录");
-
-        clientIdField.getStyleClass().add("settings-field");
-        clientIdField.setPromptText("Azure 应用（客户端）ID");
-        clientIdField.setPrefWidth(390);
-        clientIdField.setOnAction(e -> saveClientIdAction());
-        clientIdField.focusedProperty().addListener((obs, was, focused) -> {
-            // 失焦只提交启动参数，client_id 仍然走「保存」按钮（避免半截 ID 被存下来）
-            if (!focused) {
-                emitSettings();
-            }
-        });
-
-        saveClientId.getStyleClass().add("ghost-button");
-        saveClientId.setOnAction(e -> saveClientIdAction());
-
-        HBox clientIdRow = row(10, clientIdField, saveClientId);
-        HBox.setHgrow(clientIdField, Priority.ALWAYS);
-
-        clientIdHint.getStyleClass().add("settings-hint");
-        clientIdHint.setWrapText(true);
-        clientIdHint.setMaxWidth(410);
-
-        return new VBox(4, title, clientIdRow, clientIdHint);
-    }
-
     private static Label sectionTitle(String text) {
         Label label = new Label(text);
         label.getStyleClass().add("settings-section-title");
@@ -560,20 +533,10 @@ public final class SettingsOverlay extends StackPane {
         } : action;
     }
 
-    public void setOnMicrosoftClientIdSaved(Consumer<String> action) {
-        this.onMicrosoftClientIdSaved = action == null ? id -> {
-        } : action;
-    }
-
     /** 启动参数（内存/GC/JVM/窗口/可见性/优先级/显卡）有任何改动时回调。 */
     public void setOnLaunchSettingsChanged(Consumer<LaunchSettings.Values> action) {
         this.onLaunchSettingsChanged = action == null ? values -> {
         } : action;
-    }
-
-    /** 把已保存的 client_id 填进输入框（启动时同步）。 */
-    public void setMicrosoftClientId(String clientId) {
-        clientIdField.setText(clientId == null ? "" : clientId);
     }
 
     /** 滚到卡片底部（预览截图 / 外部定位用）。 */
@@ -581,24 +544,6 @@ public final class SettingsOverlay extends StackPane {
         if (scroller != null) {
             scroller.setVvalue(1.0);
         }
-    }
-
-    /** 输入框里的 client_id（去空白，可能为空串）。 */
-    public String microsoftClientId() {
-        String text = clientIdField.getText();
-        return text == null ? "" : text.strip();
-    }
-
-    /** 外层保存成功后回调：把提示改成「已保存」。 */
-    public void markClientIdSaved() {
-        String id = microsoftClientId();
-        clientIdHint.setText(id.isEmpty()
-                ? "已清除 client_id；点「正版登录」会先提示去填写"
-                : "已保存 client_id（" + shortenClientId(id) + "）");
-    }
-
-    private static String shortenClientId(String id) {
-        return id.length() <= 16 ? id : id.substring(0, 12) + "\u2026";
     }
 
     /** 同步当前主题（基础主题 + 强调色）到控件（不触发回调，避免启动时反复写配置）。 */
@@ -780,7 +725,6 @@ public final class SettingsOverlay extends StackPane {
         }
         memoryHint.setText("单位 MB（-Xmx），下次启动游戏生效");
         themeHint.setText("浅色 / 深色两套基础主题，强调色自定义，切换后立刻生效");
-        clientIdHint.setText("在 Azure 门户注册公共客户端应用后，把「应用程序(客户端) ID」填这里");
         refreshMemoryDisplay();
         refreshGcHint();
         refreshWindowControls();
@@ -801,11 +745,6 @@ public final class SettingsOverlay extends StackPane {
     }
 
     // ===== 内部动作 =====
-
-    /** 「保存」按钮：把输入框内容交给外层写配置。 */
-    private void saveClientIdAction() {
-        onMicrosoftClientIdSaved.accept(microsoftClientId());
-    }
 
     /** 应用内存输入框的值（「应用」按钮的动作，预览脚本也会调用）。 */
     public void applyMemoryValue() {

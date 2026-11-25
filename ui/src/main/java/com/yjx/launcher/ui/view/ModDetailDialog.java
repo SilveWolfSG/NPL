@@ -22,9 +22,13 @@ import javafx.stage.Window;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -33,21 +37,37 @@ import java.util.Set;
  * <p>数据来自 {@code ResourceSearcher.versions(project, mcVersion, loaders)}；下载目标目录
  * 是「安装到」那个已安装版本的 {@code modsDir}（版本隔离下是 versions/&lt;id&gt;/mods）。
  * 同名文件已存在时按钮直接显示「已安装」。</p>
+ *
+ * <p><b>依赖</b>：版本文件声明的必需依赖会显示成「需要前置：<名字>」按钮，点击在<b>本对话框内</b>
+ * 跳到该依赖的详情（不跳浏览器）；左上角「‹ 返回」回到之前看的资源。</p>
  */
 public final class ModDetailDialog {
 
     private final Stage stage = new Stage();
     private final LaunchController controller;
     private final LaunchBar launchBar;
-    private final ResourceProject project;
     private final String mcVersion;
     private final Set<LoaderType> loaders;
     private final LauncherService.InstalledVersion target;
     private final Runnable onDownloaded;
 
+    private final Deque<ResourceProject> history = new ArrayDeque<>();
+    private ResourceProject project;
+
+    private final Label titleLabel = new Label();
+    private final Label subtitleLabel = new Label();
+    private final Label descriptionLabel = new Label();
+    private final Button backButton = new Button("‹ 返回");
     private final VBox rowsBox = new VBox(8);
     private final Label statusLabel = new Label("正在获取可用文件…");
     private final List<Button> downloadButtons = new ArrayList<>();
+
+    /** 依赖标题缓存（key = source:projectId），以及查询过的 key（避免重复请求）。 */
+    private final Map<String, String> dependencyTitles = new HashMap<>();
+    private final Set<String> dependencyFetching = new HashSet<>();
+    /** 同一个依赖可能出现在多个文件行里，标题回来时要一起更新。 */
+    private final Map<String, List<Button>> dependencyButtons = new HashMap<>();
+
     private boolean closed;
     private double dragX;
     private double dragY;
@@ -66,7 +86,6 @@ public final class ModDetailDialog {
         stage.initOwner(owner);
         stage.initModality(Modality.APPLICATION_MODAL);
         stage.initStyle(StageStyle.UNDECORATED);
-        stage.setTitle("资源详情 - " + (project.title() == null ? "" : project.title()));
         stage.setResizable(false);
 
         Scene scene = new Scene(buildRoot(), 660, 470);
@@ -94,7 +113,8 @@ public final class ModDetailDialog {
 
     public void show() {
         stage.show();
-        controller.loadResourceVersions(project, mcVersion, loaders, this::render, this::failed);
+        renderProjectHeader();
+        loadVersions();
     }
 
     public Stage stage() {
@@ -132,6 +152,16 @@ public final class ModDetailDialog {
         return !downloadButtons.isEmpty() && "已安装".equals(downloadButtons.get(0).getText());
     }
 
+    /** 当前展示的项目 id（预览脚本断言跳转用）。 */
+    public String currentProjectId() {
+        return project == null ? null : project.id();
+    }
+
+    /** 是否有「返回」可回（依赖跳转过至少一层）。 */
+    public boolean canGoBack() {
+        return !history.isEmpty();
+    }
+
     public void close() {
         if (stage.isShowing()) {
             stage.close();
@@ -139,21 +169,22 @@ public final class ModDetailDialog {
         closed = true;
     }
 
-    // ===== UI =====
+    // ===== UI 骨架 =====
 
     private VBox buildRoot() {
-        Label title = new Label(project.title() == null || project.title().isBlank() ? "(未命名)" : project.title());
-        title.getStyleClass().add("mod-detail-title");
+        backButton.getStyleClass().add("ghost-button");
+        backButton.setOnAction(e -> goBack());
+        backButton.setVisible(false);
+        backButton.setManaged(false);
 
-        String targetText = target == null ? "未选择安装目标" : target.displayName();
-        Label subtitle = new Label((project.author() == null ? "未知作者" : project.author())
-                + " · " + project.downloadsText() + " 下载 · " + project.sourceLabel()
-                + " · 安装到 " + targetText);
-        subtitle.getStyleClass().add("mod-meta");
+        titleLabel.getStyleClass().add("mod-detail-title");
+        HBox titleRow = new HBox(10, backButton, titleLabel);
+        titleRow.setAlignment(Pos.CENTER_LEFT);
 
-        Label description = new Label(project.description() == null ? "" : project.description());
-        description.getStyleClass().add("mod-detail-desc");
-        description.setWrapText(true);
+        subtitleLabel.getStyleClass().add("mod-meta");
+
+        descriptionLabel.getStyleClass().add("mod-detail-desc");
+        descriptionLabel.setWrapText(true);
 
         ScrollPane scroll = new ScrollPane(rowsBox);
         scroll.getStyleClass().add("mod-detail-scroll");
@@ -173,20 +204,76 @@ public final class ModDetailDialog {
         HBox footer = new HBox(10, statusLabel, spacer, closeButton);
         footer.setAlignment(Pos.CENTER_LEFT);
 
-        VBox root = new VBox(12, title, subtitle, description, scroll, footer);
+        VBox root = new VBox(12, titleRow, subtitleLabel, descriptionLabel, scroll, footer);
         root.getStyleClass().add("mod-detail-root");
         root.setPadding(new Insets(20));
         return root;
     }
 
-    // ===== 数据 =====
+    // ===== 导航 =====
 
-    private void render(List<ResourceSearcher.ResourceVersion> versions) {
-        if (closed) {
+    /** 切换到某个项目；{@code pushHistory} 为 true 时把当前项目压栈（依赖跳转）。 */
+    private void showProject(ResourceProject next, boolean pushHistory) {
+        if (next == null || closed) {
+            return;
+        }
+        if (pushHistory && project != null) {
+            history.push(project);
+        }
+        project = next;
+        renderProjectHeader();
+        loadVersions();
+    }
+
+    private void goBack() {
+        ResourceProject previous = history.poll();
+        if (previous == null) {
+            return;
+        }
+        project = previous;
+        renderProjectHeader();
+        loadVersions();
+    }
+
+    private void renderProjectHeader() {
+        String title = project == null || project.title() == null || project.title().isBlank()
+                ? "(未命名)" : project.title();
+        titleLabel.setText(title);
+        stage.setTitle("资源详情 - " + title);
+
+        String targetText = target == null ? "未选择安装目标" : target.displayName();
+        String author = project == null || project.author() == null ? "未知作者" : project.author();
+        String downloads = project == null ? "0" : project.downloadsText();
+        String source = project == null ? "" : project.sourceLabel();
+        subtitleLabel.setText(author + " · " + downloads + " 下载 · " + source + " · 安装到 " + targetText);
+
+        descriptionLabel.setText(project == null || project.description() == null ? "" : project.description());
+
+        boolean canBack = !history.isEmpty();
+        backButton.setVisible(canBack);
+        backButton.setManaged(canBack);
+    }
+
+    private void loadVersions() {
+        if (project == null || closed) {
             return;
         }
         rowsBox.getChildren().clear();
         downloadButtons.clear();
+        dependencyButtons.clear();
+        statusLabel.setText("正在获取可用文件…");
+        controller.loadResourceVersions(project, mcVersion, loaders, this::render, this::failed);
+    }
+
+    // ===== 数据 =====
+
+    private void render(List<ResourceSearcher.ResourceVersion> versions) {
+        if (closed || project == null) {
+            return;
+        }
+        rowsBox.getChildren().clear();
+        downloadButtons.clear();
+        dependencyButtons.clear();
         if (versions == null || versions.isEmpty()) {
             statusLabel.setText("当前筛选条件下没有可用的文件（试试把版本/加载器放宽）");
             return;
@@ -215,7 +302,7 @@ public final class ModDetailDialog {
         statusLabel.setText("获取可用文件失败：" + message);
     }
 
-    private HBox buildRow(ResourceSearcher.ResourceVersion version) {
+    private VBox buildRow(ResourceSearcher.ResourceVersion version) {
         String number = version.versionNumber() == null || version.versionNumber().isBlank()
                 ? version.name() : version.versionNumber();
         Label versionLabel = new Label(number == null || number.isBlank() ? "未命名版本" : number);
@@ -252,7 +339,96 @@ public final class ModDetailDialog {
         HBox row = new HBox(12, text, download);
         row.setAlignment(Pos.CENTER_LEFT);
         row.getStyleClass().add("mod-detail-row");
+
+        VBox box = new VBox(3, row);
+        List<ResourceSearcher.ResourceDependency> required = requiredDependenciesOf(version);
+        if (!required.isEmpty()) {
+            box.getChildren().add(buildDependencyRow(required));
+        }
+        return box;
+    }
+
+    private static List<ResourceSearcher.ResourceDependency> requiredDependenciesOf(
+            ResourceSearcher.ResourceVersion version) {
+        if (version.dependencies() == null || version.dependencies().isEmpty()) {
+            return List.of();
+        }
+        List<ResourceSearcher.ResourceDependency> out = new ArrayList<>();
+        for (ResourceSearcher.ResourceDependency dep : version.dependencies()) {
+            if (dep.required() && dep.projectId() != null && !dep.projectId().isBlank()) {
+                out.add(dep);
+            }
+        }
+        return out;
+    }
+
+    private HBox buildDependencyRow(List<ResourceSearcher.ResourceDependency> dependencies) {
+        Label prefix = new Label("需要前置：");
+        prefix.getStyleClass().add("mod-meta");
+        HBox row = new HBox(6, prefix);
+        row.setAlignment(Pos.CENTER_LEFT);
+        for (ResourceSearcher.ResourceDependency dep : dependencies) {
+            Button button = new Button(depLabel(dep));
+            button.getStyleClass().add("ghost-button");
+            button.setOnAction(e -> openDependency(dep));
+            row.getChildren().add(button);
+            registerDependencyButton(dep, button);
+        }
         return row;
+    }
+
+    private void registerDependencyButton(ResourceSearcher.ResourceDependency dep, Button button) {
+        String key = dependencyKey(dep);
+        String known = dependencyTitles.get(key);
+        if (known != null) {
+            button.setText(known);
+            return;
+        }
+        dependencyButtons.computeIfAbsent(key, k -> new ArrayList<>()).add(button);
+        fetchDependencyTitle(dep);
+    }
+
+    private void fetchDependencyTitle(ResourceSearcher.ResourceDependency dep) {
+        String key = dependencyKey(dep);
+        if (dependencyFetching.contains(key)) {
+            return;
+        }
+        dependencyFetching.add(key);
+        controller.loadResourceProject(dep.source(), dep.projectId(),
+                loaded -> {
+                    if (closed) {
+                        return;
+                    }
+                    String title = loaded == null || loaded.title() == null || loaded.title().isBlank()
+                            ? dep.projectId() : loaded.title();
+                    dependencyTitles.put(key, title);
+                    for (Button button : dependencyButtons.getOrDefault(key, List.of())) {
+                        button.setText(title);
+                    }
+                },
+                error -> {
+                    // 查不到标题就保留 id 显示，点击依然能跳转
+                    dependencyFetching.remove(key);
+                });
+    }
+
+    private void openDependency(ResourceSearcher.ResourceDependency dep) {
+        statusLabel.setText("正在打开前置 " + depLabel(dep) + " …");
+        controller.loadResourceProject(dep.source(), dep.projectId(),
+                loaded -> showProject(loaded, true),
+                error -> {
+                    if (!closed) {
+                        statusLabel.setText("打开前置失败：" + error);
+                    }
+                });
+    }
+
+    private static String dependencyKey(ResourceSearcher.ResourceDependency dep) {
+        return (dep.source() == null ? "modrinth" : dep.source()) + ":" + dep.projectId();
+    }
+
+    private static String depLabel(ResourceSearcher.ResourceDependency dep) {
+        return dep.projectId() == null || dep.projectId().isBlank() ? "未知前置" : dep.projectId();
     }
 
     private static String compatText(ResourceSearcher.ResourceVersion version) {

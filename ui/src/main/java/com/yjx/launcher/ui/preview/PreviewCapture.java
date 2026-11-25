@@ -121,7 +121,7 @@ public final class PreviewCapture {
                         LaunchSettings.RamMode.AUTO,
                         4096,
                         LaunchSettings.GcMode.G1_TUNED,
-                        LaunchBuilder.DEFAULT_JVM_ARGS,
+                        "",
                         "",
                         true,
                         LaunchSettings.Priority.NORMAL,
@@ -476,55 +476,44 @@ public final class PreviewCapture {
             log("启动时账号区: " + shell.accountPane().accountName()
                     + "，正版=" + shell.accountPane().isMicrosoftLoggedIn());
 
-            // 1) 设置面板里的「微软登录」区块（client_id 输入框 + 保存）
-            shell.settingsOverlay().setMicrosoftClientId("00000000-0000-0000-0000-000000000000");
-            shell.openSettings();
-            after(400, () -> shell.settingsOverlay().scrollToBottom());
-            after(1000, () -> {
-                snapshot(stage, dir.resolve("preview-settings-ms.png"));
-                shell.closeSettings();
+            // 1) 设备码登录对话框（假设备码，不发起网络请求）
+            LoginDialog dialog = new LoginDialog(stage, new LoginDialog.Flow() {
+                @Override
+                public MicrosoftAuth.DeviceCode requestDeviceCode() {
+                    return fakeCode;
+                }
 
-                // 2) 设备码登录对话框（假设备码，不发起网络请求）
-                LoginDialog dialog = new LoginDialog(stage, new LoginDialog.Flow() {
-                    @Override
-                    public MicrosoftAuth.DeviceCode requestDeviceCode() {
-                        return fakeCode;
-                    }
+                @Override
+                public MicrosoftAuth.PollResult poll(MicrosoftAuth.DeviceCode code) {
+                    return new MicrosoftAuth.Pending("等待在浏览器中完成登录");
+                }
 
-                    @Override
-                    public MicrosoftAuth.PollResult poll(MicrosoftAuth.DeviceCode code) {
-                        return new MicrosoftAuth.Pending("等待在浏览器中完成登录");
-                    }
+                @Override
+                public AccountInfo complete(MicrosoftAuth.DeviceCode code, MicrosoftToken token) {
+                    throw new IllegalStateException("预览模式不会真正登录");
+                }
+            }, account -> {
+            });
+            dialog.showForPreview(fakeCode);
+            after(700, () -> {
+                snapshot(dialog.stage(), dir.resolve("preview-login.png"));
+                log("登录对话框状态文字: " + dialog.statusText());
+                dialog.close();
 
-                    @Override
-                    public AccountInfo complete(MicrosoftAuth.DeviceCode code, MicrosoftToken token) {
-                        throw new IllegalStateException("预览模式不会真正登录");
-                    }
-                }, account -> {
-                });
-                dialog.showForPreview(fakeCode);
-                after(700, () -> {
-                    snapshot(dialog.stage(), dir.resolve("preview-login.png"));
-                    log("登录对话框状态文字: " + dialog.statusText());
-                    dialog.close();
+                // 2) 登录后的账号区（假账号，验证正版标记/退出入口的排版）
+                AccountInfo fakeAccount = new AccountInfo(
+                        "Steve", "00000000000000000000000000000000", "preview-token", "msa", "0");
+                shell.accountPane().setMicrosoftAccount(fakeAccount);
+                shell.accountPane().setHint("已登录正版：Steve（预览 mock 数据）");
+                after(600, () -> {
+                    snapshot(stage, dir.resolve("preview-account.png"));
 
-                    // 3) 登录后的账号区（假账号，验证正版标记/退出入口的排版）
-                    AccountInfo fakeAccount = new AccountInfo(
-                            "Steve", "00000000000000000000000000000000", "preview-token", "msa", "0");
-                    shell.accountPane().setMicrosoftAccount(fakeAccount);
-                    shell.accountPane().setHint("已登录正版：Steve（预览 mock 数据）");
-                    after(600, () -> {
-                        snapshot(stage, dir.resolve("preview-account.png"));
-
-                        // 4) 无 client_id 时点「正版登录」应只提示 + 打开设置，不能崩
-                        shell.requestMicrosoftLogin();
-                        after(400, () -> {
-                            log("无 client_id 时左栏提示: " + shell.accountPane().hintText()
-                                    + "，设置面板 isOpen=" + shell.settingsOverlay().isOpen());
-                            shell.closeSettings();
-                            log("登录预览完成，退出");
-                            finish();
-                        });
+                    // 3) 无 client_id 时点「正版登录」只提示，不再打开设置
+                    shell.requestMicrosoftLogin();
+                    after(400, () -> {
+                        log("无 client_id 时左栏提示: " + shell.accountPane().hintText());
+                        log("登录预览完成，退出");
+                        finish();
                     });
                 });
             });

@@ -2,10 +2,19 @@ package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.ui.LaunchController;
+import com.yjx.launcher.ui.config.LaunchSettings;
+import com.yjx.launcher.ui.config.MemoryPlanner;
+import com.yjx.launcher.ui.config.VersionSettings;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
@@ -23,9 +32,13 @@ import java.util.function.Consumer;
 /**
  * 版本设置页（整页覆盖右侧内容区）：顶部「‹ 返回」+ 标题，左侧窄导航，右侧卡片。
  *
- * <p>概览卡展示版本 ID / MC 版本 / 加载器 / Java 需求 / 游戏目录；快捷方式卡打开
- * 版本、存档、Mod 目录（目录不存在时按钮禁用并给出提示）；高级管理卡先占位
- * 「重新下载 / 补全文件」，标注暂未实现。左侧导航另外两项本轮只做占位说明。</p>
+ * <p>「概览」展示版本 ID / MC 版本 / 加载器 / Java 需求 / 游戏目录；「设置」是<b>版本级
+ * 启动参数</b>：默认跟随全局，勾选「使用独立设置」后整份快照写入
+ * {@code ~/.nullpointer/version-settings/<版本 ID>.properties}，之后全局怎么改都不影响
+ * 这个版本（整合包固定用一个版本，参数通常和原版不同）。</p>
+ *
+ * <p>快捷方式卡打开版本、存档、Mod 目录（目录不存在时按钮禁用并给出提示）；高级管理
+ * 卡先占位「重新下载 / 补全文件」。</p>
  */
 public final class VersionSettingsPage extends VBox {
 
@@ -52,14 +65,34 @@ public final class VersionSettingsPage extends VBox {
     private final Button modsFolderButton = new Button("打开 Mod 文件夹");
     private final Button repairButton = new Button("重新下载 / 补全文件（暂未实现）");
 
+    // ===== 版本级启动参数控件 =====
+    private final CheckBox overrideCheck = new CheckBox("此版本使用独立设置（取消勾选则跟随全局）");
+    private final RadioButton ramAuto = new RadioButton("自动配置");
+    private final RadioButton ramCustom = new RadioButton("自定义");
+    private final TextField memoryField = new TextField();
+    private final Label memoryHint = new Label();
+    private final ComboBox<LaunchSettings.GcMode> gcModeBox = new ComboBox<>();
+    private final TextArea jvmArgsArea = new TextArea();
+    private final TextField gameArgsField = new TextField();
+    private final ComboBox<LaunchSettings.WindowType> windowTypeBox = new ComboBox<>();
+    private final TextField windowWidthField = new TextField();
+    private final TextField windowHeightField = new TextField();
+    private final CheckBox gpuCheck = new CheckBox("使用高性能显卡（Windows 图形设置）");
+    private final ComboBox<LaunchSettings.Priority> priorityBox = new ComboBox<>();
+    private final Label optionsHint = new Label();
+
     private final VBox overviewPane;
+    private final VBox optionsPane;
     private final VBox placeholderPane;
     private final Label placeholderTitle = new Label();
 
     private Runnable onBack = () -> {
     };
+    private Consumer<LaunchSettings.Values> onOptionsChanged = values -> {
+    };
     private LauncherService.InstalledVersion version;
     private Path versionDir;
+    private boolean syncingOptions;
 
     public VersionSettingsPage(LaunchController controller) {
         this.controller = controller;
@@ -76,11 +109,7 @@ public final class VersionSettingsPage extends VBox {
         overviewNav.getStyleClass().addAll("page-nav-button", "page-nav-button-active");
         overviewNav.setOnAction(e -> selectNav(overviewNav));
         optionsNav.getStyleClass().add("page-nav-button");
-        optionsNav.setOnAction(e -> {
-            selectNav(optionsNav);
-            placeholderTitle.setText("设置");
-            showPlaceholder("该版本的独立设置（分辨率 / JVM 参数等）后续版本接入");
-        });
+        optionsNav.setOnAction(e -> selectNav(optionsNav));
         modsNav.getStyleClass().add("page-nav-button");
         modsNav.setOnAction(e -> {
             selectNav(modsNav);
@@ -99,15 +128,24 @@ public final class VersionSettingsPage extends VBox {
 
         // ===== 右侧卡片 =====
         overviewPane = buildOverviewPane();
+        optionsPane = buildOptionsPane();
         placeholderPane = buildPlaceholderPane();
 
-        ScrollPane scroll = new ScrollPane(overviewPane);
-        scroll.getStyleClass().add("page-scroll");
-        scroll.setFitToWidth(true);
-        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        VBox.setVgrow(scroll, Priority.ALWAYS);
+        ScrollPane overviewScroll = new ScrollPane(overviewPane);
+        overviewScroll.getStyleClass().add("page-scroll");
+        overviewScroll.setFitToWidth(true);
+        overviewScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        VBox.setVgrow(overviewScroll, Priority.ALWAYS);
 
-        content.getChildren().addAll(scroll, placeholderPane);
+        ScrollPane optionsScroll = new ScrollPane(optionsPane);
+        optionsScroll.getStyleClass().add("page-scroll");
+        optionsScroll.setFitToWidth(true);
+        optionsScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        VBox.setVgrow(optionsScroll, Priority.ALWAYS);
+        optionsScroll.setVisible(false);
+        optionsScroll.setManaged(false);
+
+        content.getChildren().addAll(overviewScroll, optionsScroll, placeholderPane);
         placeholderPane.setVisible(false);
         placeholderPane.setManaged(false);
         HBox.setHgrow(content, Priority.ALWAYS);
@@ -119,7 +157,7 @@ public final class VersionSettingsPage extends VBox {
         getChildren().addAll(header, body);
     }
 
-    // ===== 构建 =====
+    // ===== 构建：概览 =====
 
     private VBox buildOverviewPane() {
         GridPane overviewGrid = new GridPane();
@@ -161,6 +199,119 @@ public final class VersionSettingsPage extends VBox {
         return pane;
     }
 
+    // ===== 构建：版本级启动参数 =====
+
+    private VBox buildOptionsPane() {
+        overrideCheck.getStyleClass().add("settings-check");
+        overrideCheck.setOnAction(e -> {
+            if (syncingOptions) {
+                return;
+            }
+            setOptionsEnabled(overrideCheck.isSelected());
+            if (overrideCheck.isSelected()) {
+                // 以当前控件值（含全局继承值）为起点落一份完整快照
+                VersionSettings.save(version == null ? null : version.id(), currentOptions());
+            } else {
+                // 取消勾选 = 删除快照，回到跟随全局
+                VersionSettings.clear(version == null ? null : version.id());
+                refreshOptions();
+            }
+            notifyOptionsChanged();
+        });
+
+        VBox overrideCard = card("版本级启动参数",
+                overrideCheck,
+                hint("勾选后本版本的内存 / GC / JVM / 游戏参数 / 窗口 / 显卡 / 优先级全部独立保存，"
+                        + "之后改动全局设置不会影响它。存档 / Mod 数据不受影响。"));
+
+        Label memoryTitle = sectionTitle("内存");
+        ToggleGroup ramGroup = new ToggleGroup();
+        ramAuto.setToggleGroup(ramGroup);
+        ramCustom.setToggleGroup(ramGroup);
+        ramCustom.setSelected(true);
+        ramAuto.setOnAction(e -> refreshMemoryHint());
+        ramCustom.setOnAction(e -> refreshMemoryHint());
+        HBox ramRow = new HBox(14, ramAuto, ramCustom);
+        ramRow.setAlignment(Pos.CENTER_LEFT);
+
+        memoryField.getStyleClass().add("settings-field");
+        memoryField.setPrefWidth(110);
+        memoryField.textProperty().addListener((obs, oldValue, value) -> {
+            refreshMemoryHint();
+            saveIfOverridden();
+        });
+        memoryHint.getStyleClass().add("settings-hint");
+        memoryHint.setWrapText(true);
+        HBox memoryRow = new HBox(8, memoryField, new Label("MB"), memoryHint);
+        memoryRow.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(memoryHint, Priority.ALWAYS);
+
+        VBox memoryCard = card("内存", ramRow, memoryRow);
+
+        Label gcTitle = sectionTitle("GC 档位");
+        gcModeBox.getItems().setAll(LaunchSettings.GcMode.values());
+        gcModeBox.getStyleClass().add("settings-combo");
+        gcModeBox.setPrefWidth(268);
+        gcModeBox.setOnAction(e -> saveIfOverridden());
+        VBox gcCard = card("GC 档位", gcModeBox,
+                hint("注入前会清掉 JVM 参数里手写的 GC 参数，再按这里重写。"));
+
+        jvmArgsArea.getStyleClass().add("settings-textarea");
+        jvmArgsArea.setPrefRowCount(4);
+        jvmArgsArea.setWrapText(true);
+        jvmArgsArea.setPrefWidth(430);
+        jvmArgsArea.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
+        VBox jvmCard = card("JVM 参数", jvmArgsArea,
+                hint("默认留空。填你针对这个整合包 / 设备调过的参数，注入在 -Xmx 之后。"));
+
+        gameArgsField.getStyleClass().add("settings-field");
+        gameArgsField.setPrefWidth(430);
+        gameArgsField.setPromptText("例如 --demo，或 ${game_directory}");
+        gameArgsField.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
+        VBox gameArgsCard = card("游戏参数", gameArgsField,
+                hint("追加到游戏参数末尾，支持 ${game_directory} 等变量。"));
+
+        windowTypeBox.getItems().setAll(LaunchSettings.WindowType.values());
+        windowTypeBox.getStyleClass().add("settings-combo");
+        windowTypeBox.setPrefWidth(268);
+        windowTypeBox.setOnAction(e -> {
+            refreshWindowControls();
+            saveIfOverridden();
+        });
+        windowWidthField.getStyleClass().add("settings-field");
+        windowWidthField.setPrefWidth(80);
+        windowHeightField.getStyleClass().add("settings-field");
+        windowHeightField.setPrefWidth(80);
+        windowWidthField.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
+        windowHeightField.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
+        HBox windowSizeRow = new HBox(8, windowTypeBox, new Label("宽"), windowWidthField,
+                new Label("高"), windowHeightField);
+        windowSizeRow.setAlignment(Pos.CENTER_LEFT);
+        VBox windowCard = card("窗口大小", windowSizeRow,
+                hint("自定义宽高下限 100；全屏时忽略宽高。"));
+
+        gpuCheck.getStyleClass().add("settings-check");
+        gpuCheck.setOnAction(e -> saveIfOverridden());
+        VBox gpuCard = card("显卡", gpuCheck,
+                hint("启动前写 HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences，失败静默。"));
+
+        priorityBox.getItems().setAll(LaunchSettings.Priority.values());
+        priorityBox.getStyleClass().add("settings-combo");
+        priorityBox.setPrefWidth(268);
+        priorityBox.setOnAction(e -> saveIfOverridden());
+        VBox priorityCard = card("进程优先级", priorityBox,
+                hint("游戏进程启动后设置；「中」是系统默认优先级。"));
+
+        optionsHint.getStyleClass().add("settings-hint");
+        optionsHint.setWrapText(true);
+        optionsHint.setMaxWidth(520);
+
+        VBox pane = new VBox(14, overrideCard, memoryCard, gcCard, jvmCard, gameArgsCard,
+                windowCard, gpuCard, priorityCard, optionsHint);
+        pane.getStyleClass().add("page-cards");
+        return pane;
+    }
+
     private VBox buildPlaceholderPane() {
         Label hint = new Label();
         hint.getStyleClass().add("settings-hint");
@@ -178,13 +329,130 @@ public final class VersionSettingsPage extends VBox {
 
     private Label pendingPlaceholderHint;
 
+    // ===== 版本级启动参数：读写 =====
+
+    /** 从配置加载该版本当前生效的设置（版本快照优先，缺键继承全局）。 */
+    private void refreshOptions() {
+        if (version == null) {
+            return;
+        }
+        String id = version.id();
+        syncingOptions = true;
+        try {
+            LaunchSettings.Values effective = VersionSettings.resolve(id, LaunchSettings.load());
+            boolean overridden = VersionSettings.hasOverrides(id);
+            overrideCheck.setSelected(overridden);
+
+            ramAuto.setSelected(effective.ramMode() == LaunchSettings.RamMode.AUTO);
+            ramCustom.setSelected(effective.ramMode() != LaunchSettings.RamMode.AUTO);
+            memoryField.setText(String.valueOf(effective.memoryMb()));
+            gcModeBox.setValue(effective.gcMode());
+            jvmArgsArea.setText(effective.jvmArgs() == null ? "" : effective.jvmArgs());
+            gameArgsField.setText(effective.gameArgs() == null ? "" : effective.gameArgs());
+            windowTypeBox.setValue(effective.windowType());
+            windowWidthField.setText(String.valueOf(effective.windowWidth()));
+            windowHeightField.setText(String.valueOf(effective.windowHeight()));
+            gpuCheck.setSelected(effective.highPerformanceGpu());
+            priorityBox.setValue(effective.processPriority());
+            setOptionsEnabled(overridden);
+            refreshMemoryHint();
+            refreshWindowControls();
+        } finally {
+            syncingOptions = false;
+        }
+        updateOptionsHint();
+    }
+
+    private LaunchSettings.Values currentOptions() {
+        LaunchSettings.Values global = LaunchSettings.load();
+        int width = parseInt(windowWidthField.getText(), global.effectiveWidth());
+        int height = parseInt(windowHeightField.getText(), global.effectiveHeight());
+        int memory = parseInt(memoryField.getText(), global.memoryMb());
+        return new LaunchSettings.Values(
+                ramAuto.isSelected() ? LaunchSettings.RamMode.AUTO : LaunchSettings.RamMode.CUSTOM,
+                memory,
+                gcModeBox.getValue() == null ? LaunchSettings.GcMode.G1_TUNED : gcModeBox.getValue(),
+                jvmArgsArea.getText() == null ? "" : jvmArgsArea.getText().strip(),
+                gameArgsField.getText() == null ? "" : gameArgsField.getText().strip(),
+                gpuCheck.isSelected(),
+                priorityBox.getValue() == null ? LaunchSettings.Priority.NORMAL : priorityBox.getValue(),
+                windowTypeBox.getValue() == null ? LaunchSettings.WindowType.DEFAULT : windowTypeBox.getValue(),
+                LaunchSettings.clampSize(width),
+                LaunchSettings.clampSize(height),
+                global.launcherVisible());
+    }
+
+    /** 控件被改动：只有启用了「独立设置」才落盘。 */
+    private void saveIfOverridden() {
+        if (syncingOptions || version == null || !overrideCheck.isSelected()) {
+            return;
+        }
+        VersionSettings.save(version.id(), currentOptions());
+        updateOptionsHint();
+        notifyOptionsChanged();
+    }
+
+    private void notifyOptionsChanged() {
+        if (version != null) {
+            onOptionsChanged.accept(VersionSettings.resolve(version.id(), LaunchSettings.load()));
+        }
+    }
+
+    private void setOptionsEnabled(boolean enabled) {
+        for (javafx.scene.Node node : new javafx.scene.Node[]{
+                ramAuto, ramCustom, memoryField, gcModeBox, jvmArgsArea, gameArgsField,
+                windowTypeBox, windowWidthField, windowHeightField, gpuCheck, priorityBox}) {
+            node.setDisable(!enabled);
+        }
+        refreshWindowControls();
+    }
+
+    private void refreshMemoryHint() {
+        int mods = MemoryPlanner.countMods(controller.gameDir(), version == null ? null : version.id());
+        long total = MemoryPlanner.totalMemoryMb();
+        int auto = MemoryPlanner.suggestMb(total, mods);
+        if (ramAuto.isSelected()) {
+            memoryHint.setText("本机 " + MemoryPlanner.gb((int) total) + " · 已装 " + mods
+                    + " 个 Mod → 建议 " + MemoryPlanner.gb(auto) + "（按物理内存和 Mod 数现算）");
+        } else {
+            int memory = parseInt(memoryField.getText(), 0);
+            memoryHint.setText("本机 " + MemoryPlanner.gb((int) total) + " · 已装 " + mods
+                    + " 个 Mod（自动档建议 " + MemoryPlanner.gb(auto) + "）"
+                    + (memory > 0 ? " · 单位 MB（-Xmx）" : ""));
+        }
+    }
+
+    private void refreshWindowControls() {
+        LaunchSettings.WindowType type = windowTypeBox.getValue();
+        boolean custom = type == LaunchSettings.WindowType.CUSTOM;
+        windowWidthField.setDisable(!overrideCheck.isSelected() || !custom);
+        windowHeightField.setDisable(!overrideCheck.isSelected() || !custom);
+        if (type == LaunchSettings.WindowType.FULLSCREEN) {
+            windowWidthField.setDisable(true);
+            windowHeightField.setDisable(true);
+        }
+    }
+
+    private void updateOptionsHint() {
+        if (version == null) {
+            return;
+        }
+        if (overrideCheck.isSelected()) {
+            optionsHint.setText("独立设置已启用：改动立即写入 " + VersionSettings.fileFor(version.id())
+                    + "，只对这个版本生效。");
+        } else {
+            optionsHint.setText("跟随全局设置：要单独调这个版本，勾选上方开关。");
+        }
+    }
+
+    // ===== 导航 =====
+
     private void showPlaceholder(String text) {
         if (pendingPlaceholderHint != null) {
             pendingPlaceholderHint.setText(text);
         }
         placeholderPane.setVisible(true);
         placeholderPane.setManaged(true);
-        // 内容区第一层是 scroll，这里把 scroll 藏起来显示占位
         for (var node : content.getChildren()) {
             if (node != placeholderPane) {
                 node.setVisible(false);
@@ -196,12 +464,30 @@ public final class VersionSettingsPage extends VBox {
     private void showOverview() {
         placeholderPane.setVisible(false);
         placeholderPane.setManaged(false);
-        for (var node : content.getChildren()) {
-            if (node != placeholderPane) {
-                node.setVisible(true);
-                node.setManaged(true);
+        javafx.scene.Node[] nodes = content.getChildren().toArray(javafx.scene.Node[]::new);
+        for (int i = 0; i < nodes.length; i++) {
+            javafx.scene.Node node = nodes[i];
+            if (node == placeholderPane) {
+                continue;
             }
+            node.setVisible(i == 0);
+            node.setManaged(i == 0);
         }
+    }
+
+    private void showOptions() {
+        placeholderPane.setVisible(false);
+        placeholderPane.setManaged(false);
+        javafx.scene.Node[] nodes = content.getChildren().toArray(javafx.scene.Node[]::new);
+        for (int i = 0; i < nodes.length; i++) {
+            javafx.scene.Node node = nodes[i];
+            if (node == placeholderPane) {
+                continue;
+            }
+            node.setVisible(i == 1);
+            node.setManaged(i == 1);
+        }
+        refreshOptions();
     }
 
     private void selectNav(Button active) {
@@ -211,6 +497,8 @@ public final class VersionSettingsPage extends VBox {
         active.getStyleClass().add("page-nav-button-active");
         if (active == overviewNav) {
             showOverview();
+        } else if (active == optionsNav) {
+            showOptions();
         }
     }
 
@@ -222,6 +510,20 @@ public final class VersionSettingsPage extends VBox {
         box.getChildren().add(cardTitle);
         box.getChildren().addAll(children);
         return box;
+    }
+
+    private static Label sectionTitle(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("settings-section-title");
+        return label;
+    }
+
+    private static Label hint(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("settings-hint");
+        label.setWrapText(true);
+        label.setMaxWidth(520);
+        return label;
     }
 
     private static int addRow(GridPane grid, int row, String key, Label value) {
@@ -240,10 +542,28 @@ public final class VersionSettingsPage extends VBox {
         button.setOnAction(e -> action.run());
     }
 
+    private static int parseInt(String text, int fallback) {
+        if (text == null || text.isBlank()) {
+            return fallback;
+        }
+        try {
+            int value = Integer.parseInt(text.strip());
+            return value > 0 ? value : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
     // ===== 对外 =====
 
     public void setOnBack(Runnable action) {
         this.onBack = action == null ? () -> {
+        } : action;
+    }
+
+    /** 版本级设置变化（AppShell 用来更新左栏提示）。 */
+    public void setOnOptionsChanged(Consumer<LaunchSettings.Values> action) {
+        this.onOptionsChanged = action == null ? values -> {
         } : action;
     }
 
@@ -286,6 +606,7 @@ public final class VersionSettingsPage extends VBox {
                 required -> javaValue.setText(required > 0 ? "Java " + required + " 或更高" : "未声明"),
                 error -> javaValue.setText("未知"));
 
+        refreshOptions();
         selectNav(overviewNav);
         showOverview();
     }

@@ -53,7 +53,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private boolean microsoft;
     private String accountName = "Player";
     private final Label gameDir = new Label();
-    private final Label hint = new Label("微软登录 / 外置认证将在后续版本接入");
+    private final Label hint = new Label("正版登录待接入（需 Azure client_id）· 外置认证将在后续版本接入");
 
     // ===== 启动区：默认视图 =====
     private final Label launchTitle = new Label("启动游戏");

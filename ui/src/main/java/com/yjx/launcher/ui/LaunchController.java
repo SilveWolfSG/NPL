@@ -695,6 +695,21 @@ public final class LaunchController implements AutoCloseable {
         return service.modsDir(versionId);
     }
 
+    /** 依赖跳转：按来源 + 项目 id 查单个资源项目（在启动器内打开，不跳浏览器）。 */
+    public void loadResourceProject(String source, String id,
+                                    Consumer<ResourceProject> onLoaded,
+                                    Consumer<String> onError) {
+        long gen = generation.get();
+        worker.execute(() -> {
+            try {
+                ResourceProject project = resourceSearcher.projectById(source, id);
+                fxIf(gen, () -> onLoaded.accept(project));
+            } catch (Throwable t) {
+                fxIf(gen, () -> onError.accept(describe(t)));
+            }
+        });
+    }
+
     /**
      * 下载一个资源文件到目标目录（Mod 就是 modsDir）。进度走底部状态条。
      *

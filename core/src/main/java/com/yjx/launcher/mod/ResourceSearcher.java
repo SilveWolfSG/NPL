@@ -60,7 +60,29 @@ public final class ResourceSearcher {
                                   String fileName,
                                   long size,
                                   String sha1,
-                                  String source) {
+                                  String source,
+                                  List<ResourceDependency> dependencies) {
+    }
+
+    /**
+     * 依赖项：版本文件声明的关联项目（Modrinth version.dependencies / CurseForge file.dependencies）。
+     *
+     * @param projectId 依赖项目 id（Modrinth 是 project_id，CurseForge 是数字 modId）
+     * @param versionId 可选的精确版本 id
+     * @param type      required / optional / incompatible
+     * @param name      预填名称（通常为空，UI 再按 id 查标题）
+     * @param source    modrinth / curseforge
+     */
+    public record ResourceDependency(String projectId,
+                                     String versionId,
+                                     String type,
+                                     String name,
+                                     String source) {
+
+        /** 是否「必需」依赖（缺了模组加载不了）。 */
+        public boolean required() {
+            return "required".equalsIgnoreCase(type);
+        }
     }
 
     /** 两源并行用的线程池（daemon，不阻止 JVM 退出）。 */
@@ -370,10 +392,26 @@ public final class ResourceSearcher {
                     file.filename(),
                     file.size(),
                     file.sha1(),
-                    "modrinth"
+                    "modrinth",
+                    v.dependencies()
             ));
         }
         return out;
+    }
+
+    /**
+     * 按来源 + 项目 id 查单个项目（依赖跳转用）。
+     * {@code source} 为 "curseforge" 时 id 是数字 modId，否则按 Modrinth project id / slug。
+     */
+    public ResourceProject projectById(String source, String id) throws IOException {
+        if (id == null || id.isBlank()) {
+            throw new IOException("项目 id 不能为空");
+        }
+        if ("curseforge".equalsIgnoreCase(source)) {
+            return curseForge.project(id);
+        }
+        String mrId = id.startsWith("mr:") ? id.substring(3) : id;
+        return modrinth.project(mrId);
     }
 
     /**

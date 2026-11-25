@@ -244,7 +244,20 @@ final class LoaderRow extends VBox {
         list.getSelectionModel().select(recommended);
         list.scrollTo(recommended);
         populating[0] = false;
-        resetStatus();
+        // 展开时高亮的推荐版本就是「将要安装的版本」，必须同步给外层：
+        // 填充期间的选中被 populating 挡住不会触发监听，只靠视觉高亮会让
+        // 「点开始下载」拿到 null，装成纯原版（用户得先点别的版本再点回来）。
+        markChosen(recommended.version());
+        if (handler != null) {
+            handler.onLoaderChosen(type, recommended.version());
+        }
+    }
+
+    /** 记录选择并刷新 header 状态（不收起列表，用于默认选中）。 */
+    private void markChosen(String version) {
+        chosenVersion = version;
+        status.getStyleClass().setAll("loader-status", "loader-status-chosen");
+        status.setText(version + " 已选");
     }
 
     private void resetStatus() {

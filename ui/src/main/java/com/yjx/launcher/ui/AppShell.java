@@ -14,6 +14,7 @@ import com.yjx.launcher.ui.config.LaunchSettings;
 import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.config.MemoryPlanner;
 import com.yjx.launcher.ui.config.UiTheme;
+import com.yjx.launcher.ui.config.VersionSettings;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
 import com.yjx.launcher.ui.view.EasterEggDialog;
@@ -122,6 +123,13 @@ public final class AppShell extends StackPane {
             reloadInstalled();
         });
         versionSettings.setOnBack(this::showHome);
+        versionSettings.setOnOptionsChanged(values -> {
+            if (values == null) {
+                return;
+            }
+            String id = selected == null ? "" : selected.id();
+            account.setHint("版本设置已保存：" + id + "（独立设置，只影响这个版本）");
+        });
 
         // ===== 底部状态条（只服务下载中心） =====
         launchBar.setOnTerminate(controller::terminate);
@@ -134,8 +142,8 @@ public final class AppShell extends StackPane {
         account.busyProperty().addListener((obs, oldValue, value) -> updateBusy());
 
         // ===== 微软正版登录 =====
-        settings.setOnMicrosoftClientIdSaved(this::saveMicrosoftClientId);
-        settings.setMicrosoftClientId(LauncherConfig.microsoftClientId());
+        // client_id 的配置入口和登录流程改造等用户拿到 Azure client_id 后再接
+        // （见 README 待办）；这里先保证入口不崩、提示明确。
         controller.setClientIdSupplier(LauncherConfig::microsoftClientId);
         account.setOnLogin(this::startMicrosoftLogin);
         account.setOnLogout(this::logoutMicrosoft);
@@ -455,12 +463,11 @@ public final class AppShell extends StackPane {
         startMicrosoftLogin();
     }
 
-    /** 左栏「正版登录」：没有 client_id 时先引导去设置，不弹错误框。 */
+    /** 左栏「正版登录」：client_id 未配置前只给明确提示，不引导去设置（设置里已无入口）。 */
     private void startMicrosoftLogin() {
         String clientId = LauncherConfig.microsoftClientId();
         if (clientId == null || clientId.isBlank()) {
-            account.setHint("请先在设置里填写 client_id");
-            openSettings();
+            account.setHint("微软正版登录待接入（需要 Azure 应用 client_id），当前请用离线身份");
             return;
         }
         if (loginDialog != null && loginDialog.isShowing()) {
@@ -497,14 +504,6 @@ public final class AppShell extends StackPane {
         account.setOfflineUser(controller.username());
         account.setHint("已退出正版登录，当前离线身份 " + controller.username()
                 + "（下次启动游戏立即用离线身份）");
-    }
-
-    private void saveMicrosoftClientId(String clientId) {
-        LauncherConfig.saveMicrosoftClientId(clientId);
-        settings.markClientIdSaved();
-        account.setHint(clientId == null || clientId.isBlank()
-                ? "已清除 client_id"
-                : "已保存 microsoft client_id");
     }
 
     private Window window() {
@@ -565,9 +564,9 @@ public final class AppShell extends StackPane {
                 + "（下次启动生效）");
     }
 
-    /** 当前版本实际会用的启动配置（自动内存在这里按物理内存 + Mod 数现算）。 */
+    /** 当前版本实际会用的启动配置（版本级设置优先，自动内存在这里按物理内存 + Mod 数现算）。 */
     private LaunchBuilder.LaunchOptions launchOptions(String versionId) {
-        LaunchSettings.Values values = LaunchSettings.load();
+        LaunchSettings.Values values = VersionSettings.resolve(versionId, LaunchSettings.load());
         int memoryMb = values.effectiveMemoryMb(MemoryPlanner.totalMemoryMb(), modsCount(versionId));
         return LaunchBuilder.LaunchOptions.of(null,
                 memoryMb,
