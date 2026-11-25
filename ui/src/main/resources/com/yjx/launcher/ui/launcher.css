@@ -379,6 +379,59 @@
     -fx-text-fill: -np-accent-text;
 }
 
+/* ===== 右侧全屏抽屉（版本选择 / 下载中心 / 版本设置） ===== */
+.right-drawer {
+    -fx-background-color: -np-bg;
+}
+
+.drawer-header {
+    -fx-padding: 12 18 12 10;
+    -fx-border-color: transparent transparent -np-panel-border transparent;
+    -fx-border-width: 0 0 1 0;
+}
+
+.drawer-back-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: -np-text;
+    -fx-font-size: 24px;
+    -fx-font-weight: bold;
+    -fx-padding: 0 8 0 8;
+    -fx-background-radius: 8px;
+    -fx-cursor: hand;
+}
+
+.drawer-back-button:hover {
+    -fx-background-color: -np-accent-soft;
+}
+
+.drawer-title {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 17px;
+    -fx-font-weight: bold;
+}
+
+/* 版本选择里的版本行 */
+.version-entry {
+    -fx-background-color: -np-panel;
+    -fx-border-color: -np-panel-border;
+    -fx-border-width: 1px;
+    -fx-border-radius: 10px;
+    -fx-background-radius: 10px;
+    -fx-text-fill: -np-text;
+    -fx-font-size: 14px;
+    -fx-padding: 10 14 10 14;
+    -fx-cursor: hand;
+}
+
+.version-entry:hover {
+    -fx-border-color: -np-accent-border;
+}
+
+.version-entry-selected {
+    -fx-border-color: -np-accent;
+    -fx-background-color: -np-accent-softer;
+}
+
 /* ===== 下载详情页（右侧内容区） ===== */
 /* 右侧边缘、垂直居中的「拉出下载抽屉」悬浮按钮 */
 .expand-drawer-button {

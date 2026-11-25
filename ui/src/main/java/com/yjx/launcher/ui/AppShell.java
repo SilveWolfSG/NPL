@@ -63,6 +63,13 @@ public final class AppShell extends StackPane {
     private final LaunchBar launchBar = new LaunchBar();
     private final DownloadCenterView downloadCenter;
     private final DownloadProgressPane downloadProgress = new DownloadProgressPane();
+    /** 右侧全屏抽屉：版本选择 / 下载中心 / 版本设置各一个（左上角返回箭头，无胶囊）。 */
+    private final com.yjx.launcher.ui.view.RightDrawer versionDrawer =
+            new com.yjx.launcher.ui.view.RightDrawer();
+    private final com.yjx.launcher.ui.view.RightDrawer downloadDrawer =
+            new com.yjx.launcher.ui.view.RightDrawer();
+    private final com.yjx.launcher.ui.view.RightDrawer settingsDrawer =
+            new com.yjx.launcher.ui.view.RightDrawer();
     /** 下载详情覆盖层：从右往左拉出，盖住右侧内容区（背景图所在整块），底部状态条保持常驻。 */
     private final StackPane downloadPane = new StackPane();
     /** 拉出下载抽屉的悬浮按钮（右侧内容区右边缘垂直居中，展开后跟着抽屉走到左边缘）。 */
@@ -123,7 +130,10 @@ public final class AppShell extends StackPane {
 
         downloadCenter = new DownloadCenterView(controller, launchBar);
         versionSettings = new VersionSettingsPage(controller);
-        pages.getChildren().addAll(downloadCenter, versionSettings);
+        // 三个功能各自一个全屏抽屉，盖住壁纸那块、从右滑入（不是全屏、不是突然出现）
+        downloadDrawer.setContent(downloadCenter, "下载中心");
+        settingsDrawer.setContent(versionSettings, "版本设置");
+        pages.getChildren().addAll(downloadDrawer, settingsDrawer, versionDrawer);
 
         // 下载详情是独立的覆盖层（不是 pages 里的页面）：从右往左拉出，盖住右侧内容区。
         // 底部状态条已移除，右侧边缘的胶囊是唯一入口。
@@ -178,6 +188,7 @@ public final class AppShell extends StackPane {
         account.setOnOpenSettings(this::openSettings);
         account.setOnOpenDownload(this::showDownload);
         account.setOnOpenVersionSettings(this::openVersionSettings);
+        account.setOnOpenVersionPicker(this::openVersionPicker);
 
         // ===== 右侧页面 =====
         downloadCenter.setOnBack(this::showHome);
@@ -420,30 +431,84 @@ public final class AppShell extends StackPane {
      * / 返回主界面按钮 / 点压暗层）。</p>
      */
     public void showHome() {
-        showPageAndRemember(null);
+        closeRightDrawers();
         updateBottomBar();
     }
 
     public void showDownload() {
-        // 显式切页：抽屉收起（不是任务完成自动跳转）
+        // 显式切页：下载进度抽屉收起，下载中心抽屉从右滑入
         hideDownloadPane();
-        showPage(downloadCenter);
+        closeRightDrawers();
         downloadCenter.onShown();
+        downloadDrawer.open("下载中心");
         updateBottomBar();
         if (!launchBar.isBusy()) {
             launchBar.setStatus("下载中心 · 先选 Minecraft 版本，再决定加载器");
         }
     }
 
-    /** 打开版本设置页（整页覆盖右侧内容区）。 */
+    /** 打开版本设置页（壁纸那块从右滑入的抽屉）。 */
     public void openVersionSettings() {
         if (selected == null) {
             account.setHint("还没有选择版本");
             return;
         }
         versionSettings.show(selected);
-        showPageAndRemember(versionSettings);
+        closeRightDrawers();
+        settingsDrawer.open("版本设置");
         updateBottomBar();
+    }
+
+    /** 打开「版本选择」抽屉：已安装版本列表，点一行选中并收起。 */
+    private void openVersionPicker() {
+        closeRightDrawers();
+        versionDrawer.setContent(buildVersionPickerPane());
+        versionDrawer.open("版本选择");
+    }
+
+    /** 关闭所有右侧抽屉（各自播滑出动画）。 */
+    private void closeRightDrawers() {
+        if (versionDrawer.isOpen()) {
+            versionDrawer.close();
+        }
+        if (downloadDrawer.isOpen()) {
+            downloadDrawer.close();
+        }
+        if (settingsDrawer.isOpen()) {
+            settingsDrawer.close();
+        }
+    }
+
+    /** 版本选择抽屉内容：已安装版本列表。 */
+    private javafx.scene.Node buildVersionPickerPane() {
+        javafx.scene.layout.VBox list = new javafx.scene.layout.VBox(8);
+        list.setPadding(new javafx.geometry.Insets(12));
+        if (installed.isEmpty()) {
+            javafx.scene.control.Label empty = new javafx.scene.control.Label("还没有安装任何版本");
+            empty.getStyleClass().add("settings-hint");
+            list.getChildren().add(empty);
+        } else {
+            for (LauncherService.InstalledVersion version : installed) {
+                javafx.scene.control.Button row =
+                        new javafx.scene.control.Button(version.displayName());
+                row.getStyleClass().add("version-entry");
+                row.setMaxWidth(Double.MAX_VALUE);
+                row.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+                if (selected != null && selected.id().equals(version.id())) {
+                    row.getStyleClass().add("version-entry-selected");
+                }
+                row.setOnAction(e -> {
+                    selectVersionById(version.id());
+                    versionDrawer.close();
+                });
+                list.getChildren().add(row);
+            }
+        }
+        javafx.scene.control.ScrollPane scroll =
+                new javafx.scene.control.ScrollPane(list);
+        scroll.setFitToWidth(true);
+        scroll.getStyleClass().add("settings-scroll");
+        return scroll;
     }
 
     private void showPage(Node page) {
@@ -573,7 +638,8 @@ public final class AppShell extends StackPane {
             drawerAnim = null;
             drawerCollapsing = false;
             hideDownloadPane();
-            restorePageAfterDrawer();
+            // 不再恢复「进抽屉前的页面」：现在右侧页面都是独立抽屉，
+            // 收起下载进度后下面开着的抽屉（如下载中心）保持原样即可
         });
         anim.play();
     }

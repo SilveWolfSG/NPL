@@ -105,6 +105,9 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     };
     private Runnable onOpenVersionSettings = () -> {
     };
+    /** 打开「版本选择」抽屉（AppShell 负责把版本列表放进右侧全屏抽屉）。 */
+    private Runnable onOpenVersionPicker = () -> {
+    };
     private Runnable onLogin = () -> {
     };
     private Runnable onLogout = () -> {
@@ -270,7 +273,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
         pickVersionButton.getStyleClass().add("ghost-button");
         pickVersionButton.setMaxWidth(Double.MAX_VALUE);
-        pickVersionButton.setOnAction(e -> toggleVersionList());
+        pickVersionButton.setOnAction(e -> onOpenVersionPicker.run());
 
         versionSettingsButton.getStyleClass().add("ghost-button");
         versionSettingsButton.setMaxWidth(Double.MAX_VALUE);
@@ -526,6 +529,11 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     public void setOnOpenVersionSettings(Runnable action) {
         this.onOpenVersionSettings = action == null ? () -> {
+        } : action;
+    }
+
+    public void setOnOpenVersionPicker(Runnable action) {
+        this.onOpenVersionPicker = action == null ? () -> {
         } : action;
     }
 
