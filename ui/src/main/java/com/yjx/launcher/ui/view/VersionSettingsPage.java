@@ -1,6 +1,7 @@
 package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
+import com.yjx.launcher.mod.ModScanner;
 import com.yjx.launcher.ui.LaunchController;
 import com.yjx.launcher.ui.config.LaunchSettings;
 import com.yjx.launcher.ui.config.MemoryPlanner;
@@ -25,8 +26,11 @@ import javafx.scene.layout.VBox;
 
 import java.awt.Desktop;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
@@ -83,8 +87,9 @@ public final class VersionSettingsPage extends VBox {
 
     private final VBox overviewPane;
     private final VBox optionsPane;
-    private final VBox placeholderPane;
-    private final Label placeholderTitle = new Label();
+    private final VBox modsPane;
+    private final VBox modRows = new VBox(6);
+    private final Label modsHint = new Label();
 
     private Runnable onBack = () -> {
     };
@@ -111,11 +116,7 @@ public final class VersionSettingsPage extends VBox {
         optionsNav.getStyleClass().add("page-nav-button");
         optionsNav.setOnAction(e -> selectNav(optionsNav));
         modsNav.getStyleClass().add("page-nav-button");
-        modsNav.setOnAction(e -> {
-            selectNav(modsNav);
-            placeholderTitle.setText("Mod 管理");
-            showPlaceholder("Mod 列表与启用/禁用后续版本接入；现在可以用「打开 Mod 文件夹」手动管理");
-        });
+        modsNav.setOnAction(e -> selectNav(modsNav));
         for (Button nav : new Button[]{overviewNav, optionsNav, modsNav}) {
             nav.setMaxWidth(Double.MAX_VALUE);
             nav.setAlignment(Pos.CENTER_LEFT);
@@ -129,7 +130,7 @@ public final class VersionSettingsPage extends VBox {
         // ===== 右侧卡片 =====
         overviewPane = buildOverviewPane();
         optionsPane = buildOptionsPane();
-        placeholderPane = buildPlaceholderPane();
+        modsPane = buildModsPane();
 
         ScrollPane overviewScroll = new ScrollPane(overviewPane);
         overviewScroll.getStyleClass().add("page-scroll");
@@ -145,9 +146,15 @@ public final class VersionSettingsPage extends VBox {
         optionsScroll.setVisible(false);
         optionsScroll.setManaged(false);
 
-        content.getChildren().addAll(overviewScroll, optionsScroll, placeholderPane);
-        placeholderPane.setVisible(false);
-        placeholderPane.setManaged(false);
+        ScrollPane modsScroll = new ScrollPane(modsPane);
+        modsScroll.getStyleClass().add("page-scroll");
+        modsScroll.setFitToWidth(true);
+        modsScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        VBox.setVgrow(modsScroll, Priority.ALWAYS);
+        modsScroll.setVisible(false);
+        modsScroll.setManaged(false);
+
+        content.getChildren().addAll(overviewScroll, optionsScroll, modsScroll);
         HBox.setHgrow(content, Priority.ALWAYS);
 
         HBox body = new HBox(18, nav, content);
@@ -312,22 +319,172 @@ public final class VersionSettingsPage extends VBox {
         return pane;
     }
 
-    private VBox buildPlaceholderPane() {
-        Label hint = new Label();
-        hint.getStyleClass().add("settings-hint");
-        hint.setWrapText(true);
-        hint.setMaxWidth(460);
-        placeholderTitle.getStyleClass().add("card-title");
-        VBox box = new VBox(10, placeholderTitle, hint);
-        box.getStyleClass().add("page-placeholder");
-        box.setAlignment(Pos.TOP_LEFT);
-        pendingPlaceholderHint = hint;
-        VBox pane = new VBox(14, box);
+    // ===== 构建：Mod 管理 =====
+
+    private VBox buildModsPane() {
+        modsHint.getStyleClass().add("settings-hint");
+        modsHint.setWrapText(true);
+        modsHint.setMaxWidth(520);
+
+        Button refresh = new Button("刷新");
+        refresh.getStyleClass().add("ghost-button");
+        refresh.setOnAction(e -> refreshMods());
+
+        Button openMods = new Button("打开 Mod 文件夹");
+        openMods.getStyleClass().add("ghost-button");
+        openMods.setOnAction(e -> openFolder("Mod 文件夹", modsDir()));
+
+        HBox actions = new HBox(10, refresh, openMods);
+        actions.setAlignment(Pos.CENTER_LEFT);
+
+        ScrollPane scroll = new ScrollPane(modRows);
+        scroll.getStyleClass().add("mod-detail-scroll");
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setPrefViewportHeight(420);
+        VBox.setVgrow(scroll, Priority.ALWAYS);
+
+        VBox pane = new VBox(14, card("已安装的 Mod", modsHint, actions, scroll));
         pane.getStyleClass().add("page-cards");
         return pane;
     }
 
-    private Label pendingPlaceholderHint;
+    private Path modsDir() {
+        return version == null ? null : controller.modsDir(version.id());
+    }
+
+    private void refreshMods() {
+        // 452 个 jar 的整合包要读几百次 zip，必须放后台，否则整页卡住
+        Path dir = modsDir();
+        modsHint.setText("正在扫描 mods 目录…");
+        modRows.getChildren().clear();
+        Thread thread = new Thread(() -> {
+            List<ModScanner.ModInfo> scanned = ModScanner.scan(dir);
+            javafx.application.Platform.runLater(() -> {
+                if (version != null) {
+                    renderMods(scanned);
+                }
+            });
+        }, "npl-scan-mods");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void renderMods(List<ModScanner.ModInfo> mods) {
+        modRows.getChildren().clear();
+        if (mods.isEmpty()) {
+            Label empty = new Label("这个版本的 mods 文件夹是空的（或目录还不存在）。装一个 Mod 后这里会列出来。");
+            empty.getStyleClass().add("settings-hint");
+            empty.setWrapText(true);
+            modRows.getChildren().add(empty);
+        } else {
+            for (ModScanner.ModInfo info : mods) {
+                modRows.getChildren().add(buildModRow(info));
+            }
+        }
+        long enabled = mods.stream().filter(ModScanner.ModInfo::enabled).count();
+        modsHint.setText(mods.isEmpty()
+                ? "没有已安装的 Mod"
+                : "共 " + mods.size() + " 个，启用 " + enabled + " 个；禁用只是把扩展名改成 .jar.disabled，"
+                + "文件还在，随时能启用回来。");
+    }
+
+    private HBox buildModRow(ModScanner.ModInfo info) {
+        Label name = new Label(info.displayName());
+        name.getStyleClass().add("mod-detail-version");
+
+        Label meta = new Label(modMetaText(info));
+        meta.getStyleClass().add("mod-meta");
+        meta.setWrapText(true);
+
+        VBox text = new VBox(2, name, meta);
+        HBox.setHgrow(text, Priority.ALWAYS);
+
+        Button toggle = new Button(info.enabled() ? "禁用" : "启用");
+        toggle.getStyleClass().add("ghost-button");
+        toggle.setOnAction(e -> toggleMod(info));
+
+        Button delete = new Button("删除");
+        delete.getStyleClass().add("ghost-button");
+        delete.setOnAction(e -> deleteMod(info, delete));
+
+        HBox row = new HBox(10, text, toggle, delete);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.getStyleClass().add("mod-detail-row");
+        return row;
+    }
+
+    private static String modMetaText(ModScanner.ModInfo info) {
+        List<String> parts = new ArrayList<>();
+        if (info.modId() != null) {
+            parts.add(info.modId());
+        }
+        if (info.version() != null) {
+            parts.add("v" + info.version());
+        }
+        if (info.loader() != null) {
+            parts.add(info.loader());
+        }
+        parts.add(info.fileName());
+        return String.join(" · ", parts) + (info.enabled() ? "" : " · 已禁用");
+    }
+
+    private void toggleMod(ModScanner.ModInfo info) {
+        try {
+            if (info.enabled()) {
+                ModScanner.disable(info.path());
+            } else {
+                ModScanner.enable(info.path());
+            }
+            refreshMods();
+        } catch (IOException e) {
+            modsHint.setText("操作失败：" + e.getMessage());
+        }
+    }
+
+    private void deleteMod(ModScanner.ModInfo info, Button button) {
+        // 两段式确认：点第一下变「确认删除」，再点才真删（避免误删）
+        if (!"确认删除".equals(button.getText())) {
+            button.setText("确认删除");
+            return;
+        }
+        try {
+            ModScanner.delete(info.path());
+            refreshMods();
+        } catch (IOException e) {
+            modsHint.setText("删除失败：" + e.getMessage());
+        }
+    }
+
+    // ===== 页面切换 =====
+
+    private void showPage(int index) {
+        javafx.scene.Node[] nodes = content.getChildren().toArray(javafx.scene.Node[]::new);
+        for (int i = 0; i < nodes.length; i++) {
+            boolean active = i == index;
+            nodes[i].setVisible(active);
+            nodes[i].setManaged(active);
+        }
+        if (index == 1) {
+            refreshOptions();
+        } else if (index == 2) {
+            refreshMods();
+        }
+    }
+
+    private void selectNav(Button active) {
+        for (Button nav : new Button[]{overviewNav, optionsNav, modsNav}) {
+            nav.getStyleClass().remove("page-nav-button-active");
+        }
+        active.getStyleClass().add("page-nav-button-active");
+        if (active == overviewNav) {
+            showPage(0);
+        } else if (active == optionsNav) {
+            showPage(1);
+        } else if (active == modsNav) {
+            showPage(2);
+        }
+    }
 
     // ===== 版本级启动参数：读写 =====
 
@@ -447,61 +604,6 @@ public final class VersionSettingsPage extends VBox {
 
     // ===== 导航 =====
 
-    private void showPlaceholder(String text) {
-        if (pendingPlaceholderHint != null) {
-            pendingPlaceholderHint.setText(text);
-        }
-        placeholderPane.setVisible(true);
-        placeholderPane.setManaged(true);
-        for (var node : content.getChildren()) {
-            if (node != placeholderPane) {
-                node.setVisible(false);
-                node.setManaged(false);
-            }
-        }
-    }
-
-    private void showOverview() {
-        placeholderPane.setVisible(false);
-        placeholderPane.setManaged(false);
-        javafx.scene.Node[] nodes = content.getChildren().toArray(javafx.scene.Node[]::new);
-        for (int i = 0; i < nodes.length; i++) {
-            javafx.scene.Node node = nodes[i];
-            if (node == placeholderPane) {
-                continue;
-            }
-            node.setVisible(i == 0);
-            node.setManaged(i == 0);
-        }
-    }
-
-    private void showOptions() {
-        placeholderPane.setVisible(false);
-        placeholderPane.setManaged(false);
-        javafx.scene.Node[] nodes = content.getChildren().toArray(javafx.scene.Node[]::new);
-        for (int i = 0; i < nodes.length; i++) {
-            javafx.scene.Node node = nodes[i];
-            if (node == placeholderPane) {
-                continue;
-            }
-            node.setVisible(i == 1);
-            node.setManaged(i == 1);
-        }
-        refreshOptions();
-    }
-
-    private void selectNav(Button active) {
-        for (Button nav : new Button[]{overviewNav, optionsNav, modsNav}) {
-            nav.getStyleClass().remove("page-nav-button-active");
-        }
-        active.getStyleClass().add("page-nav-button-active");
-        if (active == overviewNav) {
-            showOverview();
-        } else if (active == optionsNav) {
-            showOptions();
-        }
-    }
-
     private VBox card(String titleText, javafx.scene.Node... children) {
         Label cardTitle = new Label(titleText);
         cardTitle.getStyleClass().add("card-title");
@@ -608,7 +710,7 @@ public final class VersionSettingsPage extends VBox {
 
         refreshOptions();
         selectNav(overviewNav);
-        showOverview();
+        showPage(0);
     }
 
     private void updateFolderButton(Button button, Path dir, String label) {

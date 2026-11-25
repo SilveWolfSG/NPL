@@ -2,6 +2,7 @@ package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.loader.LoaderType;
+import com.yjx.launcher.mod.ModScanner;
 import com.yjx.launcher.mod.ResourceProject;
 import com.yjx.launcher.mod.ResourceSearcher;
 import com.yjx.launcher.ui.LaunchController;
@@ -68,6 +69,10 @@ public final class ModDetailDialog {
     private final Set<String> dependencyFetching = new HashSet<>();
     /** 同一个依赖可能出现在多个文件行里，标题回来时要一起更新。 */
     private final Map<String, List<Button>> dependencyButtons = new HashMap<>();
+    /** 依赖项目详情缓存（判断「已安装」要用 slug 比对 jar 里的 modId）。 */
+    private final Map<String, ResourceProject> dependencyProjects = new HashMap<>();
+    /** 目标版本已安装的 mod id（判断前置是否已装）。 */
+    private Set<String> installedModIds = Set.of();
 
     private boolean closed;
     private double dragX;
@@ -116,6 +121,21 @@ public final class ModDetailDialog {
         stage.show();
         renderProjectHeader();
         loadVersions();
+        // 前置已装检测：扫目标 mods 目录（452 个 jar 的整合包要读几百次 zip，放后台），
+        // 扫完把「需要前置」按钮刷新成「✓ 已安装」
+        if (target != null) {
+            Thread thread = new Thread(() -> {
+                Set<String> ids = ModScanner.enabledModIds(controller.modsDir(target.id()));
+                javafx.application.Platform.runLater(() -> {
+                    if (!closed) {
+                        installedModIds = ids;
+                        refreshDependencyStates();
+                    }
+                });
+            }, "npl-scan-deps");
+            thread.setDaemon(true);
+            thread.start();
+        }
     }
 
     public Stage stage() {
@@ -535,15 +555,62 @@ public final class ModDetailDialog {
                     }
                     String title = loaded == null || loaded.title() == null || loaded.title().isBlank()
                             ? dep.projectId() : loaded.title();
+                    dependencyProjects.put(key, loaded);
                     dependencyTitles.put(key, title);
+                    boolean installed = isDependencyInstalled(loaded, dep.projectId());
                     for (Button button : dependencyButtons.getOrDefault(key, List.of())) {
-                        button.setText(title);
+                        button.setText(installed ? "✓ " + title + "（已安装）" : title);
                     }
                 },
                 error -> {
                     // 查不到标题就保留 id 显示，点击依然能跳转
                     dependencyFetching.remove(key);
                 });
+    }
+
+    /** mods 目录扫描完成后，按最新结果刷新所有「需要前置」按钮。 */
+    private void refreshDependencyStates() {
+        for (Map.Entry<String, List<Button>> entry : dependencyButtons.entrySet()) {
+            String key = entry.getKey();
+            String title = dependencyTitles.get(key);
+            if (title == null) {
+                continue;
+            }
+            boolean installed = isDependencyInstalled(dependencyProjects.get(key), null);
+            for (Button button : entry.getValue()) {
+                button.setText(installed ? "✓ " + title + "（已安装）" : title);
+            }
+        }
+    }
+
+    /**
+     * 依赖是否已装在目标 mods 目录里：拿依赖项目的 slug（缺省用兜底 id）和 jar 里的 modId 比对。
+     *
+     * <p>Modrinth 的 projectId（如 AANobbMI）不是 mod id，必须先查项目拿 slug；
+     * 个别 mod 两者不一致（fabric-api 的 jar modId 是 fabric），单独兜一下。</p>
+     */
+    private boolean isDependencyInstalled(ResourceProject loaded, String fallbackId) {
+        if (installedModIds.isEmpty()) {
+            return false;
+        }
+        Set<String> candidates = new java.util.LinkedHashSet<>();
+        if (loaded != null && loaded.slug() != null && !loaded.slug().isBlank()) {
+            candidates.add(loaded.slug().strip());
+        }
+        if (fallbackId != null && !fallbackId.isBlank()) {
+            candidates.add(fallbackId.strip());
+        }
+        if (candidates.stream().anyMatch(s -> s.equalsIgnoreCase("fabric-api"))) {
+            candidates.add("fabric");
+        }
+        for (String candidate : candidates) {
+            for (String id : installedModIds) {
+                if (id.equalsIgnoreCase(candidate)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void openDependency(ResourceSearcher.ResourceDependency dep) {
