@@ -104,6 +104,9 @@ public final class VersionSettingsPage extends VBox {
     /** 版本删除（id）；外层负责清理选中状态。 */
     private Consumer<String> onVersionDeleted = id -> {
     };
+    /** 请求删除版本（外层弹确认遮罩，确认后调 performDelete）。 */
+    private Consumer<String> onDeleteRequested = id -> {
+    };
     private LauncherService.InstalledVersion version;
     private Path versionDir;
     private boolean syncingOptions;
@@ -303,12 +306,23 @@ public final class VersionSettingsPage extends VBox {
         if (version == null) {
             return;
         }
-        DeleteVersionDialog dialog = new DeleteVersionDialog(
-                getScene() == null ? null : getScene().getWindow(), version.id());
-        if (!dialog.showAndWait()) {
+        // 确认弹层由 AppShell 统一提供（叠在主窗口上的遮罩，不是独立窗口）
+        onDeleteRequested.accept(version.id());
+    }
+
+    /** 执行删除（AppShell 在用户于遮罩层确认后调用）。 */
+    public void performDelete(String id) {
+        if (id == null || id.isBlank()) {
             return;
         }
-        doDelete();
+        Path dir = controller.gameDir().resolve("versions").resolve(id);
+        try {
+            deleteRecursively(dir);
+            versionActionHint.setText("已删除版本「" + id + "」，点「‹ 返回」回到主界面。");
+            onVersionDeleted.accept(id);
+        } catch (Exception e) {
+            versionActionHint.setText("删除失败：" + e.getMessage());
+        }
     }
 
     private void doDelete() {
@@ -834,6 +848,12 @@ public final class VersionSettingsPage extends VBox {
     /** 版本删除完成（外层清理选中状态并刷新列表）。 */
     public void setOnVersionDeleted(Consumer<String> action) {
         this.onVersionDeleted = action == null ? id -> {
+        } : action;
+    }
+
+    /** 点「删除版本」时请求外层弹确认遮罩。 */
+    public void setOnDeleteRequested(Consumer<String> action) {
+        this.onDeleteRequested = action == null ? id -> {
         } : action;
     }
 

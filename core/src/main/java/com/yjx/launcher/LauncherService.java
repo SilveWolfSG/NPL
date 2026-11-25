@@ -113,10 +113,22 @@ public final class LauncherService implements AutoCloseable {
         return Files.isRegularFile(paths.versionJson(versionId));
     }
 
+    /** 当前在跑的安装器（取消安装用）。 */
+    private volatile Installer activeInstaller;
+
+    /** 取消当前安装/下载；没有在跑的任务时是空操作。 */
+    public void cancelInstall() {
+        Installer installer = activeInstaller;
+        if (installer != null) {
+            installer.cancel();
+        }
+    }
+
     /** 安装（下载）指定版本；本地已有该版本（含加载器版本）时直接走本地 JSON。 */
     public Installer.Installed install(String versionId, Listener listener) throws Exception {
         Listener cb = listener == null ? NOOP : listener;
         try (Installer installer = new Installer(paths)) {
+            activeInstaller = installer;
             Installer.Listener adapter = new Installer.Listener() {
                 @Override
                 public void onStage(String stage, String detail) {
@@ -132,6 +144,8 @@ public final class LauncherService implements AutoCloseable {
                 return installer.installLocal(versionId, adapter);
             }
             return installer.install(versionId, adapter);
+        } finally {
+            activeInstaller = null;
         }
     }
 
@@ -170,7 +184,16 @@ public final class LauncherService implements AutoCloseable {
 
         cb.onStage("loader", "获取 " + type.displayName() + " " + loaderVersion + " 安装清单");
         VersionJson child = loaderService.fetchProfile(type, mcVersion, loaderVersion);
-        String newId = child.id;
+        // 重名保护：目标 id 已存在（重复装同一个加载器版本）时自动加 (1)/(2)，
+        // 否则第二次装会直接覆盖第一次，用户分不清哪个是新的
+        String baseId = child.id;
+        String newId = baseId;
+        int suffix = 1;
+        while (isInstalled(newId)) {
+            newId = baseId + " (" + suffix + ")";
+            suffix++;
+        }
+        child.id = newId;
 
         Path jsonPath = paths.versionJson(newId);
         Files.createDirectories(jsonPath.getParent());

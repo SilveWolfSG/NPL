@@ -99,6 +99,9 @@ public final class ModDetailDialog {
         if (css != null) {
             scene.getStylesheets().add(css.toExternalForm());
         }
+        // 这个对话框之前漏了主题装配：CSS 里的 -np-* 变量全缺，背景退成白色、不跟主题走。
+        // 其他对话框（RenameDialog / SkinDialog / LoginDialog…）都有这一行。
+        com.yjx.launcher.ui.config.UiTheme.decorate(scene.getRoot());
         stage.setScene(scene);
         stage.setOnHidden(e -> closed = true);
 

@@ -60,6 +60,18 @@ public final class Downloader implements AutoCloseable {
         return threads;
     }
 
+    /** 用户取消标志：分块拷贝时检查，已经开下的任务会尽快停。 */
+    private volatile boolean cancelled;
+
+    /** 取消下载：在途任务读到下一个分块就会抛 {@link InterruptedException}。 */
+    public void cancel() {
+        cancelled = true;
+    }
+
+    public boolean isCancelled() {
+        return cancelled;
+    }
+
     /** 下载全部任务，返回实际下载（非跳过）的数量。 */
     public int downloadAll(List<Task> tasks, ProgressListener listener) throws Exception {
         if (tasks.isEmpty()) {
@@ -74,6 +86,9 @@ public final class Downloader implements AutoCloseable {
         for (Task t : tasks) {
             futures.add(pool.submit(() -> {
                 try {
+                    if (cancelled) {
+                        return null;
+                    }
                     if (needsDownload(t)) {
                         fetch(t);
                         fetched.incrementAndGet();
@@ -95,6 +110,9 @@ public final class Downloader implements AutoCloseable {
                     firstError = e.getCause() instanceof Exception ex ? ex : e;
                 }
             }
+        }
+        if (cancelled) {
+            throw new InterruptedException("下载已取消");
         }
         if (firstError != null) {
             throw firstError;
@@ -135,6 +153,9 @@ public final class Downloader implements AutoCloseable {
     }
 
     private void fetchOnce(Task t) throws IOException, InterruptedException {
+        if (cancelled) {
+            throw new InterruptedException("下载已取消");
+        }
         Files.createDirectories(t.target().getParent());
         Path part = t.target().resolveSibling(t.target().getFileName() + ".part");
         Files.deleteIfExists(part);
@@ -150,10 +171,23 @@ public final class Downloader implements AutoCloseable {
         if (resp.statusCode() / 100 != 2) {
             throw new IOException("HTTP " + resp.statusCode() + " for " + t.url());
         }
+        // 分块拷贝（而不是 in.transferTo）：每个分块检查一次取消，
+        // 否则几百 MB 的资源包要等整个文件下完才停得下来
         try (InputStream in = resp.body(); OutputStream out = Files.newOutputStream(part)) {
-            in.transferTo(out);
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) >= 0) {
+                if (cancelled) {
+                    throw new InterruptedException("下载已取消");
+                }
+                out.write(buffer, 0, read);
+            }
         }
 
+        if (cancelled) {
+            Files.deleteIfExists(part);
+            throw new InterruptedException("下载已取消");
+        }
         if (t.sha1() != null) {
             String actual = sha1Of(part);
             if (!t.sha1().equalsIgnoreCase(actual)) {

@@ -100,6 +100,8 @@ public final class LaunchController implements AutoCloseable {
 
     /** 当前运行中的游戏进程，供「终止游戏」使用。 */
     private volatile Process gameProcess;
+    /** 用户在启动阶段点了取消：进程一出来立刻杀掉（见 {@link #terminate()}）。 */
+    private volatile boolean terminateRequested;
 
     private volatile Path gameDir;
     private volatile LauncherService service;
@@ -324,7 +326,16 @@ public final class LaunchController implements AutoCloseable {
                     fxIf(gen, () -> onInstalled.accept(installed.versionId()));
                 }
             } catch (Throwable t) {
-                fail(ui, gen, "安装失败：" + describe(t));
+                if (t instanceof StackOverflowError) {
+                    // 递归爆栈的 message 是空的，必须打堆栈才定位得到位置（调试用）
+                    t.printStackTrace();
+                }
+                if (isCancelled(t)) {
+                    // 用户点了取消：显示「已取消」而不是一长串异常，避免误以为是故障
+                    fxIf(gen, () -> ui.showFinished("已取消安装", false));
+                } else {
+                    fail(ui, gen, "安装失败：" + describe(t));
+                }
             } finally {
                 busy.set(false);
             }
@@ -373,7 +384,16 @@ public final class LaunchController implements AutoCloseable {
                     fxIf(gen, () -> onInstalled.accept(newId));
                 }
             } catch (Throwable t) {
-                fail(ui, gen, "安装失败：" + describe(t));
+                if (t instanceof StackOverflowError) {
+                    // 递归爆栈的 message 是空的，必须打堆栈才定位得到位置（调试用）
+                    t.printStackTrace();
+                }
+                if (isCancelled(t)) {
+                    // 用户点了取消：显示「已取消」而不是一长串异常，避免误以为是故障
+                    fxIf(gen, () -> ui.showFinished("已取消安装", false));
+                } else {
+                    fail(ui, gen, "安装失败：" + describe(t));
+                }
             } finally {
                 busy.set(false);
             }
@@ -393,8 +413,11 @@ public final class LaunchController implements AutoCloseable {
      */
     public void launch(String versionId, LaunchUi ui, Consumer<String> onNotice) {
         if (!busy.compareAndSet(false, true)) {
+            // 上一次启动（或取消）还没收尾：明确告诉用户，别让「再点一次」看起来没反应
+            fxIf(generation.get(), () -> ui.showIndeterminate("上一次启动还没结束，请稍候…"));
             return;
         }
+        terminateRequested = false;
         long gen = generation.get();
         LauncherService svc = service;
         Path dir = gameDir;
@@ -423,11 +446,17 @@ public final class LaunchController implements AutoCloseable {
                 // 之前这里直接 showFinished，会把状态刷回「点击启动」，导致用户以为没启动而重复点击。
                 gameStarted = true;
                 gameProcess = process;
-                fxIf(gen, () -> {
-                    ui.showRunning("游戏运行中 (pid=" + process.pid()
-                            + ") · 窗口出现可能需要十几秒，请稍候");
-                    onGameStarted.accept(process);
-                });
+                if (terminateRequested) {
+                    // 用户在启动阶段就点了取消：不进运行态，进程一出来立刻杀掉
+                    terminateRequested = false;
+                    killProcess(process);
+                } else {
+                    fxIf(gen, () -> {
+                        ui.showRunning("游戏运行中 (pid=" + process.pid()
+                                + ") · 窗口出现可能需要十几秒，请稍候");
+                        onGameStarted.accept(process);
+                    });
+                }
                 watchGame(process, ui, gen);
             } catch (Throwable t) {
                 fail(ui, gen, "启动失败：" + describe(t));
@@ -514,13 +543,22 @@ public final class LaunchController implements AutoCloseable {
     /**
      * 终止当前运行中的游戏：先温和 destroy，3 秒内没退就强杀。
      * 可以在 JavaFX 线程直接调用（耗时部分丢到独立线程）。
+     *
+     * <p>启动阶段（进程还没拿到）调用时先登记取消请求，进程一出来立刻杀掉——
+     * 以前这里直接 return，表现为「点了取消没反应、再点开始进度条也不动」。</p>
      */
     public void terminate() {
         Process p = gameProcess;
         if (p == null || !p.isAlive()) {
-            gameProcess = null;
+            terminateRequested = true;
             return;
         }
+        terminateRequested = false;
+        killProcess(p);
+    }
+
+    /** 温和 destroy + 3 秒后强杀（不碰取消登记，调用方自己决定语义）。 */
+    private void killProcess(Process p) {
         try {
             // 销毁子进程树：Minecraft 由 java.exe 直接拉起，destroy 即可
             p.descendants().forEach(ProcessHandle::destroy);
@@ -636,6 +674,22 @@ public final class LaunchController implements AutoCloseable {
             current = current.getCause();
         }
         return t.getClass().getSimpleName();
+    }
+
+    /** 是否因用户取消而中止（下载中断 / 启动阶段取消），用来显示「已取消」而不是报错。 */
+    private static boolean isCancelled(Throwable t) {
+        Throwable current = t;
+        while (current != null) {
+            if (current instanceof InterruptedException) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null && message.contains("已取消")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     /**

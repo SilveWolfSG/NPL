@@ -23,7 +23,10 @@ import com.yjx.launcher.ui.view.OfflineHistoryDialog;
 import com.yjx.launcher.ui.view.RenameDialog;
 import com.yjx.launcher.ui.view.SettingsOverlay;
 import com.yjx.launcher.ui.view.SkinDialog;
+import com.yjx.launcher.util.GameWindowWatcher;
+import com.yjx.launcher.ui.view.DownloadProgressPane;
 import com.yjx.launcher.ui.view.VersionSettingsPage;
+import com.yjx.launcher.ui.view.DeleteVersionOverlay;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -34,6 +37,8 @@ import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -52,8 +57,11 @@ public final class AppShell extends StackPane {
     private final AccountPane account;
     private final LaunchBar launchBar = new LaunchBar();
     private final DownloadCenterView downloadCenter;
+    private final DownloadProgressPane downloadProgress = new DownloadProgressPane();
     private final VersionSettingsPage versionSettings;
     private final SettingsOverlay settings = new SettingsOverlay();
+    /** 删除版本确认遮罩层（叠在主窗口上，不是独立窗口）。 */
+    private final DeleteVersionOverlay deleteOverlay = new DeleteVersionOverlay();
     /** 右侧区域：背景图只铺这一块（不含左栏）。 */
     private final StackPane rightArea = new StackPane();
     private final BackgroundView background = new BackgroundView();
@@ -93,7 +101,7 @@ public final class AppShell extends StackPane {
 
         downloadCenter = new DownloadCenterView(controller, launchBar);
         versionSettings = new VersionSettingsPage(controller);
-        pages.getChildren().addAll(downloadCenter, versionSettings);
+        pages.getChildren().addAll(downloadCenter, versionSettings, downloadProgress);
         // 背景图只作为右侧区域的底层，左栏是独立纯色，不再被图"盖住一截"
         rightArea.getChildren().addAll(background, pages);
 
@@ -101,7 +109,7 @@ public final class AppShell extends StackPane {
         layout.setCenter(rightArea);
         layout.setBottom(launchBar);
 
-        getChildren().addAll(layout, settings);
+        getChildren().addAll(layout, settings, deleteOverlay);
 
         downloadCenter.setBusyModel(busyAll);
         account.bindBusyAll(busyAll);
@@ -109,7 +117,12 @@ public final class AppShell extends StackPane {
         // ===== 左栏 =====
         account.setOnLaunchRequested(this::launchSelected);
         account.setOnVersionChosen(this::selectVersionById);
-        account.setOnTerminate(controller::terminate);
+        account.setOnTerminate(() -> {
+            // 启动阶段点取消：terminate 会登记取消请求，进程一出来立刻杀掉。
+            // 这里给句提示，否则用户看不出「取消」到底有没有被受理。
+            account.setHint("正在取消…");
+            controller.terminate();
+        });
         account.setOnOpenSettings(this::openSettings);
         account.setOnOpenDownload(this::showDownload);
         account.setOnOpenVersionSettings(this::openVersionSettings);
@@ -145,9 +158,50 @@ public final class AppShell extends StackPane {
             reloadInstalled();
             account.setHint("已删除版本「" + id + "」");
         });
+        versionSettings.setOnDeleteRequested(id ->
+                deleteOverlay.show(id, () -> versionSettings.performDelete(id)));
 
         // ===== 底部状态条（只服务下载中心） =====
         launchBar.setOnTerminate(controller::terminate);
+        // 任务开始/进度/完成时把右侧内容区切成下载详情页
+        launchBar.setListener(new LaunchBar.Listener() {
+            @Override
+            public void onTaskStarted(String text) {
+                downloadProgress.begin(text);
+                showPage(downloadProgress);
+            }
+
+            @Override
+            public void onProgress(double fraction, String text) {
+                if (!downloadProgress.isVisible()) {
+                    return;
+                }
+                if (fraction < 0) {
+                    downloadProgress.updateIndeterminate(text);
+                } else {
+                    downloadProgress.update(fraction, text);
+                }
+            }
+
+            @Override
+            public void onFinished(String text, boolean success) {
+                if (!downloadProgress.isVisible()) {
+                    return;
+                }
+                // 不自动跳走：下载常常一两秒就完事，自动切页会让用户完全没看到结果。
+                // 结果页停留，用户点「返回主界面」或「收起」再走。
+                downloadProgress.finish(text, success);
+            }
+        });
+        downloadProgress.setOnCancel(() -> controller.terminate());
+        // 抽屉两级：右侧详情页（展开）↔ 底部摘要条（收起）
+        downloadProgress.setOnCollapse(this::showHome);
+        launchBar.setOnExpandDetail(() -> {
+            if (launchBar.isBusy() && !downloadProgress.isVisible()) {
+                showPage(downloadProgress);
+            }
+        });
+        launchBar.setOnIdleClick(this::showDownload);
         launchBar.setOnIdle(() -> {
             if (downloadCenter.isVisible()) {
                 reloadInstalled();
@@ -316,9 +370,8 @@ public final class AppShell extends StackPane {
 
     /** 底部状态条只在下载中心、或真有下载任务时出现。 */
     private void updateBottomBar() {
-        boolean show = downloadCenter.isVisible() || launchBar.isBusy();
-        launchBar.setVisible(show);
-        launchBar.setManaged(show);
+        // 抽屉的显隐由 LaunchBar 自己按任务状态管理（有任务才出现，完成 2 秒后收起），
+        // 这里不再强制显示，否则又回到「常驻空条」的老样子
     }
 
     private void updateBusy() {
@@ -611,15 +664,108 @@ public final class AppShell extends StackPane {
         switch (values.launcherVisible()) {
             case MINIMIZE -> stage.setIconified(true);
             case HIDE -> {
-                hiddenForGame = true;
-                // 藏起来不等于关掉：这条期间不能因为「没有可见窗口」把 JavaFX 关掉
-                Platform.setImplicitExit(false);
-                stage.hide();
+                // 等游戏主窗口真正创建后再隐藏：进程刚起来就藏会让用户看不到启动进度、
+                // 「取消游戏」也点不到，还会以为启动器崩了
+                account.setHint("游戏正在启动，主窗口出现后启动器会自动隐藏（退出游戏后恢复）");
+                waitForGameWindowThenHide(stage, process);
             }
             default -> {
                 // 保持不变
             }
         }
+    }
+
+    /**
+     * 等游戏主窗口出现后再隐藏启动器；进程先退出（启动失败）则不隐藏，5 分钟超时兜底。
+     *
+     * <p>主判据是窗口检测（{@link GameWindowWatcher}，EnumWindows 按窗口类名找，PCL 同款）；
+     * JNA 不可用时退回「只看启动后新写入的日志」。旧日志里有上次的 {@code Backend library}，
+     * 所以必须从启动时刻的日志长度往后读，否则会立即误判成窗口已创建。</p>
+     */
+    private void waitForGameWindowThenHide(Stage stage, Process process) {
+        Path log = gameLogPath();
+        long[] offset = {logSize(log)};
+        boolean windowMode = GameWindowWatcher.isAvailable();
+        Thread thread = new Thread(() -> {
+            long deadline = System.currentTimeMillis() + 5 * 60_000L;
+            while (System.currentTimeMillis() < deadline) {
+                if (!process.isAlive()) {
+                    // 游戏没起来就退了：不隐藏，让用户留在启动器看错误
+                    return;
+                }
+                if (windowMode) {
+                    if (GameWindowWatcher.hasGameWindow(process.pid())) {
+                        Platform.runLater(() -> hideForGame(stage));
+                        return;
+                    }
+                } else if (log != null) {
+                    long size = logSize(log);
+                    if (size < offset[0]) {
+                        // 新游戏把 latest.log 截断重写了：从头开始看
+                        offset[0] = 0;
+                    }
+                    if (size > offset[0]) {
+                        String fresh = readRange(log, offset[0], size);
+                        offset[0] = size;
+                        if (fresh.contains("Backend library") || fresh.contains("OpenAL initialized")) {
+                            Platform.runLater(() -> hideForGame(stage));
+                            return;
+                        }
+                    }
+                }
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            Platform.runLater(() -> hideForGame(stage));
+        }, "npl-wait-game-window");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static long logSize(Path log) {
+        try {
+            return log != null && Files.isRegularFile(log) ? Files.size(log) : 0;
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /** 读日志 [from, to) 区间（单次最多 16 KB，避免大日志撑爆内存）。 */
+    private static String readRange(Path log, long from, long to) {
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(log.toFile(), "r")) {
+            raf.seek(from);
+            int length = (int) Math.min(to - from, 16384);
+            byte[] buffer = new byte[length];
+            raf.readFully(buffer);
+            return new String(buffer, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private void hideForGame(Stage stage) {
+        hiddenForGame = true;
+        // 藏起来不等于关掉：这条期间不能因为「没有可见窗口」把 JavaFX 关掉
+        Platform.setImplicitExit(false);
+        stage.hide();
+    }
+
+    /** 当前版本的实际游戏目录（隔离版本是 versions/&lt;id&gt;，否则是 .minecraft 根）。 */
+    private Path gameLogPath() {
+        if (selected == null) {
+            return null;
+        }
+        Path versionDir = controller.gameDir().resolve("versions").resolve(selected.id());
+        boolean instance = selected.loaderType() != null
+                || Files.isRegularFile(versionDir.resolve("options.txt"))
+                || Files.isDirectory(versionDir.resolve("saves"))
+                || Files.isDirectory(versionDir.resolve("mods"));
+        Path gameDir = instance ? versionDir : controller.gameDir();
+        return gameDir.resolve("logs").resolve("latest.log");
     }
 
     /** 游戏进程退出：隐藏模式把启动器窗口重新打开。 */

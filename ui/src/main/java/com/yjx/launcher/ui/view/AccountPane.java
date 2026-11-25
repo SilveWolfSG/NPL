@@ -305,7 +305,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         percentValue.getStyleClass().add("status-value");
 
         HBox stepRow = infoRow("当前步骤", stepValue);
-        HBox percentRow = infoRow("启动进度", percentValue);
+        // 运行态要隐藏「启动进度」这一行（启动已完成，空进度条只会让人以为卡住了）
+        percentRow = infoRow("启动进度", percentValue);
 
         terminateButton.getStyleClass().add("terminate-side-button");
         terminateButton.setMaxWidth(Double.MAX_VALUE);
@@ -630,6 +631,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         busy.set(true);
         running = false;
         closeVersionList();
+        setProgressRowVisible(true);
         statusVersion.setText(versionName);
         statusTitle.setText("正在启动…");
         progress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
@@ -656,6 +658,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     @Override
     public void showIndeterminate(String text) {
+        setProgressRowVisible(true);
         progress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
         percentValue.setText("…");
         stepValue.setText(text);
@@ -666,6 +669,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     @Override
     public void showProgress(double fraction, String text) {
+        setProgressRowVisible(true);
         progress.setProgress(fraction);
         percentValue.setText(String.format(java.util.Locale.ROOT, "%.2f %%", fraction * 100));
         stepValue.setText(text);
@@ -674,14 +678,29 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         }
     }
 
+    /** 「启动进度」那一行（运行态隐藏）。 */
+    private HBox percentRow;
+
     @Override
     public void showRunning(String text) {
         running = true;
+        // 启动已完成：进度条和「启动进度」行都没意义了，留着空条只会让人以为卡住
+        setProgressRowVisible(false);
         progress.setProgress(0);
         percentValue.setText("—");
         statusTitle.setText("已启动游戏");
         stepValue.setText(text);
         terminateButton.setText("终止游戏");
+    }
+
+    /** 进度条 + 「启动进度」行一起显隐。 */
+    private void setProgressRowVisible(boolean visible) {
+        progress.setVisible(visible);
+        progress.setManaged(visible);
+        if (percentRow != null) {
+            percentRow.setVisible(visible);
+            percentRow.setManaged(visible);
+        }
     }
 
     @Override

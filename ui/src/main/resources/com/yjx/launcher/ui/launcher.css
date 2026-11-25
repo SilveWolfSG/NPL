@@ -379,12 +379,65 @@
     -fx-text-fill: -np-accent-text;
 }
 
-/* ===== 底部启动条 ===== */
+/* ===== 下载详情页（右侧内容区） ===== */
+.download-progress-page {
+    -fx-background-color: -np-bg;
+}
+
+.download-progress-percent {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 17px;
+    -fx-font-weight: bold;
+    -fx-alignment: center-right;
+}
+
+.download-progress-key {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 13px;
+}
+
+.download-progress-line {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 13px;
+}
+
+.download-result-ok {
+    -fx-text-fill: -np-success-text;
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+}
+
+.download-result-fail {
+    -fx-text-fill: -np-danger-text;
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+}
+
+/* ===== 底部下载/启动抽屉 ===== */
 .launch-bar {
     -fx-background-color: -np-panel;
-    -fx-padding: 18 26 20 26;
+    -fx-padding: 0;
     -fx-border-color: -np-border transparent transparent transparent;
     -fx-border-width: 1 0 0 0;
+}
+
+/* 折叠态那一行：可点击展开 */
+.launch-bar-header {
+    -fx-padding: 12 26 12 26;
+    -fx-cursor: hand;
+}
+
+.launch-bar-header:hover {
+    -fx-background-color: -np-card-2;
+}
+
+.launch-bar-body {
+    -fx-padding: 0 26 16 26;
+}
+
+.launch-bar-arrow {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 11px;
 }
 
 .launch-status {
@@ -997,6 +1050,12 @@
 }
 
 .settings-textarea {
+    /* TextArea 的内层背景/文字/选中色走 modena 的 -fx-control-inner-background 等变量，
+       只覆盖外层 .content 不够：深色主题下内层仍是默认白底，选中高亮也是浅蓝 */
+    -fx-control-inner-background: -np-card-2;
+    -fx-text-fill: -np-text;
+    -fx-highlight-fill: -np-accent;
+    -fx-highlight-text-fill: -np-on-accent;
     -fx-background-color: transparent;
     -fx-padding: 0;
 }
@@ -1420,6 +1479,9 @@
 /* ===== 模组详情对话框 ===== */
 .mod-detail-root {
     -fx-background-color: -np-card;
+    /* 无边框窗口没有系统标题栏，靠这圈描边跟后面的下载中心区分开 */
+    -fx-border-color: -np-border;
+    -fx-border-width: 1;
 }
 
 .mod-detail-title {
@@ -1837,6 +1899,17 @@
     -fx-border-color: -np-border;
     -fx-border-radius: 8;
     -fx-background-radius: 8;
+}
+
+/* 可编辑 ComboBox 的输入区（如 Mod 页可手填的版本号）：
+   内部 TextField 不受自定义样式类影响，默认是白底，深色主题下很扎眼 */
+.combo-box-base > .text-field {
+    -fx-background-color: -np-card-2;
+    -fx-text-fill: -np-text;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-prompt-text-fill: -np-text-dim;
 }
 
 .combo-box-popup .list-cell {

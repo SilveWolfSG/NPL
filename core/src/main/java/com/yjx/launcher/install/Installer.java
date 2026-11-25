@@ -58,6 +58,11 @@ public final class Installer implements AutoCloseable {
     private final SystemEnvironment env;
     private final boolean downloadAssets;
 
+    /** 用户取消标志：阶段之间检查，下载阶段由 {@link Downloader#cancel()} 尽快停下。 */
+    private volatile boolean cancelled;
+    /** 当前在用的下载器（cancel() 时通知它）。 */
+    private volatile Downloader activeDownloader;
+
     public Installer(LauncherPaths paths) {
         this(paths, SystemEnvironment.detect(), true);
     }
@@ -70,9 +75,38 @@ public final class Installer implements AutoCloseable {
         this.source = new MojangSource(http);
     }
 
+    /** 取消安装：关闭在途下载器，后续阶段会抛 {@link InterruptedException}。 */
+    public void cancel() {
+        cancelled = true;
+        Downloader dl = activeDownloader;
+        if (dl != null) {
+            dl.cancel();
+        }
+    }
+
+    private void checkCancelled() throws InterruptedException {
+        if (cancelled) {
+            throw new InterruptedException("安装已取消");
+        }
+    }
+
+    /** 创建下载器并登记，保证 {@link #cancel()} 能通知到它。 */
+    private Downloader newDownloader() {
+        Downloader dl = newDownloader();
+        activeDownloader = dl;
+        return dl;
+    }
+
+    private Downloader newDownloader(int threads) {
+        Downloader dl = new Downloader(http, threads);
+        activeDownloader = dl;
+        return dl;
+    }
+
     /** 从官方清单安装原版版本。 */
     public Installed install(String versionId, Listener listener) throws Exception {
         Listener cb = listener == null ? NOOP : listener;
+        checkCancelled();
 
         cb.onStage("manifest", "拉取版本清单");
         VersionManifest manifest = source.fetchManifest();
@@ -134,15 +168,16 @@ public final class Installer implements AutoCloseable {
         int downloaded = 0;
 
         cb.onStage("libraries", "依赖 " + resolved.downloads().size() + " 个文件");
-        try (Downloader dl = new Downloader(http)) {
+        try (Downloader dl = newDownloader()) {
             downloaded += dl.downloadAll(resolved.downloads(), cb::onProgress);
         }
 
         // client jar：加载器版本复用父版本的 jar
+        checkCancelled();
         Path clientJar = paths.versionJar(jarOwnerId);
         if (json.downloads != null && json.downloads.client != null) {
             cb.onStage("client", "下载客户端 jar");
-            try (Downloader dl = new Downloader(http)) {
+            try (Downloader dl = newDownloader()) {
                 downloaded += dl.downloadAll(
                         List.of(new Downloader.Task("client.jar", json.downloads.client.url, clientJar,
                                 json.downloads.client.sha1, json.downloads.client.size)),
@@ -163,10 +198,11 @@ public final class Installer implements AutoCloseable {
 
         int assetCount = 0;
         if (downloadAssets && json.assetIndex != null) {
+            checkCancelled();
             cb.onStage("assets", "获取资源索引 " + json.assetIndex.id);
             Path indexFile = paths.assetIndexes().resolve(json.assetIndex.id + ".json");
             Files.createDirectories(indexFile.getParent());
-            try (Downloader dl = new Downloader(http)) {
+            try (Downloader dl = newDownloader()) {
                 dl.downloadAll(List.of(new Downloader.Task("assetIndex", json.assetIndex.url, indexFile,
                         json.assetIndex.sha1, json.assetIndex.size)), cb::onProgress);
             }
@@ -183,7 +219,7 @@ public final class Installer implements AutoCloseable {
                     assetTasks.add(new Downloader.Task("asset " + e.getKey(), url, target, obj.hash, obj.size));
                 }
                 cb.onStage("assets", "资源文件 " + assetTasks.size() + " 个");
-                try (Downloader dl = new Downloader(http, 16)) {
+                try (Downloader dl = newDownloader(16)) {
                     downloaded += dl.downloadAll(assetTasks, cb::onProgress);
                 }
                 assetCount = assetTasks.size();
@@ -194,7 +230,7 @@ public final class Installer implements AutoCloseable {
             var file = json.logging.client.file;
             Path logConfig = paths.assets().resolve("log_configs").resolve(file.id);
             Files.createDirectories(logConfig.getParent());
-            try (Downloader dl = new Downloader(http)) {
+            try (Downloader dl = newDownloader()) {
                 dl.downloadAll(List.of(new Downloader.Task("log4j", file.url, logConfig, file.sha1, file.size)),
                         cb::onProgress);
             }
