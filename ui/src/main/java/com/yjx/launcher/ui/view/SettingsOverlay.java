@@ -50,10 +50,16 @@ public final class SettingsOverlay extends StackPane {
     private final Button saveClientId = new Button("保存");
     private final Label clientIdHint = new Label("在 Azure 门户注册公共客户端应用后，把「应用程序(客户端) ID」填这里");
 
+    // ===== 主题：基础主题（浅色 / 深色） + 强调色 =====
+    private final Button lightModeButton = new Button("浅色");
+    private final Button darkModeButton = new Button("深色");
+    private final HBox modeButtons = new HBox(8, lightModeButton, darkModeButton);
     private final ColorPicker themePicker = new ColorPicker(LauncherTheme.DEFAULT_COLOR);
     private final Button resetThemeButton = new Button("恢复默认配色");
     private final HBox themePresets = new HBox(8);
-    private final Label themeHint = new Label("左栏底色，选浅色时文字会自动变成深色");
+    private final Label themeHint = new Label("浅色 / 深色两套基础主题，强调色自定义，切换后立刻生效");
+    private LauncherTheme.Mode themeMode = LauncherTheme.DEFAULT_MODE;
+    private Color themeAccent = LauncherTheme.DEFAULT_COLOR;
 
     private ScrollPane scroller;
     private Path currentGameDir;
@@ -69,6 +75,8 @@ public final class SettingsOverlay extends StackPane {
     private Runnable onResetBackground = () -> {
     };
     private Consumer<Color> onThemeColorChanged = color -> {
+    };
+    private Consumer<LauncherTheme.Mode> onThemeModeChanged = mode -> {
     };
     private Runnable onResetTheme = () -> {
     };
@@ -127,31 +135,41 @@ public final class SettingsOverlay extends StackPane {
         backgroundHint.setWrapText(true);
         backgroundHint.setMaxWidth(460);
 
-        // ----- 主题颜色 -----
-        Label themeTitle = new Label("主题颜色");
+        // ----- 主题（基础主题 + 强调色） -----
+        Label themeTitle = new Label("主题");
         themeTitle.getStyleClass().add("settings-section-title");
+
+        lightModeButton.getStyleClass().add("mode-button");
+        darkModeButton.getStyleClass().add("mode-button");
+        lightModeButton.setOnAction(e -> selectThemeMode(LauncherTheme.Mode.LIGHT));
+        darkModeButton.setOnAction(e -> selectThemeMode(LauncherTheme.Mode.DARK));
+        modeButtons.setAlignment(Pos.CENTER_LEFT);
 
         themePicker.getStyleClass().add("theme-picker");
         themePicker.setOnAction(e -> {
             if (!syncingTheme) {
-                applyThemeChoice(themePicker.getValue());
+                selectAccent(themePicker.getValue());
             }
         });
         resetThemeButton.getStyleClass().add("ghost-button");
         resetThemeButton.setOnAction(e -> resetTheme());
-        HBox themeRow = new HBox(10, themePicker, resetThemeButton);
+
+        Label accentLabel = new Label("强调色");
+        accentLabel.getStyleClass().add("settings-value");
+        HBox themeRow = new HBox(10, modeButtons, accentLabel, themePicker, resetThemeButton);
         themeRow.setAlignment(Pos.CENTER_LEFT);
 
-        for (String hex : LauncherTheme.PRESET_HEX) {
+        for (String hex : LauncherTheme.ACCENT_PRESET_HEX) {
             Button swatch = new Button();
             swatch.getStyleClass().add("theme-swatch");
             swatch.setStyle("-fx-background-color: " + hex + ";");
             swatch.setTooltip(new Tooltip(hex));
             Color preset = LauncherTheme.fromHex(hex);
-            swatch.setOnAction(e -> selectThemeColor(preset));
+            swatch.setOnAction(e -> selectAccent(preset));
             themePresets.getChildren().add(swatch);
         }
         themePresets.setAlignment(Pos.CENTER_LEFT);
+        themePresets.setSpacing(8);
 
         themeHint.getStyleClass().add("settings-hint");
         themeHint.setWrapText(true);
@@ -282,6 +300,12 @@ public final class SettingsOverlay extends StackPane {
         } : action;
     }
 
+    /** 基础主题切换回调（浅色 / 深色）。 */
+    public void setOnThemeModeChanged(Consumer<LauncherTheme.Mode> action) {
+        this.onThemeModeChanged = action == null ? mode -> {
+        } : action;
+    }
+
     public void setOnResetTheme(Runnable action) {
         this.onResetTheme = action == null ? () -> {
         } : action;
@@ -322,37 +346,66 @@ public final class SettingsOverlay extends StackPane {
         return id.length() <= 16 ? id : id.substring(0, 12) + "\u2026";
     }
 
-    /** 同步当前主题色到选择器（不触发回调，避免启动时反复写配置）。 */
-    public void setThemeColor(Color color) {
+    /** 同步当前主题（基础主题 + 强调色）到控件（不触发回调，避免启动时反复写配置）。 */
+    public void setTheme(LauncherTheme.Mode mode, Color color) {
         syncingTheme = true;
         try {
-            themePicker.setValue(color == null ? LauncherTheme.DEFAULT_COLOR : color);
+            themeMode = mode == null ? LauncherTheme.DEFAULT_MODE : mode;
+            themeAccent = color == null ? LauncherTheme.accentFor(themeMode) : color;
+            themePicker.setValue(themeAccent);
+            lightModeButton.getStyleClass().remove("mode-button-active");
+            darkModeButton.getStyleClass().remove("mode-button-active");
+            (themeMode.isLight() ? lightModeButton : darkModeButton)
+                    .getStyleClass().add("mode-button-active");
         } finally {
             syncingTheme = false;
         }
     }
 
+    /** 兼容旧入口：只同步强调色。 */
+    public void setThemeColor(Color color) {
+        setTheme(themeMode, color);
+    }
+
     public Color themeColor() {
-        return themePicker.getValue();
+        return themeAccent;
     }
 
-    /** 选中一个主题色：预设色块、ColorPicker、预览脚本都走这里，立即生效。 */
+    public LauncherTheme.Mode themeMode() {
+        return themeMode;
+    }
+
+    /** 选基础主题（浅色 / 深色），立即生效。 */
+    public void selectThemeMode(LauncherTheme.Mode mode) {
+        LauncherTheme.Mode target = mode == null ? LauncherTheme.DEFAULT_MODE : mode;
+        setTheme(target, themeAccent);
+        themeHint.setText("已切到" + (target.isLight() ? "浅色主题" : "深色主题")
+                + "（立刻生效，不用重启）");
+        onThemeModeChanged.accept(target);
+    }
+
+    /** 选强调色（预设色块 / ColorPicker / 预览脚本都走这里），立即生效。 */
+    public void selectAccent(Color color) {
+        setTheme(themeMode, color == null ? LauncherTheme.accentFor(themeMode) : color);
+        themeHint.setText("强调色 " + LauncherTheme.toHex(themeAccent) + " 已应用");
+        onThemeColorChanged.accept(themeAccent);
+    }
+
+    /** 兼容旧入口：选一个颜色 = 选强调色。 */
     public void selectThemeColor(Color color) {
-        applyThemeChoice(color == null ? LauncherTheme.DEFAULT_COLOR : color);
+        selectAccent(color);
     }
 
-    /** 恢复默认配色（删配置键由外层负责）。 */
+    /** 恢复默认配色（当前基础主题 + 它的默认强调色），删配置键由外层负责。 */
     public void resetTheme() {
-        setThemeColor(LauncherTheme.DEFAULT_COLOR);
-        themeHint.setText("已恢复默认配色 " + LauncherTheme.DEFAULT_HEX);
+        themeAccent = LauncherTheme.accentFor(themeMode);
+        setTheme(themeMode, themeAccent);
+        themeHint.setText("已恢复默认配色（" + (themeMode.isLight() ? "浅色" : "深色")
+                + "主题 + " + LauncherTheme.toHex(themeAccent) + "）");
+        onThemeColorChanged.accept(themeAccent);
         onResetTheme.run();
     }
 
-    private void applyThemeChoice(Color color) {
-        setThemeColor(color);
-        themeHint.setText("已应用 " + LauncherTheme.toHex(color));
-        onThemeColorChanged.accept(color);
-    }
     public void setGameDir(String path) {
         gameDirValue.setText(path);
         if (path != null && !path.isBlank()) {
@@ -387,7 +440,7 @@ public final class SettingsOverlay extends StackPane {
             getScene().addEventFilter(KeyEvent.KEY_PRESSED, escHandler);
         }
         memoryHint.setText("单位 MB（-Xmx），下次启动游戏生效");
-        themeHint.setText("左栏底色，选浅色时文字会自动变成深色");
+        themeHint.setText("浅色 / 深色两套基础主题，强调色自定义，切换后立刻生效");
         clientIdHint.setText("在 Azure 门户注册公共客户端应用后，把「应用程序(客户端) ID」填这里");
     }
 

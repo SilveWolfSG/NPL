@@ -1,0 +1,10 @@
+﻿> Task :ui:clean
+> Task :core:clean
+> Task :core:compileJava FROM-CACHE
+> Task :core:processResources NO-SOURCE
+> Task :core:classes UP-TO-DATE
+> Task :core:jar
+> Task :ui:compileJava
+
+BUILD SUCCESSFUL in 5s
+5 actionable tasks: 4 executed, 1 from cache

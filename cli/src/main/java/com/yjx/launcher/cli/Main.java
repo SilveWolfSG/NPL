@@ -77,6 +77,33 @@ public final class Main {
                 }
             }
             case "runtimes" -> listRuntimes();
+            case "jre" -> {
+                if (a.size() < 2) {
+                    System.out.println("用法: jre <大版本>   例如 jre 21 / jre 25（缺失时自动下载 Temurin）");
+                    return;
+                }
+                int ver;
+                try {
+                    ver = Integer.parseInt(a.get(1));
+                } catch (NumberFormatException e) {
+                    System.out.println("版本号不合法: " + a.get(1));
+                    return;
+                }
+                if (com.yjx.launcher.env.JreDownloader.isInstalled(ver)) {
+                    System.out.println("Java " + ver + " 已存在: "
+                            + com.yjx.launcher.env.JreDownloader.findJavaExe(
+                                    com.yjx.launcher.env.JreDownloader.installDir(ver)));
+                    return;
+                }
+                var exe = com.yjx.launcher.env.JreDownloader.download(ver, (stage, done, total) -> {
+                    if (total > 0) {
+                        System.out.print("\r  " + stage + "  " + (done * 100 / total) + "%   ");
+                    } else {
+                        System.out.print("\r  " + stage + "   ");
+                    }
+                });
+                System.out.println("\nJava " + ver + " 已就绪: " + exe);
+            }
             case "login" -> {
                 if (a.size() < 2) {
                     System.out.println("用法: login <client_id>   （在 Azure 门户注册公共客户端应用后获得）");

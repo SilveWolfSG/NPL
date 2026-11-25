@@ -1,5 +1,7 @@
 package com.yjx.launcher.ui.config;
 
+import javafx.scene.paint.Color;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -26,7 +28,12 @@ public final class LauncherConfig {
     private static final String KEY_GAME_DIR = "gameDir";
     private static final String KEY_SELECTED_VERSION = "selectedVersion";
     private static final String KEY_MEMORY = "memoryMb";
+    /** 强调色（旧版本里是「左栏底色」，现在语义改成强调色，见 {@link #migrateTheme()}）。 */
     private static final String KEY_THEME = "themeColor";
+    /** 基础主题：light / dark。 */
+    private static final String KEY_THEME_MODE = "themeMode";
+    /** 离线用户名（没配置时回退 {@code user.name}）。 */
+    private static final String KEY_OFFLINE_USERNAME = "offlineUsername";
     private static final String KEY_MICROSOFT_CLIENT_ID = "microsoftClientId";
     private static final String SYSTEM_PROPERTY = "ylauncher.gameDir";
 
@@ -150,22 +157,89 @@ public final class LauncherConfig {
         }
     }
 
-    // ===== 左栏主题色 =====
+    // ===== 主题：基础主题（light/dark） + 强调色 =====
 
-    /** 配置里的主题色（#RRGGBB）；没有配置返回 null。 */
+    /** 配置里的主题色（#RRGGBB，语义 = 强调色）；没有配置返回 null。 */
     public static String themeColor() {
         String value = readAll().get(KEY_THEME);
         return (value == null || value.isBlank()) ? null : value.strip();
     }
 
-    /** 记录主题色；传 null 表示清掉（回到默认配色）。 */
+    /** 记录强调色；传 null 表示清掉（回到当前主题的默认强调色）。 */
     public static void saveThemeColor(String hex) {
         put(KEY_THEME, hex);
     }
 
-    /** 恢复默认配色：删掉 themeColor 键，其他键（gameDir/selectedVersion/memoryMb）保持不动。 */
+    /** 恢复默认配色：删掉强调色键，其他键（gameDir/selectedVersion/memoryMb…）保持不动。 */
     public static void clearThemeColor() {
         put(KEY_THEME, null);
+    }
+
+    /** 配置里的基础主题（light / dark）；没配置返回 null。 */
+    public static String themeModeKey() {
+        String value = readAll().get(KEY_THEME_MODE);
+        return (value == null || value.isBlank()) ? null : value.strip();
+    }
+
+    /** 记录基础主题（light / dark）。 */
+    public static void saveThemeMode(String key) {
+        put(KEY_THEME_MODE, key);
+    }
+
+    /**
+     * 旧配置迁移：老版本的 {@code themeColor} 是「左栏底色」，没有 {@code themeMode}。
+     *
+     * <ul>
+     *   <li>没有 themeMode：按旧底色的明暗决定基础主题（浅底 → light，深底 → dark）；</li>
+     *   <li>旧底色不适合当强调色（太黑 / 太白）：清掉 themeColor，用该主题的默认强调色。</li>
+     * </ul>
+     *
+     * <p>只写一次（themeMode 落盘后就不会再迁移），并且只动这两个键，不覆盖其他配置。</p>
+     */
+    public static void migrateTheme() {
+        String modeKey = themeModeKey();
+        String legacy = themeColor();
+        if (modeKey == null) {
+            String target;
+            if (legacy != null) {
+                target = LauncherTheme.prefersDarkText(LauncherTheme.fromHex(legacy)) ? "light" : "dark";
+            } else {
+                target = LauncherTheme.DEFAULT_MODE.key();
+            }
+            saveThemeMode(target);
+        }
+        if (legacy != null && !LauncherTheme.isUsableAccent(legacy)) {
+            clearThemeColor();
+        }
+    }
+
+    /** 启动时解析基础主题（配置无效就用默认浅色）。 */
+    public static LauncherTheme.Mode resolveThemeMode() {
+        LauncherTheme.Mode mode = LauncherTheme.Mode.ofKey(themeModeKey());
+        return mode == null ? LauncherTheme.DEFAULT_MODE : mode;
+    }
+
+    /** 启动时解析强调色：配置有效就用它，否则用该主题默认强调色。 */
+    public static Color resolveAccent(LauncherTheme.Mode mode) {
+        String hex = themeColor();
+        if (hex == null) {
+            return LauncherTheme.accentFor(mode);
+        }
+        Color color = LauncherTheme.fromHex(hex);
+        return LauncherTheme.isUsableAccent(hex) ? color : LauncherTheme.accentFor(mode);
+    }
+
+    // ===== 离线用户名 =====
+
+    /** 配置里的离线用户名；没配置返回 null（调用方回退 {@code user.name}）。 */
+    public static String offlineUsername() {
+        String value = readAll().get(KEY_OFFLINE_USERNAME);
+        return (value == null || value.isBlank()) ? null : value.strip();
+    }
+
+    /** 记录离线用户名；传 null 表示清掉（回到 {@code user.name}）。 */
+    public static void saveOfflineUsername(String name) {
+        put(KEY_OFFLINE_USERNAME, name);
     }
 
     /** 记录最大内存（MB）；写入失败只影响下次启动。 */

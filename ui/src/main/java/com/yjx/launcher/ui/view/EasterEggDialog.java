@@ -94,6 +94,7 @@ public final class EasterEggDialog {
         stage.setTitle("NullPointerException");
         stage.setResizable(false);
         stage.setScene(scene);
+        com.yjx.launcher.ui.config.UiTheme.decorate(scene.getRoot());
 
         // 整块卡片可拖动（没有系统标题栏）
         card.setOnMousePressed(e -> {

@@ -68,6 +68,7 @@ public final class ModDetailDialog {
             scene.getStylesheets().add(css.toExternalForm());
         }
         stage.setScene(scene);
+        com.yjx.launcher.ui.config.UiTheme.decorate(scene.getRoot());
         stage.setOnHidden(e -> closed = true);
 
         // 没有系统标题栏：整块卡片可拖动

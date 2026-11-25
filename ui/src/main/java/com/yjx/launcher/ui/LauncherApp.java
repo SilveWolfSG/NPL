@@ -2,6 +2,7 @@ package com.yjx.launcher.ui;
 
 import com.yjx.launcher.ui.background.BackgroundManager;
 import com.yjx.launcher.ui.config.LauncherConfig;
+import com.yjx.launcher.ui.config.UiTheme;
 import com.yjx.launcher.ui.preview.PreviewCapture;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.TitleBar;
@@ -45,7 +46,12 @@ public class LauncherApp extends Application {
 
         Path gameDir = LauncherConfig.resolveGameDir();
         int memoryMb = LauncherConfig.savedMemoryMb(LaunchController.DEFAULT_MEMORY_MB);
-        controller = new LaunchController(gameDir, System.getProperty("user.name", "Player"), memoryMb);
+        // 离线用户名：优先 launcher.properties 的 offlineUsername，没有才回退 user.name
+        String offlineName = LauncherConfig.offlineUsername();
+        if (offlineName == null || offlineName.isBlank()) {
+            offlineName = System.getProperty("user.name", "Player");
+        }
+        controller = new LaunchController(gameDir, offlineName, memoryMb);
 
         AccountPane account = new AccountPane();
         account.setOfflineUser(controller.username());
@@ -74,6 +80,8 @@ public class LauncherApp extends Application {
         root.getStyleClass().add("window-root");
         root.setPadding(new Insets(SHADOW));
         root.setPickOnBounds(true);
+        // 主题变量挂到场景根：整棵子树（标题栏 / 左栏 / 右侧页面 / 浮层）共用一套 -np-* 变量
+        UiTheme.decorate(root);
 
         WindowResize.install(stage, root, SHADOW);
 
@@ -129,6 +137,8 @@ public class LauncherApp extends Application {
             PreviewCapture.runModPreview(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.loginEnabled()) {
             PreviewCapture.runLoginPreview(stage, shell, PreviewCapture.outputDir());
+        } else if (PreviewCapture.themeEnabled()) {
+            PreviewCapture.runThemePreview(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.chromeEnabled()) {
             PreviewCapture.runChromePreview(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.enabled()) {

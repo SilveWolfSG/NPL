@@ -65,7 +65,11 @@ public final class LaunchController implements AutoCloseable {
         void showFinished(String text, boolean success);
     }
 
-    private final String username;
+    /**
+     * 离线用户名：默认 {@code user.name}，用户可改（持久化在 launcher.properties 的 offlineUsername）。
+     * 每次启动游戏都会现读，所以改名后下一次启动立即用新名字，不需要重启启动器。
+     */
+    private volatile String username;
     /** 微软 client_id 的来源（设置面板随时可改，登录/启动时现读）。 */
     private volatile Supplier<String> clientIdSupplier = () -> null;
     /** 最大堆内存（MB）：设置面板可改，启动游戏时读取当前值。 */
@@ -103,6 +107,39 @@ public final class LaunchController implements AutoCloseable {
 
     public String username() {
         return username;
+    }
+
+    /** 改离线用户名（离线 UUID = {@code AccountInfo.offline(name)}，改名等于换身份）。 */
+    public void setOfflineUsername(String name) {
+        this.username = (name == null || name.isBlank()) ? "Player" : name.strip();
+    }
+
+    /** 离线用户名（语义化别名）。 */
+    public String offlineUsername() {
+        return username;
+    }
+
+    /**
+     * 下一次启动会用的账号身份（不联网，只按本地账号文件判断）。
+     *
+     * <p>正版登录 / 退出登录之后这里立刻变化：{@link #resolveAccount} 每次启动都重新
+     * {@code svc.savedAccount()} 读 account.json（AccountStore 没有内存缓存），
+     * 所以热切换不需要额外的失效逻辑。</p>
+     */
+    public String pendingIdentity() {
+        LauncherService current = service;
+        AccountInfo saved = null;
+        if (current != null) {
+            try {
+                saved = current.savedAccount();
+            } catch (Throwable ignored) {
+                saved = null;
+            }
+        }
+        if (saved != null && saved.isMicrosoft()) {
+            return "正版 · " + saved.username();
+        }
+        return "离线 · " + username;
     }
 
     public int memoryMb() {
@@ -353,6 +390,10 @@ public final class LaunchController implements AutoCloseable {
      *   <li>已登录正版 → 先 ensureMicrosoftAccount 续期（可能发网络请求）；</li>
      *   <li>续期失败 / 没配 client_id → 左栏提示一句，再用离线身份启动，不阻断玩家。</li>
      * </ul>
+     *
+     * <p>热切换：这里每次都重新 {@code svc.savedAccount()} 读本地账号文件（AccountStore
+     * 没有内存缓存），所以登录成功 / 退出登录之后 <b>下一次点启动立刻</b> 用新身份，
+     * 不需要重启启动器，也不需要手动清缓存。</p>
      */
     private AccountInfo resolveAccount(LaunchUi ui, Consumer<String> onNotice, long gen, LauncherService svc) {
         AccountInfo saved = null;

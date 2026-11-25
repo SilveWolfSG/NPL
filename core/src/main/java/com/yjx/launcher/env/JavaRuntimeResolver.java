@@ -124,29 +124,72 @@ public final class JavaRuntimeResolver {
             }
         }
 
-        // 去重并只保留存在 java 可执行文件的根
+        // 启动器自己下载管理的 JRE（~/.nullpointer/jre/temurin-XX/）
+        Path managed = com.yjx.launcher.AppPaths.configDir().resolve("jre");
+        if (Files.isDirectory(managed)) {
+            try (var children = Files.list(managed)) {
+                children.filter(Files::isDirectory).forEach(roots::add);
+            } catch (IOException ignored) {
+                // 忽略
+            }
+        }
+
+        // 去重；根目录本身或它的一层子目录里有 java 可执行文件才算有效
+        // （自动下载的 Temurin 解压后是多一层：temurin-21/jdk-21.x-jre/bin/java.exe）
         List<Path> valid = new ArrayList<>();
         for (Path root : roots) {
             if (root == null) {
                 continue;
             }
-            Path exePath = root.resolve("bin").resolve(exe);
-            if (Files.isRegularFile(exePath)) {
-                Path normalized = root.toAbsolutePath().normalize();
-                if (!valid.contains(normalized)) {
-                    valid.add(normalized);
-                }
+            if (!hasJavaExe(root, exe)) {
+                continue;
+            }
+            Path normalized = root.toAbsolutePath().normalize();
+            if (!valid.contains(normalized)) {
+                valid.add(normalized);
             }
         }
         return valid;
     }
 
+    private static boolean hasJavaExe(Path root, String exeName) {
+        if (Files.isRegularFile(root.resolve("bin").resolve(exeName))) {
+            return true;
+        }
+        if (!Files.isDirectory(root)) {
+            return false;
+        }
+        try (var children = Files.list(root)) {
+            return children.filter(Files::isDirectory)
+                    .anyMatch(sub -> Files.isRegularFile(sub.resolve("bin").resolve(exeName)));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private static void collect(Path root, Map<String, JavaRuntime> found) {
         boolean win = isWindows();
         Path exe = root.resolve("bin").resolve(win ? "java.exe" : "java");
-        if (!Files.isRegularFile(exe)) {
+        if (Files.isRegularFile(exe)) {
+            addRuntime(root, exe, found);
             return;
         }
+        // 下载解压后的 JRE 常多一层（jdk-21.0.x-jre/bin/java.exe）
+        if (Files.isDirectory(root)) {
+            try (var children = Files.list(root)) {
+                children.filter(Files::isDirectory).forEach(sub -> {
+                    Path nested = sub.resolve("bin").resolve(win ? "java.exe" : "java");
+                    if (Files.isRegularFile(nested)) {
+                        addRuntime(sub, nested, found);
+                    }
+                });
+            } catch (IOException ignored) {
+                // 忽略
+            }
+        }
+    }
+
+    private static void addRuntime(Path root, Path exe, Map<String, JavaRuntime> found) {
         Path normalized = exe.toAbsolutePath().normalize();
         String key = normalized.toString().toLowerCase();
         if (found.containsKey(key)) {

@@ -1,14 +1,78 @@
-/* NullPointer 深色主题 —— JavaFX CSS（无 box-shadow / transition 等浏览器独有属性） */
+/* ============================================================================
+   NullPointer Launcher —— JavaFX 样式表（变量式双主题）
+
+   组织方式：CSS 变量（JavaFX 的 looked-up color），不是两套样式类。
+   整套界面只引用下面这批 -np-* 变量；具体数值由 LauncherTheme.variables(mode, accent)
+   生成一段内联样式挂到场景根（见 UiTheme），所以：
+     · 切浅色 / 深色 = 换一组变量值，立即生效，不用重启、不用重新加载样式表；
+     · 强调色 = 只替换 -np-accent* 这几项，其余配色不动。
+
+   变量清单
+     底色/面板 : -np-bg -np-panel -np-panel-border -np-card -np-card-2 -np-card-3
+     边框      : -np-border -np-border-strong
+     文字      : -np-text -np-text-muted -np-text-dim
+     标题栏    : -np-titlebar -np-titlebar-text -np-titlebar-border
+     其他面    : -np-overlay -np-mask -np-code-bg -np-scroll-thumb -np-track
+     状态色    : -np-success -np-success-soft -np-success-text
+                 -np-warn-text -np-warn-soft -np-danger -np-danger-text -np-danger-soft
+     彩蛋      : -np-egg-bg -np-egg-border -np-egg-title -np-egg-trace
+     强调色    : -np-accent -np-accent-hover -np-accent-2 -np-accent-text
+                 -np-on-accent -np-accent-soft -np-accent-softer -np-accent-border
+
+   下面的 .root 里是浅色默认值（也是没有内联变量时的兜底）。
+   ============================================================================ */
 
 .root {
     -fx-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
     -fx-font-size: 13px;
-    -fx-background-color: #12151b;
+
+    /* ===== 浅色默认配色（默认主题 = 浅色） ===== */
+    -np-bg: #F2F3F6;
+    -np-panel: #FFFFFF;
+    -np-panel-border: rgba(15, 20, 30, 0.08);
+    -np-card: #FFFFFF;
+    -np-card-2: #F7F8FA;
+    -np-card-3: #EFF1F5;
+    -np-border: rgba(15, 20, 30, 0.10);
+    -np-border-strong: rgba(15, 20, 30, 0.24);
+    -np-text: #1B1F27;
+    -np-text-muted: #5B6270;
+    -np-text-dim: #8B92A0;
+    -np-titlebar: #ECEEF2;
+    -np-titlebar-text: #2A2F3A;
+    -np-titlebar-border: rgba(15, 20, 30, 0.10);
+    -np-overlay: rgba(23, 27, 34, 0.42);
+    -np-scroll-thumb: #C7CCD6;
+    -np-track: #E3E6EC;
+    -np-mask: rgba(255, 255, 255, 0.18);
+    -np-code-bg: #F2F4F8;
+    -np-success: #1E9E5A;
+    -np-success-soft: rgba(30, 158, 90, 0.14);
+    -np-success-text: #15784A;
+    -np-warn-text: #A96A00;
+    -np-warn-soft: rgba(224, 123, 0, 0.14);
+    -np-danger: #C4342D;
+    -np-danger-text: #C4342D;
+    -np-danger-soft: rgba(214, 69, 69, 0.12);
+    -np-egg-bg: #FDF0F0;
+    -np-egg-border: #F2BCBC;
+    -np-egg-title: #C4342D;
+    -np-egg-trace: #9E5252;
+    -np-accent: #2F6BE4;
+    -np-accent-hover: #275AC0;
+    -np-accent-2: #7C5CFF;
+    -np-accent-text: #2659BE;
+    -np-on-accent: #FFFFFF;
+    -np-accent-soft: rgba(47, 107, 228, 0.14);
+    -np-accent-softer: rgba(47, 107, 228, 0.08);
+    -np-accent-border: rgba(47, 107, 228, 0.55);
+
+    -fx-background-color: -np-bg;
 }
 
-/* 窗口底色：背景图现在只铺右侧区域，左栏与底部条之外的地方用这个兜底 */
+/* 窗口外壳：透明窗口里留阴影用的外边距，本身不画底 */
 .app-root {
-    -fx-background-color: #12151b;
+    -fx-background-color: -np-bg;
 }
 
 .app-content {
@@ -17,20 +81,20 @@
 
 /* ===== 背景层 ===== */
 .background-view {
-    -fx-background-color: #12151b;
+    -fx-background-color: -np-bg;
 }
 
+/* 右侧背景图遮罩：浅色下提亮、深色下压暗，保证叠加的卡片看得清 */
 .background-mask {
-    -fx-background-color: rgba(0, 0, 0, 0.15);
+    -fx-background-color: -np-mask;
 }
 
 /* ===== 左侧栏（账号 + 启动区 + 版本选择，固定 360px） ===== */
 .account-pane {
-    /* 左栏纯色不透明；实际颜色由 LauncherTheme 通过内联样式覆盖 */
-    -fx-background-color: #12141A;
+    -fx-background-color: -np-panel;
     -fx-padding: 20 24 16 24;
     -fx-spacing: 10;
-    -fx-border-color: transparent rgba(255, 255, 255, 0.08) transparent transparent;
+    -fx-border-color: transparent -np-panel-border transparent transparent;
     -fx-border-width: 0 1 0 0;
 }
 
@@ -39,23 +103,23 @@
 }
 
 .launch-box {
-    -fx-spacing: 10;
+    -fx-spacing: 8;
 }
 
 .launch-main-button {
-    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
-    -fx-text-fill: #ffffff;
+    -fx-background-color: linear-gradient(to right, -np-accent, -np-accent-2);
+    -fx-text-fill: -np-on-accent;
     -fx-background-radius: 12;
     -fx-padding: 12 20 12 20;
     -fx-cursor: hand;
 }
 
 .launch-main-button:hover {
-    -fx-background-color: linear-gradient(to right, #669dff, #9d74ff);
+    -fx-background-color: linear-gradient(to right, -np-accent-hover, -np-accent-2);
 }
 
 .launch-main-button:pressed {
-    -fx-background-color: linear-gradient(to right, #3d78e6, #7a4ae0);
+    -fx-background-color: linear-gradient(to right, -np-accent-hover, -np-accent);
 }
 
 .launch-main-button:disabled {
@@ -63,14 +127,22 @@
 }
 
 .launch-main-title {
-    -fx-text-fill: #ffffff;
+    -fx-text-fill: -np-on-accent;
     -fx-font-size: 19px;
     -fx-font-weight: bold;
 }
 
 .launch-main-version {
-    -fx-text-fill: #e3ecff;
+    -fx-text-fill: -np-on-accent;
+    -fx-opacity: 0.86;
     -fx-font-size: 11px;
+}
+
+/* 启动按钮下面那行「离线 / 正版 身份 · 名字」 */
+.launch-main-identity {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 11px;
+    -fx-padding: 0 0 2 2;
 }
 
 .launch-status-box {
@@ -79,13 +151,13 @@
 }
 
 .status-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 16px;
     -fx-font-weight: bold;
 }
 
 .status-version {
-    -fx-text-fill: #9fc2ff;
+    -fx-text-fill: -np-accent-text;
     -fx-font-size: 12px;
 }
 
@@ -94,7 +166,7 @@
 }
 
 .status-progress > .track {
-    -fx-background-color: #2b3241;
+    -fx-background-color: -np-track;
     -fx-background-radius: 6;
 }
 
@@ -103,19 +175,19 @@
 }
 
 .status-key {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
     -fx-font-size: 11px;
 }
 
 .status-value {
-    -fx-text-fill: #dbe4f2;
+    -fx-text-fill: -np-text;
     -fx-font-size: 12px;
 }
 
 .terminate-side-button {
-    -fx-background-color: rgba(239, 68, 68, 0.16);
-    -fx-text-fill: #fca5a5;
-    -fx-border-color: rgba(239, 68, 68, 0.45);
+    -fx-background-color: -np-danger-soft;
+    -fx-text-fill: -np-danger-text;
+    -fx-border-color: -np-danger;
     -fx-border-radius: 8;
     -fx-background-radius: 8;
     -fx-padding: 9 16 9 16;
@@ -124,8 +196,8 @@
 }
 
 .terminate-side-button:hover {
-    -fx-background-color: rgba(239, 68, 68, 0.28);
-    -fx-text-fill: #fecaca;
+    -fx-background-color: -np-danger;
+    -fx-text-fill: #FFFFFF;
 }
 
 /* ===== 左栏版本选择 ===== */
@@ -144,38 +216,38 @@
 }
 
 .version-option {
-    -fx-background-color: rgba(21, 26, 35, 0.86);
+    -fx-background-color: -np-card-2;
     -fx-background-radius: 8;
-    -fx-border-color: transparent;
+    -fx-border-color: -np-border;
     -fx-border-radius: 8;
     -fx-padding: 8 12 8 12;
     -fx-cursor: hand;
 }
 
 .version-option:hover {
-    -fx-background-color: rgba(30, 38, 51, 0.95);
-    -fx-border-color: #3a4a63;
+    -fx-background-color: -np-card-3;
+    -fx-border-color: -np-border-strong;
 }
 
 .version-option-selected {
-    -fx-background-color: rgba(30, 44, 68, 0.95);
-    -fx-border-color: #4f8cff;
+    -fx-background-color: -np-accent-soft;
+    -fx-border-color: -np-accent;
 }
 
 .version-option-name {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 12px;
 }
 
 .version-option-check {
-    -fx-text-fill: #4ade80;
+    -fx-text-fill: -np-success;
     -fx-font-size: 12px;
 }
 
 .settings-entry {
     -fx-background-color: transparent;
-    -fx-text-fill: #b9c4d4;
-    -fx-border-color: #2f3746;
+    -fx-text-fill: -np-text-muted;
+    -fx-border-color: -np-border-strong;
     -fx-border-radius: 8;
     -fx-background-radius: 8;
     -fx-padding: 9 14 9 14;
@@ -183,39 +255,73 @@
 }
 
 .settings-entry:hover {
-    -fx-border-color: #4f8cff;
-    -fx-text-fill: #e8ecf3;
+    -fx-border-color: -np-accent;
+    -fx-text-fill: -np-text;
 }
 
 .avatar {
-    -fx-background-color: linear-gradient(to bottom right, #4f8cff, #8b5cf6);
+    -fx-background-color: linear-gradient(to bottom right, -np-accent, -np-accent-2);
     -fx-background-radius: 999;
-    -fx-text-fill: #ffffff;
+    -fx-text-fill: -np-on-accent;
     -fx-font-size: 22px;
     -fx-font-weight: bold;
     -fx-alignment: center;
 }
 
+/* 正版身份：头像描一圈绿边，切换时有明确反馈 */
+.avatar-premium {
+    -fx-border-color: -np-success;
+    -fx-border-width: 2;
+    -fx-border-radius: 999;
+}
+
 .account-name {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 16px;
     -fx-font-weight: bold;
     -fx-padding: 4 0 0 0;
 }
 
+/* 「离线模式 · 名字」这行可点击改名 */
+.account-state-edit {
+    -fx-cursor: hand;
+}
+
+.account-state-edit:hover {
+    -fx-text-fill: -np-accent-text;
+    -fx-underline: true;
+}
+
+/* 铅笔（改名）按钮 */
+.account-edit-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: -np-text-muted;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-padding: 1 7 1 7;
+    -fx-font-size: 11px;
+    -fx-cursor: hand;
+}
+
+.account-edit-button:hover {
+    -fx-border-color: -np-accent;
+    -fx-text-fill: -np-accent-text;
+}
+
 .section-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 15px;
     -fx-font-weight: bold;
 }
 
 .section-hint {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
 .footnote {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
     -fx-font-size: 11px;
 }
 
@@ -224,14 +330,14 @@
 }
 
 .soft-divider > .line {
-    -fx-border-color: #232833 transparent transparent transparent;
+    -fx-border-color: -np-border transparent transparent transparent;
     -fx-border-width: 1 0 0 0;
 }
 
 .ghost-button {
     -fx-background-color: transparent;
-    -fx-text-fill: #b9c4d4;
-    -fx-border-color: #2f3746;
+    -fx-text-fill: -np-text-muted;
+    -fx-border-color: -np-border-strong;
     -fx-border-radius: 8;
     -fx-background-radius: 8;
     -fx-padding: 9 14 9 14;
@@ -239,8 +345,27 @@
 }
 
 .ghost-button:hover {
-    -fx-border-color: #4f8cff;
-    -fx-text-fill: #e8ecf3;
+    -fx-border-color: -np-accent;
+    -fx-text-fill: -np-text;
+}
+
+/* 主按钮（对话框确认之类） */
+.primary-button {
+    -fx-background-color: -np-accent;
+    -fx-text-fill: -np-on-accent;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 8;
+    -fx-padding: 9 22 9 22;
+    -fx-cursor: hand;
+}
+
+.primary-button:hover {
+    -fx-background-color: -np-accent-hover;
+}
+
+.primary-button:disabled {
+    -fx-opacity: 0.45;
 }
 
 .version-tag {
@@ -250,20 +375,20 @@
 }
 
 .badge-installed {
-    -fx-background-color: rgba(167, 139, 250, 0.18);
-    -fx-text-fill: #c4b5fd;
+    -fx-background-color: -np-accent-soft;
+    -fx-text-fill: -np-accent-text;
 }
 
 /* ===== 底部启动条 ===== */
 .launch-bar {
-    -fx-background-color: rgba(15, 18, 24, 0.82);
+    -fx-background-color: -np-panel;
     -fx-padding: 18 26 20 26;
-    -fx-border-color: rgba(255, 255, 255, 0.08) transparent transparent transparent;
+    -fx-border-color: -np-border transparent transparent transparent;
     -fx-border-width: 1 0 0 0;
 }
 
 .launch-status {
-    -fx-text-fill: #9aa4b4;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
@@ -272,12 +397,12 @@
 }
 
 .progress-bar > .track {
-    -fx-background-color: #232833;
+    -fx-background-color: -np-track;
     -fx-background-radius: 6;
 }
 
 .progress-bar > .bar {
-    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
+    -fx-background-color: linear-gradient(to right, -np-accent, -np-accent-2);
     -fx-background-radius: 6;
     -fx-background-insets: 0;
     -fx-padding: 4;
@@ -290,7 +415,7 @@
 }
 
 .scroll-bar .thumb {
-    -fx-background-color: #2f3746;
+    -fx-background-color: -np-scroll-thumb;
     -fx-background-radius: 6;
 }
 
@@ -314,39 +439,38 @@
     -fx-background-color: transparent;
 }
 
-
 /* ===== 折叠组（启动页 / 下载中心共用） ===== */
 .group {
     -fx-spacing: 0;
 }
 
 .group-header {
-    -fx-background-color: rgba(18, 22, 29, 0.92);
+    -fx-background-color: -np-card;
     -fx-background-radius: 11;
-    -fx-border-color: rgba(255, 255, 255, 0.09);
+    -fx-border-color: -np-border;
     -fx-border-radius: 11;
     -fx-padding: 11 16 11 16;
     -fx-cursor: hand;
 }
 
 .group-header:hover {
-    -fx-background-color: rgba(28, 35, 48, 0.92);
-    -fx-border-color: #3a4a63;
+    -fx-background-color: -np-card-3;
+    -fx-border-color: -np-border-strong;
 }
 
 .group-arrow {
-    -fx-text-fill: #8b95a6;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 13px;
 }
 
 .group-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 14px;
     -fx-font-weight: bold;
 }
 
 .group-count {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 11px;
 }
 
@@ -355,12 +479,12 @@
 }
 
 .info-key {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
 .info-value {
-    -fx-text-fill: #dbe4f2;
+    -fx-text-fill: -np-text;
     -fx-font-size: 12px;
 }
 
@@ -371,24 +495,33 @@
     -fx-font-size: 11px;
 }
 
+/* 正版：绿标签（切换成绿 = 明确的正版反馈） */
 .mode-tag-active {
-    -fx-background-color: rgba(34, 197, 94, 0.16);
-    -fx-text-fill: #4ade80;
+    -fx-background-color: -np-success-soft;
+    -fx-text-fill: -np-success-text;
+}
+
+/* 离线：强调色标签 */
+.mode-tag-offline {
+    -fx-background-color: -np-accent-soft;
+    -fx-text-fill: -np-accent-text;
 }
 
 .mode-tag-disabled {
-    -fx-background-color: rgba(148, 163, 184, 0.10);
-    -fx-text-fill: #5c6473;
+    -fx-background-color: -np-card-3;
+    -fx-text-fill: -np-text-dim;
 }
 
 .game-dir-value {
-    -fx-text-fill: #b9c4d4;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 11px;
 }
 
 /* ===== 下载中心 ===== */
 .download-center {
-    -fx-background-color: rgba(11, 14, 20, 0.97);
+    -fx-background-color: -np-bg;
+    /* 左边缘向外多铺 1px：消除与左栏交界处那条 1px 的背景图缝隙 */
+    -fx-background-insets: 0 0 0 -1;
     -fx-padding: 18 26 10 26;
 }
 
@@ -397,9 +530,9 @@
 }
 
 .back-button {
-    -fx-background-color: rgba(20, 24, 32, 0.85);
-    -fx-text-fill: #b9c4d4;
-    -fx-border-color: #2f3746;
+    -fx-background-color: -np-card;
+    -fx-text-fill: -np-text-muted;
+    -fx-border-color: -np-border-strong;
     -fx-border-radius: 8;
     -fx-background-radius: 8;
     -fx-padding: 7 14 7 12;
@@ -408,13 +541,15 @@
 }
 
 .back-button:hover {
-    -fx-border-color: #4f8cff;
-    -fx-text-fill: #e8ecf3;
+    -fx-border-color: -np-accent;
+    -fx-text-fill: -np-text;
 }
 
 .download-nav {
-    -fx-background-color: rgba(15, 18, 24, 0.72);
+    -fx-background-color: -np-card;
     -fx-background-radius: 12;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 12;
     -fx-padding: 16 12 16 16;
     -fx-spacing: 6;
     -fx-min-width: 176;
@@ -423,14 +558,14 @@
 }
 
 .nav-section-title {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
     -fx-font-size: 11px;
     -fx-padding: 6 0 2 4;
 }
 
 .nav-button {
     -fx-background-color: transparent;
-    -fx-text-fill: #b9c4d4;
+    -fx-text-fill: -np-text-muted;
     -fx-background-radius: 8;
     -fx-padding: 9 12 9 12;
     -fx-font-size: 13px;
@@ -438,18 +573,18 @@
 }
 
 .nav-button:hover {
-    -fx-background-color: rgba(79, 140, 255, 0.12);
-    -fx-text-fill: #e8ecf3;
+    -fx-background-color: -np-accent-softer;
+    -fx-text-fill: -np-text;
 }
 
 .nav-button-active {
-    -fx-background-color: rgba(79, 140, 255, 0.20);
-    -fx-text-fill: #9fc2ff;
+    -fx-background-color: -np-accent-soft;
+    -fx-text-fill: -np-accent-text;
     -fx-font-weight: bold;
 }
 
 .nav-button-placeholder {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
 }
 
 .download-level {
@@ -461,17 +596,17 @@
 }
 
 .latest-card {
-    -fx-background-color: rgba(22, 27, 36, 0.93);
+    -fx-background-color: -np-card;
     -fx-background-radius: 12;
-    -fx-border-color: rgba(255, 255, 255, 0.09);
+    -fx-border-color: -np-border;
     -fx-border-radius: 12;
     -fx-padding: 14 16 14 16;
     -fx-cursor: hand;
 }
 
 .latest-card:hover {
-    -fx-background-color: rgba(32, 40, 54, 0.95);
-    -fx-border-color: #4f8cff;
+    -fx-background-color: -np-card-3;
+    -fx-border-color: -np-accent;
 }
 
 .latest-card-empty {
@@ -479,7 +614,7 @@
     -fx-cursor: default;
 }
 
-/* 草方块占位图标：上半草绿、下半泥土 */
+/* 草方块占位图标：上半草绿、下半泥土（图标色固定，不跟主题） */
 .grass-block {
     -fx-background-color: linear-gradient(to bottom, #4ade80 0%, #4ade80 45%, #8d6e4f 45%, #8d6e4f 100%);
     -fx-background-radius: 7;
@@ -488,18 +623,18 @@
 }
 
 .latest-version-id {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 16px;
     -fx-font-weight: bold;
 }
 
 .latest-version-sub {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 11px;
 }
 
 .latest-chevron {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 16px;
 }
 
@@ -508,31 +643,31 @@
 }
 
 .download-row {
-    -fx-background-color: rgba(21, 26, 35, 0.88);
+    -fx-background-color: -np-card;
     -fx-background-radius: 9;
-    -fx-border-color: transparent;
+    -fx-border-color: -np-border;
     -fx-border-radius: 9;
     -fx-padding: 9 14 9 14;
     -fx-cursor: hand;
 }
 
 .download-row:hover {
-    -fx-background-color: rgba(30, 38, 51, 0.92);
-    -fx-border-color: #3a4a63;
+    -fx-background-color: -np-card-3;
+    -fx-border-color: -np-border-strong;
 }
 
 .download-row-id {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 13px;
 }
 
 .download-row-date {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
     -fx-font-size: 11px;
 }
 
 .row-chevron {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
     -fx-font-size: 14px;
 }
 
@@ -546,38 +681,38 @@
 }
 
 .config-version {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 20px;
     -fx-font-weight: bold;
 }
 
 .back-inline-button {
     -fx-background-color: transparent;
-    -fx-text-fill: #9fc2ff;
+    -fx-text-fill: -np-accent-text;
     -fx-padding: 4 8 4 4;
     -fx-font-size: 13px;
     -fx-cursor: hand;
 }
 
 .back-inline-button:hover {
-    -fx-text-fill: #dbe4f2;
+    -fx-text-fill: -np-text;
     -fx-underline: true;
 }
 
 .loader-row {
-    -fx-background-color: rgba(20, 25, 33, 0.86);
+    -fx-background-color: -np-card;
     -fx-background-radius: 11;
-    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-color: -np-border;
     -fx-border-radius: 11;
 }
 
 .loader-row:hover {
-    -fx-border-color: #3a4a63;
+    -fx-border-color: -np-border-strong;
 }
 
 .loader-row-static {
-    -fx-background-color: rgba(16, 20, 27, 0.92);
-    -fx-border-color: rgba(255, 255, 255, 0.06);
+    -fx-background-color: -np-card-2;
+    -fx-border-color: -np-border;
     -fx-padding: 14 16 14 16;
     -fx-cursor: default;
 }
@@ -588,13 +723,13 @@
 }
 
 .loader-name {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 14px;
     -fx-font-weight: bold;
 }
 
 .loader-subtitle {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 11px;
 }
 
@@ -603,28 +738,28 @@
 }
 
 .loader-status-loading {
-    -fx-text-fill: #f5b34b;
+    -fx-text-fill: -np-warn-text;
 }
 
 .loader-status-ready {
-    -fx-text-fill: #7fb0ff;
+    -fx-text-fill: -np-accent-text;
 }
 
 .loader-status-chosen {
-    -fx-text-fill: #4ade80;
+    -fx-text-fill: -np-success-text;
 }
 
 .loader-status-unavailable {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
 }
 
 /* Forge / NeoForge 当前不支持自动安装：灰色但能看清 */
 .loader-status-unsupported {
-    -fx-text-fill: #8b95a6;
+    -fx-text-fill: -np-text-muted;
 }
 
 .loader-chevron {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 14px;
 }
 
@@ -637,37 +772,38 @@
 
 .loader-version-list .list-cell {
     -fx-background-color: transparent;
+    -fx-text-fill: -np-text;
     -fx-padding: 6 10 6 10;
 }
 
 .loader-version-list .list-cell:filled:hover {
-    -fx-background-color: rgba(79, 140, 255, 0.12);
+    -fx-background-color: -np-accent-softer;
     -fx-background-radius: 8;
 }
 
 .loader-version-list .list-cell:filled:selected {
-    -fx-background-color: rgba(79, 140, 255, 0.24);
+    -fx-background-color: -np-accent-soft;
     -fx-background-radius: 8;
 }
 
 .loader-version-id {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 13px;
 }
 
 .badge-recommended {
-    -fx-background-color: rgba(34, 197, 94, 0.18);
-    -fx-text-fill: #4ade80;
+    -fx-background-color: -np-success-soft;
+    -fx-text-fill: -np-success-text;
 }
 
 .badge-test {
-    -fx-background-color: rgba(245, 158, 11, 0.16);
-    -fx-text-fill: #f5b34b;
+    -fx-background-color: -np-warn-soft;
+    -fx-text-fill: -np-warn-text;
 }
 
 .start-download-button {
-    -fx-background-color: linear-gradient(to right, #4f8cff, #8b5cf6);
-    -fx-text-fill: #ffffff;
+    -fx-background-color: linear-gradient(to right, -np-accent, -np-accent-2);
+    -fx-text-fill: -np-on-accent;
     -fx-font-size: 15px;
     -fx-font-weight: bold;
     -fx-background-radius: 10;
@@ -676,11 +812,11 @@
 }
 
 .start-download-button:hover {
-    -fx-background-color: linear-gradient(to right, #669dff, #9d74ff);
+    -fx-background-color: linear-gradient(to right, -np-accent-hover, -np-accent-2);
 }
 
 .start-download-button:pressed {
-    -fx-background-color: linear-gradient(to right, #3d78e6, #7a4ae0);
+    -fx-background-color: linear-gradient(to right, -np-accent-hover, -np-accent);
 }
 
 .start-download-button:disabled {
@@ -692,23 +828,23 @@
 }
 
 .download-status {
-    -fx-background-color: rgba(14, 17, 24, 0.55);
+    -fx-background-color: -np-card;
     -fx-background-radius: 14;
 }
 
 .download-status-text {
-    -fx-text-fill: #9aa4b4;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 13px;
 }
 
 .progress-indicator {
-    -fx-progress-color: #4f8cff;
+    -fx-progress-color: -np-accent;
 }
 
 /* 终止 / 取消按钮：任务进行中出现，游戏跑起来后变成「终止游戏」 */
 .terminate-button {
-    -fx-background-color: rgba(214, 69, 69, 0.88);
-    -fx-text-fill: #ffffff;
+    -fx-background-color: -np-danger;
+    -fx-text-fill: #FFFFFF;
     -fx-font-size: 13px;
     -fx-font-weight: bold;
     -fx-padding: 8 18;
@@ -717,13 +853,12 @@
 }
 
 .terminate-button:hover {
-    -fx-background-color: rgba(232, 82, 82, 0.98);
+    -fx-background-color: -np-danger-text;
 }
 
 .terminate-button:pressed {
-    -fx-background-color: rgba(180, 52, 52, 1);
+    -fx-opacity: 0.85;
 }
-
 
 /* ===== 下载中心滚动容器 ===== */
 .download-scroll {
@@ -741,7 +876,7 @@
 }
 
 .settings-backdrop {
-    -fx-background-color: rgba(6, 8, 12, 0.62);
+    -fx-background-color: -np-overlay;
 }
 
 .settings-scroll {
@@ -755,48 +890,53 @@
 }
 
 .settings-card {
-    -fx-background-color: rgba(20, 24, 32, 0.98);
+    -fx-background-color: -np-card;
     -fx-background-radius: 14;
-    -fx-border-color: rgba(255, 255, 255, 0.10);
+    -fx-border-color: -np-border;
     -fx-border-radius: 14;
     -fx-padding: 22 26 24 26;
 }
 
 .settings-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 18px;
     -fx-font-weight: bold;
 }
 
 .settings-section-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 13px;
     -fx-font-weight: bold;
 }
 
 .settings-value {
-    -fx-text-fill: #b9c4d4;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
 .settings-hint {
-    -fx-text-fill: #5c6473;
+    -fx-text-fill: -np-text-dim;
     -fx-font-size: 11px;
 }
 
 .settings-field {
-    -fx-background-color: rgba(14, 18, 24, 0.9);
-    -fx-text-fill: #e8ecf3;
-    -fx-prompt-text-fill: #5c6473;
+    -fx-background-color: -np-card-2;
+    -fx-text-fill: -np-text;
+    -fx-prompt-text-fill: -np-text-dim;
     -fx-background-radius: 8;
-    -fx-border-color: #2f3746;
+    -fx-border-color: -np-border-strong;
     -fx-border-radius: 8;
     -fx-padding: 8 10 8 10;
 }
 
+.settings-field:focused {
+    -fx-border-color: -np-accent;
+}
+
 /* ===== 版本设置页（整页覆盖右侧内容区） ===== */
 .version-settings-page {
-    -fx-background-color: rgba(11, 14, 20, 0.97);
+    -fx-background-color: -np-bg;
+    -fx-background-insets: 0 0 0 -1;
     -fx-padding: 18 26 12 26;
 }
 
@@ -805,7 +945,7 @@
 }
 
 .page-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 18px;
     -fx-font-weight: bold;
 }
@@ -815,15 +955,17 @@
 }
 
 .page-nav {
-    -fx-background-color: rgba(15, 18, 24, 0.72);
+    -fx-background-color: -np-card;
     -fx-background-radius: 12;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 12;
     -fx-padding: 12 10 12 10;
     -fx-spacing: 4;
 }
 
 .page-nav-button {
     -fx-background-color: transparent;
-    -fx-text-fill: #b9c4d4;
+    -fx-text-fill: -np-text-muted;
     -fx-background-radius: 8;
     -fx-padding: 9 12 9 12;
     -fx-font-size: 13px;
@@ -831,13 +973,13 @@
 }
 
 .page-nav-button:hover {
-    -fx-background-color: rgba(79, 140, 255, 0.12);
-    -fx-text-fill: #e8ecf3;
+    -fx-background-color: -np-accent-softer;
+    -fx-text-fill: -np-text;
 }
 
 .page-nav-button-active {
-    -fx-background-color: rgba(79, 140, 255, 0.20);
-    -fx-text-fill: #9fc2ff;
+    -fx-background-color: -np-accent-soft;
+    -fx-text-fill: -np-accent-text;
     -fx-font-weight: bold;
 }
 
@@ -856,130 +998,72 @@
 }
 
 .page-card {
-    -fx-background-color: rgba(20, 25, 33, 0.92);
+    -fx-background-color: -np-card;
     -fx-background-radius: 12;
-    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-color: -np-border;
     -fx-border-radius: 12;
     -fx-padding: 16 18 18 18;
 }
 
 .card-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 14px;
     -fx-font-weight: bold;
 }
 
 .page-placeholder {
-    -fx-background-color: rgba(20, 25, 33, 0.72);
+    -fx-background-color: -np-card-2;
     -fx-background-radius: 12;
-    -fx-border-color: rgba(255, 255, 255, 0.06);
+    -fx-border-color: -np-border;
     -fx-border-radius: 12;
     -fx-padding: 22;
 }
-/* ===== 左栏浅色主题：用户选了浅色底时，文字/边框自动转深色 ===== */
-.account-pane.light-sidebar .account-name {
-    -fx-text-fill: #10131a;
-}
 
-.account-pane.light-sidebar .section-hint {
-    -fx-text-fill: #3d4657;
-}
-
-.account-pane.light-sidebar .footnote {
-    -fx-text-fill: #4a5362;
-}
-
-.account-pane.light-sidebar .game-dir-value {
-    -fx-text-fill: #2f3846;
-}
-
-.account-pane.light-sidebar .mode-tag-disabled {
-    -fx-background-color: rgba(0, 0, 0, 0.08);
-    -fx-text-fill: #4a5362;
-}
-
-.account-pane.light-sidebar .mode-tag-active {
-    -fx-background-color: rgba(22, 163, 74, 0.18);
-    -fx-text-fill: #15803d;
-}
-
-.account-pane.light-sidebar .ghost-button,
-.account-pane.light-sidebar .settings-entry {
-    -fx-text-fill: #1b2433;
-    -fx-border-color: rgba(0, 0, 0, 0.32);
-}
-
-.account-pane.light-sidebar .ghost-button:hover,
-.account-pane.light-sidebar .settings-entry:hover {
-    -fx-text-fill: #0b0f16;
-    -fx-border-color: #33507f;
-}
-
-.account-pane.light-sidebar .version-option {
-    -fx-background-color: rgba(255, 255, 255, 0.45);
-    -fx-border-color: transparent;
-}
-
-.account-pane.light-sidebar .version-option:hover {
-    -fx-background-color: rgba(255, 255, 255, 0.75);
-    -fx-border-color: rgba(0, 0, 0, 0.30);
-}
-
-.account-pane.light-sidebar .version-option-selected {
-    -fx-background-color: rgba(255, 255, 255, 0.90);
-    -fx-border-color: #33507f;
-}
-
-.account-pane.light-sidebar .version-option-name {
-    -fx-text-fill: #10131a;
-}
-
-.account-pane.light-sidebar .version-option-check {
-    -fx-text-fill: #15803d;
-}
-
-.account-pane.light-sidebar .status-title {
-    -fx-text-fill: #10131a;
-}
-
-.account-pane.light-sidebar .status-version {
-    -fx-text-fill: #2d4a77;
-}
-
-.account-pane.light-sidebar .status-key {
-    -fx-text-fill: #4a5362;
-}
-
-.account-pane.light-sidebar .status-value {
-    -fx-text-fill: #1b2433;
-}
-
-.account-pane.light-sidebar .status-progress > .track {
-    -fx-background-color: rgba(0, 0, 0, 0.16);
-}
-
-/* ===== 主题颜色选择（设置面板） ===== */
-.theme-picker {
-    -fx-background-color: rgba(14, 18, 24, 0.9);
+/* ===== 主题选择（设置面板）：浅色/深色基础主题 + 强调色 ===== */
+.mode-button {
+    -fx-background-color: -np-card-2;
+    -fx-text-fill: -np-text-muted;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 8;
     -fx-background-radius: 8;
-    -fx-border-color: #2f3746;
+    -fx-padding: 6 16 6 16;
+    -fx-font-size: 12px;
+    -fx-cursor: hand;
+}
+
+.mode-button:hover {
+    -fx-border-color: -np-accent;
+    -fx-text-fill: -np-text;
+}
+
+.mode-button-active {
+    -fx-background-color: -np-accent-soft;
+    -fx-text-fill: -np-accent-text;
+    -fx-border-color: -np-accent;
+    -fx-font-weight: bold;
+}
+
+.theme-picker {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 8;
+    -fx-border-color: -np-border-strong;
     -fx-border-radius: 8;
     -fx-padding: 2 6 2 6;
     -fx-cursor: hand;
 }
 
 .theme-picker .label {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
 }
 
 .theme-picker .arrow {
-    -fx-background-color: #9aa4b4;
+    -fx-background-color: -np-text-muted;
 }
 
 .theme-swatch {
     -fx-background-radius: 7;
     -fx-border-radius: 7;
-    -fx-border-color: rgba(255, 255, 255, 0.22);
+    -fx-border-color: -np-border-strong;
     -fx-min-width: 36;
     -fx-min-height: 24;
     -fx-max-width: 36;
@@ -989,26 +1073,28 @@
 }
 
 .theme-swatch:hover {
-    -fx-border-color: #4f8cff;
+    -fx-border-color: -np-accent;
+    -fx-border-width: 2;
 }
+
 /* ===== 背景裁剪对话框：用户框选右侧背景要显示的区域 ===== */
 .crop-root {
-    -fx-background-color: #14181f;
+    -fx-background-color: -np-bg;
 }
 
 .crop-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 17px;
     -fx-font-weight: bold;
 }
 
 .crop-hint {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
 .crop-canvas-box {
-    -fx-background-color: #0d1016;
+    -fx-background-color: -np-code-bg;
     -fx-background-radius: 10;
 }
 
@@ -1017,19 +1103,19 @@
 }
 
 .crop-size {
-    -fx-text-fill: #dbe4f2;
+    -fx-text-fill: -np-text;
     -fx-font-size: 12px;
     -fx-min-width: 160;
 }
 
 .crop-warn {
-    -fx-text-fill: #f5b34b;
+    -fx-text-fill: -np-warn-text;
     -fx-font-size: 11px;
 }
 
 .crop-confirm {
-    -fx-background-color: #4f8cff;
-    -fx-text-fill: white;
+    -fx-background-color: -np-accent;
+    -fx-text-fill: -np-on-accent;
     -fx-font-size: 13px;
     -fx-font-weight: bold;
     -fx-background-radius: 8;
@@ -1038,12 +1124,13 @@
 }
 
 .crop-confirm:hover {
-    -fx-background-color: #6a9dff;
+    -fx-background-color: -np-accent-hover;
 }
+
 /* ===== 微软登录：左栏入口 + 登录对话框 ===== */
 .account-login-button {
-    -fx-background-color: #4f8cff;
-    -fx-text-fill: white;
+    -fx-background-color: -np-accent;
+    -fx-text-fill: -np-on-accent;
     -fx-font-size: 11px;
     -fx-font-weight: bold;
     -fx-background-radius: 6;
@@ -1052,82 +1139,83 @@
 }
 
 .account-login-button:hover {
-    -fx-background-color: #6a9dff;
+    -fx-background-color: -np-accent-hover;
 }
 
 .account-logout-button {
     -fx-background-color: transparent;
-    -fx-text-fill: #9aa4b4;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 11px;
     -fx-background-radius: 6;
-    -fx-border-color: #2f3746;
+    -fx-border-color: -np-border-strong;
     -fx-border-radius: 6;
     -fx-padding: 4 10 4 10;
     -fx-cursor: hand;
 }
 
 .account-logout-button:hover {
-    -fx-text-fill: #e8ecf3;
-    -fx-border-color: #4a5568;
+    -fx-text-fill: -np-text;
+    -fx-border-color: -np-accent;
 }
 
 .avatar-initial {
-    -fx-text-fill: white;
+    -fx-text-fill: -np-on-accent;
     -fx-font-size: 26px;
     -fx-font-weight: bold;
 }
 
 .login-root {
-    -fx-background-color: #14181f;
+    -fx-background-color: -np-card;
 }
 
 .login-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 19px;
     -fx-font-weight: bold;
 }
 
 .login-hint {
-    -fx-text-fill: #8a93a3;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
 .login-code {
-    -fx-text-fill: #dbe8ff;
+    -fx-text-fill: -np-accent-text;
     -fx-font-family: "Consolas", "Courier New", monospace;
     -fx-font-size: 30px;
     -fx-font-weight: bold;
-    -fx-background-color: #0d1016;
+    -fx-background-color: -np-code-bg;
     -fx-background-radius: 10;
-    -fx-border-color: #2f3746;
+    -fx-border-color: -np-border;
     -fx-border-radius: 10;
     -fx-padding: 12 18 12 18;
 }
 
 .login-status {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 13px;
 }
 
 .login-detail {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 11px;
 }
 
 .login-cancel-button {
-    -fx-background-color: #2a3140;
-    -fx-text-fill: #e8ecf3;
+    -fx-background-color: -np-card-3;
+    -fx-text-fill: -np-text;
     -fx-background-radius: 8;
     -fx-padding: 9 20 9 20;
     -fx-cursor: hand;
 }
 
 .login-cancel-button:hover {
-    -fx-background-color: #343d4e;
+    -fx-background-color: -np-card-2;
 }
+
 /* ===== 下载中心 · Mod 页 ===== */
 .nav-button-active-soft {
-    -fx-text-fill: #9fc2ff;
+    -fx-text-fill: -np-accent-text;
 }
 
 .mod-pane {
@@ -1139,9 +1227,9 @@
 }
 
 .mod-version-box {
-    -fx-background-color: #1a202b;
+    -fx-background-color: -np-card-2;
     -fx-background-radius: 8;
-    -fx-border-color: #2f3746;
+    -fx-border-color: -np-border-strong;
     -fx-border-radius: 8;
     -fx-padding: 2 6 2 6;
     -fx-cursor: hand;
@@ -1149,12 +1237,12 @@
 
 .mod-version-box .list-cell {
     -fx-background-color: transparent;
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 12px;
 }
 
 .mod-version-box .arrow {
-    -fx-background-color: #9aa4b4;
+    -fx-background-color: -np-text-muted;
 }
 
 .mod-results {
@@ -1173,12 +1261,12 @@
 }
 
 .mod-list .list-cell:filled:selected .mod-cell {
-    -fx-background-color: rgba(79, 140, 255, 0.18);
-    -fx-border-color: rgba(79, 140, 255, 0.55);
+    -fx-background-color: -np-accent-soft;
+    -fx-border-color: -np-accent-border;
 }
 
 .mod-list .list-cell:filled:hover .mod-cell {
-    -fx-background-color: rgba(255, 255, 255, 0.075);
+    -fx-background-color: -np-card-3;
 }
 
 .mod-list:focused {
@@ -1187,9 +1275,9 @@
 }
 
 .mod-cell {
-    -fx-background-color: rgba(22, 27, 36, 0.9);
+    -fx-background-color: -np-card;
     -fx-background-radius: 10;
-    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-color: -np-border;
     -fx-border-radius: 10;
     -fx-padding: 10 14 10 12;
 }
@@ -1200,32 +1288,32 @@
 
 .mod-icon-placeholder {
     -fx-background-radius: 8;
-    -fx-background-color: #2a3140;
+    -fx-background-color: -np-card-3;
 }
 
 .mod-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 14px;
     -fx-font-weight: bold;
 }
 
 .mod-meta {
-    -fx-text-fill: #8a93a3;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 11px;
 }
 
 .mod-desc {
-    -fx-text-fill: #b7c0cf;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
 .mod-arrow {
-    -fx-text-fill: #6d7787;
+    -fx-text-fill: -np-text-dim;
     -fx-font-size: 16px;
 }
 
 .mod-empty {
-    -fx-text-fill: #8a93a3;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 13px;
 }
 
@@ -1235,17 +1323,17 @@
 
 /* ===== 模组详情对话框 ===== */
 .mod-detail-root {
-    -fx-background-color: #14181f;
+    -fx-background-color: -np-card;
 }
 
 .mod-detail-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 19px;
     -fx-font-weight: bold;
 }
 
 .mod-detail-desc {
-    -fx-text-fill: #b7c0cf;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;
 }
 
@@ -1259,48 +1347,127 @@
 }
 
 .mod-detail-row {
-    -fx-background-color: rgba(22, 27, 36, 0.92);
+    -fx-background-color: -np-card-2;
     -fx-background-radius: 10;
-    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-color: -np-border;
     -fx-border-radius: 10;
     -fx-padding: 10 12 10 12;
 }
 
 .mod-detail-version {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 13px;
     -fx-font-weight: bold;
 }
+
+/* ===== 通用对话框（离线改名等）：无边框小窗口 ===== */
+.dialog-root {
+    -fx-background-color: -np-card;
+    -fx-background-radius: 12;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 12;
+    -fx-border-width: 1;
+}
+
+.dialog-card {
+    -fx-background-color: transparent;
+}
+
+.dialog-title {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 17px;
+    -fx-font-weight: bold;
+}
+
+.dialog-hint {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+}
+
+.dialog-warn {
+    -fx-text-fill: -np-warn-text;
+    -fx-background-color: -np-warn-soft;
+    -fx-background-radius: 8;
+    -fx-padding: 8 10 8 10;
+    -fx-font-size: 12px;
+}
+
+.dialog-error {
+    -fx-text-fill: -np-danger-text;
+    -fx-font-size: 12px;
+}
+
+.dialog-check {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 12px;
+}
+
+.dialog-check > .box {
+    -fx-background-color: -np-card-2;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 4;
+    -fx-background-radius: 4;
+}
+
+.dialog-check:selected > .box {
+    -fx-background-color: -np-accent;
+    -fx-border-color: -np-accent;
+}
+
+.dialog-check:selected > .box > .mark {
+    -fx-background-color: -np-on-accent;
+}
+
+.dialog-field {
+    -fx-background-color: -np-card-2;
+    -fx-text-fill: -np-text;
+    -fx-prompt-text-fill: -np-text-dim;
+    -fx-background-radius: 8;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 8;
+    -fx-padding: 9 12 9 12;
+    -fx-font-size: 14px;
+}
+
+.dialog-field:focused {
+    -fx-border-color: -np-accent;
+}
+
 /* ===== 无边框窗口外壳 ===== */
 .window-root {
     -fx-background-color: transparent;
 }
 
+/* 截图时给透明窗口垫一层底（预览脚本专用） */
+.preview-backdrop {
+    -fx-background-color: #1b2029;
+}
+
 .window-frame {
-    -fx-background-color: #0f1218;
+    -fx-background-color: -np-bg;
     -fx-background-radius: 12;
-    -fx-border-color: rgba(255, 255, 255, 0.10);
+    -fx-border-color: -np-border;
     -fx-border-radius: 12;
     -fx-border-width: 1;
 }
 
 /* ===== 自绘标题栏 ===== */
 .title-bar {
-    -fx-background-color: #0b0e14;
+    -fx-background-color: -np-titlebar;
     -fx-background-radius: 12 12 0 0;
-    -fx-border-color: transparent transparent rgba(255, 255, 255, 0.08) transparent;
+    -fx-border-color: transparent transparent -np-titlebar-border transparent;
     -fx-border-width: 0 0 1 0;
 }
 
 .title-bar-title {
-    -fx-text-fill: #cfd7e5;
+    -fx-text-fill: -np-titlebar-text;
     -fx-font-size: 12px;
     -fx-font-weight: bold;
 }
 
 .title-bar-button {
     -fx-background-color: transparent;
-    -fx-text-fill: #9aa4b4;
+    -fx-text-fill: -np-titlebar-text;
     -fx-min-width: 40;
     -fx-min-height: 28;
     -fx-max-width: 40;
@@ -1311,13 +1478,14 @@
 }
 
 .title-bar-button:hover {
-    -fx-background-color: rgba(255, 255, 255, 0.10);
-    -fx-text-fill: #ffffff;
+    -fx-background-color: -np-border;
+    -fx-text-fill: -np-text;
 }
 
+/* 关闭按钮悬停在两套主题里都是红色 */
 .title-bar-close:hover {
-    -fx-background-color: #e0453e;
-    -fx-text-fill: white;
+    -fx-background-color: #E0453E;
+    -fx-text-fill: #FFFFFF;
 }
 
 /* ===== 空指针彩蛋对话框 ===== */
@@ -1330,45 +1498,45 @@
 }
 
 .egg-crash {
-    -fx-background-color: #170f12;
-    -fx-border-color: #5a2028;
+    -fx-background-color: -np-egg-bg;
+    -fx-border-color: -np-egg-border;
     -fx-border-radius: 14;
     -fx-border-width: 1;
 }
 
 .egg-title {
-    -fx-text-fill: #ff6b6b;
+    -fx-text-fill: -np-egg-title;
     -fx-font-family: "Consolas", "Courier New", monospace;
     -fx-font-size: 16px;
     -fx-font-weight: bold;
 }
 
 .egg-trace {
-    -fx-text-fill: #c98b8b;
+    -fx-text-fill: -np-egg-trace;
     -fx-font-family: "Consolas", "Courier New", monospace;
     -fx-font-size: 12px;
 }
 
 .egg-signature {
-    -fx-text-fill: #7b8494;
+    -fx-text-fill: -np-text-dim;
     -fx-font-family: "Consolas", "Courier New", monospace;
     -fx-font-size: 12px;
 }
 
 .egg-joke {
-    -fx-background-color: #14181f;
-    -fx-border-color: rgba(255, 255, 255, 0.10);
+    -fx-background-color: -np-card;
+    -fx-border-color: -np-border;
     -fx-border-radius: 14;
     -fx-border-width: 1;
 }
 
 .egg-joke-title {
-    -fx-text-fill: #e8ecf3;
+    -fx-text-fill: -np-text;
     -fx-font-size: 30px;
     -fx-font-weight: bold;
 }
 
 .egg-joke-body {
-    -fx-text-fill: #c7d0de;
+    -fx-text-fill: -np-text-muted;
     -fx-font-size: 18px;
 }

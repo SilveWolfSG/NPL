@@ -245,24 +245,45 @@ public final class LauncherService implements AutoCloseable {
         return launch(installed, AccountInfo.offline(username), maxMemoryMb);
     }
 
+    public Process launch(Installer.Installed installed, AccountInfo account, int maxMemoryMb) throws IOException {
+        return launch(installed, account, maxMemoryMb, null);
+    }
+
     /**
      * 启动游戏：按版本 JSON 声明的 javaVersion.majorVersion 自动挑选合适的 JRE。
-     * 找不到满足要求的运行时会抛 IOException，调用方应把消息展示给用户。
+     * 本机没有满足要求的 JRE 时会**自动下载**一个 Temurin 到 ~/.nullpointer/jre/。
      */
-    public Process launch(Installer.Installed installed, AccountInfo account, int maxMemoryMb) throws IOException {
+    public Process launch(Installer.Installed installed, AccountInfo account, int maxMemoryMb,
+                          Listener listener) throws IOException {
+        Listener cb = listener == null ? NOOP : listener;
         int required = installed.version().javaVersion == null
                 ? -1
                 : installed.version().javaVersion.majorVersion;
 
         JavaRuntimeResolver.JavaRuntime runtime = JavaRuntimeResolver.select(required);
         if (runtime == null) {
-            String available = availableRuntimes().stream()
-                    .map(r -> "Java " + r.majorVersion())
-                    .reduce((a, b) -> a + ", " + b)
-                    .orElse("无");
-            throw new IOException("该版本需要 Java " + required
-                    + "，但本机只找到: " + available + "。请安装对应版本的 Java，"
-                    + "或用 -Dylauncher.javaDirs=<JRE目录> 指定");
+            if (required <= 0) {
+                throw new IOException("无法确定该版本需要的 Java 版本，且本机没有可用的 Java");
+            }
+            cb.onStage("java", "本机缺少 Java " + required + "，正在自动下载…");
+            try {
+                Path javaExe = com.yjx.launcher.env.JreDownloader.download(required, (stage, done, total) -> {
+                    cb.onStage("java", stage);
+                    if (total > 0) {
+                        cb.onProgress((int) Math.min(Integer.MAX_VALUE, done),
+                                (int) Math.min(Integer.MAX_VALUE, total), "Java " + required + " 运行时");
+                    }
+                });
+                runtime = new JavaRuntimeResolver.JavaRuntime(javaExe, required, "Temurin " + required + "（自动下载）");
+            } catch (Exception e) {
+                String available = availableRuntimes().stream()
+                        .map(r -> "Java " + r.majorVersion())
+                        .reduce((a, b) -> a + ", " + b)
+                        .orElse("无");
+                throw new IOException("该版本需要 Java " + required + "，本机只有 " + available
+                        + "，自动下载也失败了：" + e.getMessage()
+                        + "。可以手动装一个 Java " + required + " 后重试", e);
+            }
         }
 
         LaunchBuilder builder = new LaunchBuilder(paths);

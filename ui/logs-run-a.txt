@@ -1,0 +1,53 @@
+﻿gradle : Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dy
+launcher.preview.out=D:\MC���������\ui -Dylauncher.preview.theme=all
+所在位置 行:9 字符: 1
++ gradle :ui:run --console=plain 2>&1 | Out-File -Encoding utf8 D:\MC启动 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Picked up JAVA_...eview.theme=all:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+> Task :ui:processResources UP-TO-DATE
+> Task :core:compileJava UP-TO-DATE
+> Task :core:processResources NO-SOURCE
+> Task :core:classes UP-TO-DATE
+> Task :core:jar UP-TO-DATE
+> Task :ui:compileJava UP-TO-DATE
+> Task :ui:classes UP-TO-DATE
+
+> Task :ui:run
+Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dylauncher.
+preview.out=D:\MC����������\ui -Dylauncher.preview.theme=all
+[preview] ==== 启动状态 ====
+[preview] 配置 themeMode=light，themeColor=null（旧键已迁移为强调色）
+[preview] 界面主题=LIGHT / 强调色 #2F6BE4
+[preview] 离线用户名=YJX，下次启动身份=离线 · YJX
+[preview] 已保存 D:\MC启动器开发\ui\preview-theme-picker.png
+[preview] 浅色：界面=LIGHT，配置 themeMode=light
+[preview] 已保存 D:\MC启动器开发\ui\preview-light.png
+[preview] 已保存 D:\MC启动器开发\ui\preview-light-version-settings.png
+[preview] 已保存 D:\MC启动器开发\ui\preview-light-download.png
+[preview] 浅色页面截图完成（版本设置 / 下载中心）
+[preview] 已保存 D:\MC启动器开发\ui\preview-login-light.png
+[preview] 已保存 D:\MC启动器开发\ui\preview-egg-light.png
+[preview] ==== 离线改名 ====
+[preview] 点左栏铅笔入口打开改名对话框（当前 YJX）
+[preview] 对话框已打开：输入框=YJX，保存按钮禁用=true
+[preview] 非法输入 "Y" → 用户名长度需为 3~16 个字符（当前 1 个）
+[preview] 已保存 D:\MC启动器开发\ui\preview-rename-invalid.png
+[preview] 合法输入 "YJX_Alex"：保存按钮禁用=false
+[preview] 对话框里的换身份警告：修改离线用户名会变成另一个玩家身份，原存档进度不会继承。
+[preview] 已保存 D:\MC启动器开发\ui\preview-rename.png
+[preview] 改名后：离线用户名=YJX_Alex，账号区=YJX_Alex，启动区=离线身份 · YJX_Alex，配置 offlineUsername=YJX_Alex
+[preview] ==== 正版 / 离线热切换 ====
+[preview] 切换前：账号区正版=false，下次启动身份=离线 · YJX_Alex
+[preview] 登录后：账号区正版=true，账号名=Steve，启动区=正版身份 · Steve，下次启动身份=正版 · Steve
+[preview] 已保存 D:\MC启动器开发\ui\preview-account-switch.png
+[preview] 登出后：账号区正版=false，账号名=YJX_Alex，启动区=离线身份 · YJX_Alex，下次启动身份=离线 · YJX_Alex，account.json 还在=false
+[preview] 已保存 D:\MC启动器开发\ui\preview-account-offline.png
+[preview] 深色：界面=DARK，配置 themeMode=dark，强调色=#8B6BFF
+[preview] 已保存 D:\MC启动器开发\ui\preview-dark.png
+[preview] 已保存 D:\MC启动器开发\ui\preview-rename-dark.png
+[preview] 三项目验证完成，退出（当前持久化：themeMode=dark，offlineUsername=YJX_Alex）
+
+BUILD SUCCESSFUL in 24s
+5 actionable tasks: 1 executed, 4 up-to-date

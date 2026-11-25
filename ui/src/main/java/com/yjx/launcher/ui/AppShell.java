@@ -9,10 +9,12 @@ import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.background.BackgroundManager;
 import com.yjx.launcher.ui.background.BackgroundView;
 import com.yjx.launcher.ui.config.LauncherTheme;
+import com.yjx.launcher.ui.config.UiTheme;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
 import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.LaunchBar;
+import com.yjx.launcher.ui.view.RenameDialog;
 import com.yjx.launcher.ui.view.SettingsOverlay;
 import com.yjx.launcher.ui.view.VersionSettingsPage;
 import javafx.beans.property.BooleanProperty;
@@ -51,11 +53,13 @@ public final class AppShell extends StackPane {
     private final BooleanProperty busyAll = new SimpleBooleanProperty(false);
 
     private Color themeColor = LauncherTheme.DEFAULT_COLOR;
+    private LauncherTheme.Mode themeMode = LauncherTheme.DEFAULT_MODE;
     private BackgroundManager backgroundManager;
     private List<LauncherService.InstalledVersion> installed = List.of();
     private LauncherService.InstalledVersion selected;
     private String pendingSelectId;
     private LoginDialog loginDialog;
+    private RenameDialog renameDialog;
 
     public AppShell(LaunchController controller, AccountPane account) {
         this.controller = controller;
@@ -112,6 +116,7 @@ public final class AppShell extends StackPane {
         account.setOnLogin(this::startMicrosoftLogin);
         account.setOnLogout(this::logoutMicrosoft);
         account.setOnEasterEgg(this::showEasterEgg);
+        account.setOnEditOfflineUsername(this::openRenameDialog);
         controller.loadSavedAccount(this::restoreSavedAccount);
 
         // ===== 设置浮层 =====
@@ -122,10 +127,15 @@ public final class AppShell extends StackPane {
         settings.setGameDir(controller.gameDir().toString());
         settings.setMemoryMb(controller.memoryMb());
 
-        // 主题色：启动时读配置应用到左栏（没有配置就用默认深灰）
-        settings.setOnThemeColorChanged(this::onThemeChosen);
+        // 主题：基础主题（浅色 / 深色）+ 强调色，启动时读配置（旧 themeColor 自动迁移）
+        LauncherConfig.migrateTheme();
+        LauncherTheme.Mode savedMode = LauncherConfig.resolveThemeMode();
+        Color savedAccent = LauncherConfig.resolveAccent(savedMode);
+        UiTheme.set(savedMode, savedAccent);
+        settings.setOnThemeModeChanged(this::onThemeModeChosen);
+        settings.setOnThemeColorChanged(this::onAccentChosen);
         settings.setOnResetTheme(this::onThemeReset);
-        applyTheme(LauncherTheme.fromHex(LauncherConfig.themeColor()));
+        applyTheme(savedMode, savedAccent);
 
         showHome();
         updateBusy();
@@ -262,27 +272,72 @@ public final class AppShell extends StackPane {
         updateBottomBar();
     }
 
-    // ===== 主题颜色 =====
+    // ===== 主题 =====
 
-    /** 应用左栏主题色（只改界面，不写配置）。 */
-    public void applyTheme(Color color) {
-        themeColor = color == null ? LauncherTheme.DEFAULT_COLOR : color;
-        account.applyTheme(themeColor);
-        settings.setThemeColor(themeColor);
+    /** 应用主题（基础主题 + 强调色），只改界面、不写配置；立刻生效。 */
+    public void applyTheme(LauncherTheme.Mode mode, Color accent) {
+        themeMode = mode == null ? LauncherTheme.DEFAULT_MODE : mode;
+        themeColor = accent == null ? LauncherTheme.accentFor(themeMode) : accent;
+        UiTheme.set(themeMode, themeColor);
+        settings.setTheme(themeMode, themeColor);
     }
 
+    /** 兼容旧入口（预览 / 外部脚本）：只给强调色，基础主题不变。 */
+    public void applyTheme(Color accent) {
+        applyTheme(themeMode, accent);
+    }
+
+    /** 当前强调色（旧字段名保留，预览脚本会打印它）。 */
     public Color themeColor() {
         return themeColor;
     }
 
-    private void onThemeChosen(Color color) {
-        applyTheme(color);
+    /** 当前基础主题。 */
+    public LauncherTheme.Mode themeMode() {
+        return themeMode;
+    }
+
+    private void onThemeModeChosen(LauncherTheme.Mode mode) {
+        applyTheme(mode, themeColor);
+        LauncherConfig.saveThemeMode(themeMode.key());
+        account.setHint("已切到" + (themeMode.isLight() ? "浅色主题" : "深色主题") + "（下次启动保持）");
+    }
+
+    private void onAccentChosen(Color accent) {
+        applyTheme(themeMode, accent);
         LauncherConfig.saveThemeColor(LauncherTheme.toHex(themeColor));
     }
 
     private void onThemeReset() {
-        applyTheme(LauncherTheme.DEFAULT_COLOR);
+        applyTheme(themeMode, LauncherTheme.accentFor(themeMode));
         LauncherConfig.clearThemeColor();
+    }
+
+    // ===== 离线用户名 =====
+
+    /** 打开改名对话框（铅笔 / 点「离线模式 · xxx」都走这里）。 */
+    public RenameDialog openRenameDialog() {
+        if (renameDialog != null && renameDialog.stage().isShowing()) {
+            return renameDialog;
+        }
+        renameDialog = new RenameDialog(window(), controller.username(), this::applyOfflineUsername);
+        renameDialog.show();
+        return renameDialog;
+    }
+
+    /**
+     * 保存新的离线用户名：写配置 + 立刻刷新账号区和启动区。
+     *
+     * <p>离线 UUID 是按名字算的，所以这里只改名字，不改已安装版本 / 存档；
+     * 提示里说明「下次启动游戏即用新名字」。</p>
+     */
+    public void applyOfflineUsername(String name) {
+        controller.setOfflineUsername(name);
+        LauncherConfig.saveOfflineUsername(controller.username());
+        if (!account.isMicrosoftLoggedIn()) {
+            account.setOfflineUser(controller.username());
+        }
+        account.setHint("离线用户名已改为 " + controller.username() + "（下次启动游戏即用新名字）");
     }
 
     // ===== 微软正版登录 =====
@@ -330,8 +385,10 @@ public final class AppShell extends StackPane {
             }
         };
         loginDialog = new LoginDialog(window(), flow, saved -> {
+            // 热切换：登录成功后左栏立刻变正版身份；LaunchController 下次启动会重新读
+            // account.json（resolveAccount 没有缓存），所以不用重启就能用正版启动。
             account.setMicrosoftAccount(saved);
-            account.setHint("已登录正版：" + saved.username());
+            account.setHint("已登录正版：" + saved.username() + "，下次启动游戏立即使用正版身份");
         });
         loginDialog.show();
     }
@@ -340,7 +397,8 @@ public final class AppShell extends StackPane {
     private void logoutMicrosoft() {
         controller.logout();
         account.setOfflineUser(controller.username());
-        account.setHint("已退出正版登录，当前使用离线身份");
+        account.setHint("已退出正版登录，当前离线身份 " + controller.username()
+                + "（下次启动游戏立即用离线身份）");
     }
 
     private void saveMicrosoftClientId(String clientId) {
@@ -475,5 +533,15 @@ public final class AppShell extends StackPane {
 
     public int memoryMb() {
         return controller.memoryMb();
+    }
+
+    /** 下一次启动会用的账号身份（预览脚本验证热切换用）。 */
+    public String pendingIdentity() {
+        return controller.pendingIdentity();
+    }
+
+    /** 当前离线用户名。 */
+    public String offlineUsername() {
+        return controller.username();
     }
 }

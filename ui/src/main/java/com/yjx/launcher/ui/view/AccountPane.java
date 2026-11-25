@@ -2,7 +2,6 @@ package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.auth.AccountInfo;
-import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.LaunchController;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
@@ -21,7 +20,6 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
-import javafx.scene.paint.Color;
 
 import java.util.List;
 import java.util.function.Consumer;
@@ -47,6 +45,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private final Label offlineTag = new Label("离线");
     private final Button loginButton = new Button("正版登录");
     private final Button logoutButton = new Button("退出登录");
+    private final Button editOfflineButton = new Button("✎");
     private final Label avatarInitial = new Label("Y");
     private final StackPane avatar = new StackPane(avatarInitial);
     private boolean microsoft;
@@ -57,6 +56,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     // ===== 启动区：默认视图 =====
     private final Label launchTitle = new Label("启动游戏");
     private final Label launchVersion = new Label("未选择版本");
+    /** 启动按钮下面那行身份提示：改动/切换账号后立刻反映在启动区。 */
+    private final Label launchIdentity = new Label("离线身份 · Player");
     private final Button launchButton = new Button();
     private final Button pickVersionButton = new Button("版本选择");
     private final Button versionSettingsButton = new Button("版本设置");
@@ -106,6 +107,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     };
     private Runnable onEasterEgg = () -> {
     };
+    private Runnable onEditOfflineUsername = () -> {
+    };
     private int avatarClicks;
     private long lastAvatarClickAt;
 
@@ -144,6 +147,24 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         name.getStyleClass().add("account-name");
         state.getStyleClass().add("section-hint");
         state.setWrapText(true);
+        state.setMaxWidth(250);
+        state.getStyleClass().add("account-state-edit");
+        state.setTooltip(new Tooltip("点这里可以改离线用户名"));
+        state.setOnMouseClicked(e -> {
+            if (!microsoft) {
+                onEditOfflineUsername.run();
+            }
+        });
+
+        // 离线改名入口：铅笔按钮（正版登录时隐藏，改名没有意义）
+        editOfflineButton.getStyleClass().add("account-edit-button");
+        editOfflineButton.setTooltip(new Tooltip("修改离线用户名"));
+        editOfflineButton.setFocusTraversable(false);
+        editOfflineButton.setOnAction(e -> onEditOfflineUsername.run());
+        Region stateSpacer = new Region();
+        HBox.setHgrow(stateSpacer, Priority.ALWAYS);
+        HBox stateRow = new HBox(6, state, stateSpacer, editOfflineButton);
+        stateRow.setAlignment(Pos.CENTER_LEFT);
 
         buildLaunchBox();
         buildStatusBox();
@@ -188,7 +209,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
         getChildren().addAll(
                 modeRow,
-                avatar, name, state,
+                avatar, name, stateRow,
                 divider,
                 launchArea,
                 versionScroll,
@@ -213,6 +234,11 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         launchButton.setGraphic(new VBox(4, launchTitle, launchVersion));
         launchButton.setOnAction(e -> onLaunchRequested.run());
 
+        // 启动区也显示当前身份，改名 / 登录 / 登出后这里立刻变
+        launchIdentity.getStyleClass().add("launch-main-identity");
+        launchIdentity.setMaxWidth(Double.MAX_VALUE);
+        launchIdentity.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+
         pickVersionButton.getStyleClass().add("ghost-button");
         pickVersionButton.setMaxWidth(Double.MAX_VALUE);
         pickVersionButton.setOnAction(e -> toggleVersionList());
@@ -226,7 +252,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         HBox.setHgrow(pickVersionButton, Priority.ALWAYS);
         HBox.setHgrow(versionSettingsButton, Priority.ALWAYS);
 
-        launchBox.getChildren().addAll(launchButton, buttonsRow);
+        launchBox.getChildren().addAll(launchButton, launchIdentity, buttonsRow);
         launchBox.getStyleClass().add("launch-box");
     }
 
@@ -277,15 +303,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     // ===== 主题 =====
 
-    /** 应用左栏主题色（纯色不透明）；浅色底自动切深色文字，保证任何选色下都看得清。 */
-    public void applyTheme(Color color) {
-        Color target = color == null ? LauncherTheme.DEFAULT_COLOR : color;
-        setStyle("-fx-background-color: " + LauncherTheme.toHex(target) + ";");
-        getStyleClass().remove("light-sidebar");
-        if (LauncherTheme.prefersDarkText(target)) {
-            getStyleClass().add("light-sidebar");
-        }
-    }
+    // 左栏配色完全由 -np-panel / -np-text 等 CSS 变量决定（见 UiTheme），
+    // 这里不再设内联底色，否则换主题时会盖掉全局变量。
 
     // ===== 外部接线 =====
 
@@ -318,8 +337,18 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         name.setText(accountName);
         avatarInitial.setText(initialOf(accountName));
         state.setText(microsoft ? "正版账号 · Microsoft" : "离线模式 · " + accountName);
-        setTagActive(premiumTag, microsoft);
-        setTagActive(offlineTag, !microsoft);
+        launchIdentity.setText(microsoft
+                ? "正版身份 · " + accountName
+                : "离线身份 · " + accountName);
+        setTag(premiumTag, microsoft ? "mode-tag-active" : "mode-tag-disabled");
+        setTag(offlineTag, microsoft ? "mode-tag-disabled" : "mode-tag-offline");
+        avatar.getStyleClass().remove("avatar-premium");
+        if (microsoft) {
+            avatar.getStyleClass().add("avatar-premium");
+        }
+        // 正版登录时改名没有意义（身份来自账号），把入口收起来
+        editOfflineButton.setVisible(!microsoft);
+        editOfflineButton.setManaged(!microsoft);
         loginButton.setVisible(!microsoft);
         loginButton.setManaged(!microsoft);
         logoutButton.setVisible(microsoft);
@@ -327,9 +356,10 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         refreshControls();
     }
 
-    private static void setTagActive(Label tag, boolean active) {
-        tag.getStyleClass().removeAll("mode-tag-active", "mode-tag-disabled");
-        tag.getStyleClass().add(active ? "mode-tag-active" : "mode-tag-disabled");
+    /** 切换身份标签的样式类（active = 正版绿；offline = 强调色；disabled = 灰）。 */
+    private static void setTag(Label tag, String activeClass) {
+        tag.getStyleClass().removeAll("mode-tag-active", "mode-tag-offline", "mode-tag-disabled");
+        tag.getStyleClass().add(activeClass);
     }
 
     private static String initialOf(String value) {
@@ -353,6 +383,32 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     public void setOnEasterEgg(Runnable action) {
         this.onEasterEgg = action == null ? () -> {
         } : action;
+    }
+
+    /** 点铅笔 / 点「离线模式 · xxx」的改名回调。 */
+    public void setOnEditOfflineUsername(Runnable action) {
+        this.onEditOfflineUsername = action == null ? () -> {
+        } : action;
+    }
+
+    /** 当前身份文字（预览脚本断言用）：正版 / 离线 + 名字。 */
+    public String identityText() {
+        return launchIdentity.getText();
+    }
+
+    /** 点一下改名入口（预览脚本用真实控件路径，而不是直接调外层）。 */
+    public void fireEditOfflineUsername() {
+        editOfflineButton.fire();
+    }
+
+    /** 点一下「正版登录」（预览脚本用）。 */
+    public void fireLogin() {
+        loginButton.fire();
+    }
+
+    /** 点一下「退出登录」（预览脚本用；真实点击同一路径）。 */
+    public void fireLogout() {
+        logoutButton.fire();
     }
 
     /** 计数规则：两次点击间隔超过 800ms 重新计数，满 7 次触发一次。 */
@@ -585,6 +641,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         versionSettingsButton.setDisable(blocked || selected == null);
         loginButton.setDisable(blocked);
         logoutButton.setDisable(blocked);
+        editOfflineButton.setDisable(blocked);
     }
 
     private void rebuildOptions() {

@@ -88,6 +88,8 @@ public final class LoginDialog {
             scene.getStylesheets().add(css.toExternalForm());
         }
         stage.setScene(scene);
+        // 主题变量跟随全局（浅色 / 深色都能跟主窗口一致）
+        com.yjx.launcher.ui.config.UiTheme.decorate(scene.getRoot());
 
         // 没有系统标题栏：拖标题那行移动窗口
         titleLabel.setOnMousePressed(e -> {

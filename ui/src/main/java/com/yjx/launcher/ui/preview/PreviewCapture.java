@@ -2,6 +2,7 @@ package com.yjx.launcher.ui.preview;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.AccountStore;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.loader.LoaderType;
@@ -10,11 +11,15 @@ import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.ModDetailDialog;
 import com.yjx.launcher.ui.view.ModDownloadPane;
+import com.yjx.launcher.ui.view.RenameDialog;
 import com.yjx.launcher.ui.background.BackgroundCropDialog;
 import com.yjx.launcher.ui.background.BackgroundStore;
 import com.yjx.launcher.ui.config.LauncherConfig;
+import com.yjx.launcher.ui.config.LauncherTheme;
+import com.yjx.launcher.ui.config.UiTheme;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.scene.SnapshotParameters;
 import javafx.scene.image.Image;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
@@ -93,7 +98,7 @@ public final class PreviewCapture {
             log("窗口尺寸: " + Math.round(stage.getWidth()) + "x" + Math.round(stage.getHeight())
                     + "，最大化=" + stage.isMaximized() + "，标题=" + stage.getTitle());
             // 窗口本身是透明的（圆角 + 阴影），截图时垫一层深色底，否则透明区域在 PNG 里看不出来
-            stage.getScene().getRoot().setStyle("-fx-background-color: #1b2029;");
+            stage.getScene().getRoot().getStyleClass().add("preview-backdrop");
             snapshot(stage, dir.resolve("preview-borderless.png"));
 
             verifyResize(stage);
@@ -195,7 +200,7 @@ public final class PreviewCapture {
     }
     private static void showChromeEgg(Stage stage, AppShell shell, Path dir) {
         EasterEggDialog dialog = shell.showEasterEgg();
-        dialog.stage().getScene().getRoot().setStyle("-fx-background-color: #1b2029;");
+        dialog.stage().getScene().getRoot().getStyleClass().add("preview-backdrop");
         after(900, () -> {
             log("彩蛋第一段状态（崩溃）");
             snapshot(dialog.stage(), dir.resolve("preview-egg-1.png"));
@@ -662,26 +667,277 @@ public final class PreviewCapture {
         pause.play();
     }
 
+    /**
+     * 本次三项 UI 改造的验证模式：
+     * <ul>
+     *   <li>{@code -Dylauncher.preview.theme=all}：浅色主界面 → 深色主界面 → 离线改名对话框
+     *       → 正版/离线切换，并留下「改名 + 深色主题」的持久化状态；</li>
+     *   <li>{@code -Dylauncher.preview.theme=verify}：重启后检查上一步的状态是否还在
+     *       （名字、主题），再切回浅色并清理测试状态。</li>
+     * </ul>
+     */
+    public static boolean themeEnabled() {
+        String value = System.getProperty("ylauncher.preview.theme");
+        return enabled() && value != null && !value.isBlank();
+    }
+
+    private static boolean themeVerifyOnly() {
+        return "verify".equalsIgnoreCase(System.getProperty("ylauncher.preview.theme"));
+    }
+
+    public static void runThemePreview(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        if (themeVerifyOnly()) {
+            verifyAfterRestart(stage, shell, dir);
+            return;
+        }
+        after(2600, () -> {
+            log("==== 启动状态 ====");
+            log("配置 themeMode=" + LauncherConfig.themeModeKey()
+                    + "，themeColor=" + LauncherConfig.themeColor()
+                    + "（旧键已迁移为强调色）");
+            log("界面主题=" + UiTheme.mode() + " / 强调色 " + LauncherTheme.toHex(UiTheme.accent()));
+            log("离线用户名=" + shell.offlineUsername() + "，下次启动身份=" + shell.pendingIdentity());
+
+            // ---- 1) 浅色主题（默认主题） ----
+            shell.openSettings();
+            shell.settingsOverlay().selectThemeMode(LauncherTheme.Mode.LIGHT);
+            shell.settingsOverlay().selectAccent(LauncherTheme.accentFor(LauncherTheme.Mode.LIGHT));
+            after(700, () -> {
+                snapshot(stage, dir.resolve("preview-theme-picker.png"));
+                shell.closeSettings();
+                after(600, () -> {
+                    log("浅色：界面=" + UiTheme.mode()
+                            + "，配置 themeMode=" + LauncherConfig.themeModeKey());
+                    snapshot(stage, dir.resolve("preview-light.png"));
+                    // 浅色下右侧页面 / 各种对话框也要协调
+                    after(300, () -> lightPagesFlow(stage, shell, dir,
+                            () -> lightDialogsFlow(stage, shell, dir,
+                                    () -> renameFlow(stage, shell, dir))));
+                });
+            });
+        });
+    }
+
+    /** 浅色主题下的版本设置页 + 下载中心（卡片 / 按钮 / 行都要看得清）。 */
+    private static void lightPagesFlow(Stage stage, AppShell shell, Path dir, Runnable next) {
+        shell.openVersionSettings();
+        after(900, () -> {
+            snapshot(stage, dir.resolve("preview-light-version-settings.png"));
+            shell.showHome();
+            shell.showDownload();
+            await(() -> shell.downloadCenter().loadedProperty().get(), 20_000,
+                    "浅色下载中心的版本清单", () -> after(700, () -> {
+                        snapshot(stage, dir.resolve("preview-light-download.png"));
+                        log("浅色页面截图完成（版本设置 / 下载中心）");
+                        shell.showHome();
+                        after(300, next);
+                    }));
+        });
+    }
+
+    /** 浅色主题下的登录对话框 + 空指针彩蛋（对话框跟随主题）。 */
+    private static void lightDialogsFlow(Stage stage, AppShell shell, Path dir, Runnable next) {
+        MicrosoftAuth.DeviceCode fakeCode = new MicrosoftAuth.DeviceCode(
+                "ABCD-1234", "preview-device-code", "https://microsoft.com/link", 900, 5);
+        LoginDialog login = new LoginDialog(stage, new LoginDialog.Flow() {
+            @Override
+            public MicrosoftAuth.DeviceCode requestDeviceCode() {
+                return fakeCode;
+            }
+
+            @Override
+            public MicrosoftAuth.PollResult poll(MicrosoftAuth.DeviceCode code) {
+                return new MicrosoftAuth.Pending("等待在浏览器中完成登录");
+            }
+
+            @Override
+            public AccountInfo complete(MicrosoftAuth.DeviceCode code, MicrosoftToken token) {
+                throw new IllegalStateException("预览模式不会真正登录");
+            }
+        }, account -> {
+        });
+        login.showForPreview(fakeCode);
+        after(800, () -> {
+            snapshot(login.stage(), dir.resolve("preview-login-light.png"));
+            login.close();
+            after(400, () -> {
+                EasterEggDialog egg = shell.showEasterEgg();
+                after(900, () -> {
+                    snapshot(egg.stage(), dir.resolve("preview-egg-light.png"));
+                    egg.close();
+                    after(400, next);
+                });
+            });
+        });
+    }
+
+    // ===== 离线改名 =====
+    private static void renameFlow(Stage stage, AppShell shell, Path dir) {
+        String before = shell.offlineUsername();
+        log("==== 离线改名 ====");
+        log("点左栏铅笔入口打开改名对话框（当前 " + before + "）");
+        RenameDialog dialog = shell.openRenameDialog();
+        after(800, () -> {
+            log("对话框已打开：输入框=" + dialog.name() + "，保存按钮禁用=" + dialog.isSaveDisabled());
+            dialog.setName("Y");
+            after(300, () -> {
+                log("非法输入 \"Y\" → " + dialog.errorText());
+                snapshot(dialog.stage(), dir.resolve("preview-rename-invalid.png"));
+                dialog.setName("YJX_Alex");
+                dialog.setAcknowledged(true);
+                after(300, () -> {
+                    log("合法输入 \"YJX_Alex\"：保存按钮禁用=" + dialog.isSaveDisabled());
+                    log("对话框里的换身份警告：" + dialog.warnText());
+                    snapshot(dialog.stage(), dir.resolve("preview-rename.png"));
+                    dialog.requestSave();
+                    after(600, () -> {
+                        log("改名后：离线用户名=" + shell.offlineUsername()
+                                + "，账号区=" + shell.accountPane().accountName()
+                                + "，启动区=" + shell.accountPane().identityText()
+                                + "，配置 offlineUsername=" + LauncherConfig.offlineUsername());
+                        accountSwitchFlow(stage, shell, dir);
+                    });
+                });
+            });
+        });
+    }
+
+    // ===== 正版 / 离线热切换 =====
+    private static void accountSwitchFlow(Stage stage, AppShell shell, Path dir) {
+        log("==== 正版 / 离线热切换 ====");
+        log("切换前：账号区正版=" + shell.accountPane().isMicrosoftLoggedIn()
+                + "，下次启动身份=" + shell.pendingIdentity());
+
+        // 真实微软登录要联网 + client_id，这里只模拟「登录成功后 account.json 落盘」这一步，
+        // 之后验证的是 LaunchController.resolveAccount 的读取路径（无缓存，立刻生效）。
+        AccountInfo fake = new AccountInfo("Steve", "00000000000000000000000000000000",
+                "preview-access-token", "msa", "0");
+        AccountStore.save(new AccountStore.StoredAccount("microsoft", fake.username(), fake.uuid(),
+                fake.accessToken(), "preview-refresh-token", "0", System.currentTimeMillis()));
+        // 等价于 LoginDialog 登录成功回调里 AppShell 做的那两句
+        shell.accountPane().setMicrosoftAccount(fake);
+        shell.accountPane().setHint("已登录正版：Steve，下次启动游戏立即使用正版身份");
+        after(700, () -> {
+            log("登录后：账号区正版=" + shell.accountPane().isMicrosoftLoggedIn()
+                    + "，账号名=" + shell.accountPane().accountName()
+                    + "，启动区=" + shell.accountPane().identityText()
+                    + "，下次启动身份=" + shell.pendingIdentity());
+            snapshotNode(shell.accountPane(), dir.resolve("preview-account-switch.png"));
+
+            // 点左栏真实的「退出登录」按钮 → AppShell.logoutMicrosoft → controller.logout()
+            shell.accountPane().fireLogout();
+            after(700, () -> {
+                log("登出后：账号区正版=" + shell.accountPane().isMicrosoftLoggedIn()
+                        + "，账号名=" + shell.accountPane().accountName()
+                        + "，启动区=" + shell.accountPane().identityText()
+                        + "，下次启动身份=" + shell.pendingIdentity()
+                        + "，account.json 还在=" + Files.exists(AccountStore.storePath()));
+                snapshotNode(shell.accountPane(), dir.resolve("preview-account-offline.png"));
+                after(300, () -> darkThemeFlow(stage, shell, dir));
+            });
+        });
+    }
+
+    // ===== 深色主题：立即生效 + 对话框跟随主题 =====
+    private static void darkThemeFlow(Stage stage, AppShell shell, Path dir) {
+        shell.openSettings();
+        shell.settingsOverlay().selectThemeMode(LauncherTheme.Mode.DARK);
+        shell.settingsOverlay().selectAccent(LauncherTheme.accentFor(LauncherTheme.Mode.DARK));
+        after(700, () -> {
+            shell.closeSettings();
+            after(700, () -> {
+                log("深色：界面=" + UiTheme.mode()
+                        + "，配置 themeMode=" + LauncherConfig.themeModeKey()
+                        + "，强调色=" + LauncherTheme.toHex(UiTheme.accent()));
+                snapshot(stage, dir.resolve("preview-dark.png"));
+
+                RenameDialog dialog = shell.openRenameDialog();
+                after(800, () -> {
+                    snapshot(dialog.stage(), dir.resolve("preview-rename-dark.png"));
+                    dialog.close();
+                    after(400, () -> {
+                        log("三项目验证完成，退出（当前持久化：themeMode="
+                                + LauncherConfig.themeModeKey() + "，offlineUsername="
+                                + LauncherConfig.offlineUsername() + "）");
+                        finish();
+                    });
+                });
+            });
+        });
+    }
+
+    // ===== 重启后检查（第二次启动） =====
+    private static void verifyAfterRestart(Stage stage, AppShell shell, Path dir) {
+        after(2600, () -> {
+            log("==== 重启后检查 ====");
+            log("配置：themeMode=" + LauncherConfig.themeModeKey()
+                    + "，themeColor=" + LauncherConfig.themeColor()
+                    + "，offlineUsername=" + LauncherConfig.offlineUsername());
+            log("界面：主题=" + UiTheme.mode() + "，强调色=" + LauncherTheme.toHex(UiTheme.accent()));
+            log("账号区名字=" + shell.accountPane().accountName()
+                    + "，启动区=" + shell.accountPane().identityText()
+                    + "，下次启动身份=" + shell.pendingIdentity());
+            snapshot(stage, dir.resolve("preview-restart-dark.png"));
+
+            shell.openSettings();
+            shell.settingsOverlay().selectThemeMode(LauncherTheme.Mode.LIGHT);
+            shell.settingsOverlay().selectAccent(LauncherTheme.accentFor(LauncherTheme.Mode.LIGHT));
+            after(700, () -> {
+                shell.closeSettings();
+                after(600, () -> {
+                    log("切回浅色：界面=" + UiTheme.mode()
+                            + "，配置 themeMode=" + LauncherConfig.themeModeKey());
+                    snapshot(stage, dir.resolve("preview-restart-light.png"));
+                    // 清理测试状态，别把测试用的名字留给用户
+                    LauncherConfig.saveOfflineUsername(null);
+                    log("已清理 offlineUsername（恢复 user.name 兜底），当前="
+                            + LauncherConfig.offlineUsername());
+                    log("重启验证完成，退出");
+                    finish();
+                });
+            });
+        });
+    }
+
     private static void snapshot(Stage stage, Path out) {
         try {
-            WritableImage image = stage.getScene().snapshot(null);
-            int width = (int) image.getWidth();
-            int height = (int) image.getHeight();
-            BufferedImage buffered = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-            PixelReader reader = image.getPixelReader();
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    buffered.setRGB(x, y, reader.getArgb(x, y));
-                }
-            }
-            if (out.getParent() != null) {
-                Files.createDirectories(out.getParent());
-            }
-            ImageIO.write(buffered, "png", out.toFile());
-            log("已保存 " + out);
+            write(stage.getScene().snapshot(null), out);
         } catch (Exception e) {
             log("截图失败 " + out + " -> " + e);
         }
+    }
+
+    /** 只截某个节点（例如左栏账号区），背景透明处保留该节点自己画的颜色。 */
+    private static void snapshotNode(Node node, Path out) {
+        try {
+            SnapshotParameters params = new SnapshotParameters();
+            params.setFill(javafx.scene.paint.Color.TRANSPARENT);
+            write(node.snapshot(params, null), out);
+        } catch (Exception e) {
+            log("截图失败 " + out + " -> " + e);
+        }
+    }
+
+    private static void write(WritableImage image, Path out) throws IOException {
+        int width = (int) image.getWidth();
+        int height = (int) image.getHeight();
+        BufferedImage buffered = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        PixelReader reader = image.getPixelReader();
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                buffered.setRGB(x, y, reader.getArgb(x, y));
+            }
+        }
+        if (out.getParent() != null) {
+            Files.createDirectories(out.getParent());
+        }
+        ImageIO.write(buffered, "png", out.toFile());
+        log("已保存 " + out);
     }
 
     private static void finish() {

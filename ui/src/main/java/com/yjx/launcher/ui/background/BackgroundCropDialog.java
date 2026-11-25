@@ -116,6 +116,7 @@ public final class BackgroundCropDialog {
             scene.getStylesheets().add(css.toExternalForm());
         }
         stage.setScene(scene);
+        com.yjx.launcher.ui.config.UiTheme.decorate(scene.getRoot());
         stage.setResizable(false);
         stage.setOnCloseRequest(e -> result = Optional.empty());
         scene.setOnKeyPressed(e -> {

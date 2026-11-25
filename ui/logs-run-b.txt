@@ -1,0 +1,31 @@
+﻿gradle : Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dy
+launcher.preview.out=D:\MC���������\ui -Dylauncher.preview.theme=verify
+所在位置 行:5 字符: 1
++ gradle :ui:run --console=plain 2>&1 | Out-File -Encoding utf8 D:\MC启动 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Picked up JAVA_...ew.theme=verify:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+> Task :ui:processResources UP-TO-DATE
+> Task :core:compileJava UP-TO-DATE
+> Task :core:processResources NO-SOURCE
+> Task :core:classes UP-TO-DATE
+> Task :core:jar UP-TO-DATE
+> Task :ui:compileJava UP-TO-DATE
+> Task :ui:classes UP-TO-DATE
+
+> Task :ui:run
+Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dylauncher.
+preview.out=D:\MC����������\ui -Dylauncher.preview.theme=verify
+[preview] ==== 重启后检查 ====
+[preview] 配置：themeMode=dark，themeColor=#8B6BFF，offlineUsername=YJX_Alex
+[preview] 界面：主题=DARK，强调色=#8B6BFF
+[preview] 账号区名字=YJX_Alex，启动区=离线身份 · YJX_Alex，下次启动身份=离线 · YJX_Alex
+[preview] 已保存 D:\MC启动器开发\ui\preview-restart-dark.png
+[preview] 切回浅色：界面=LIGHT，配置 themeMode=light
+[preview] 已保存 D:\MC启动器开发\ui\preview-restart-light.png
+[preview] 已清理 offlineUsername（恢复 user.name 兜底），当前=null
+[preview] 重启验证完成，退出
+
+BUILD SUCCESSFUL in 11s
+5 actionable tasks: 1 executed, 4 up-to-date
