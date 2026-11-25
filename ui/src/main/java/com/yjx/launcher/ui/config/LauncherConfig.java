@@ -28,6 +28,7 @@ public final class LauncherConfig {
     private static final String KEY_SELECTED_VERSION = "selectedVersion";
     private static final String KEY_MEMORY = "memoryMb";
     private static final String KEY_THEME = "themeColor";
+    private static final String KEY_MICROSOFT_CLIENT_ID = "microsoftClientId";
     private static final String SYSTEM_PROPERTY = "ylauncher.gameDir";
 
     private LauncherConfig() {
@@ -173,6 +174,19 @@ public final class LauncherConfig {
         if (mb > 0) {
             put(KEY_MEMORY, String.valueOf(mb));
         }
+    }
+
+    // ===== 微软登录 client_id =====
+
+    /** Azure 公共客户端应用 ID；没配置返回 null。 */
+    public static String microsoftClientId() {
+        String value = readAll().get(KEY_MICROSOFT_CLIENT_ID);
+        return (value == null || value.isBlank()) ? null : value.strip();
+    }
+
+    /** 记录 client_id；传 null / 空串表示清除。 */
+    public static void saveMicrosoftClientId(String clientId) {
+        put(KEY_MICROSOFT_CLIENT_ID, clientId == null ? null : clientId.strip());
     }
 
     /**

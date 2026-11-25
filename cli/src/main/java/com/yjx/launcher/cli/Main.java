@@ -55,7 +55,52 @@ public final class Main {
 
         switch (cmd) {
             case "list" -> listVersions();
+            case "search" -> {
+                if (a.size() < 2) {
+                    System.out.println("用法: search <关键词> [MC版本] [加载器: fabric/forge/neoforge]");
+                    return;
+                }
+                String q = a.get(1);
+                String mc = a.size() > 2 ? a.get(2) : null;
+                com.yjx.launcher.loader.LoaderType lt = a.size() > 3
+                        ? com.yjx.launcher.loader.LoaderType.fromId(a.get(3))
+                        : com.yjx.launcher.loader.LoaderType.FABRIC;
+                try (LauncherService svc = new LauncherService(Path.of(dir))) {
+                    var r = svc.modrinth().search(q, mc, lt, 0, 8);
+                    System.out.println("Modrinth 共 " + r.totalHits() + " 个结果（显示前 " + r.hits().size() + "）：");
+                    for (var h : r.hits()) {
+                        System.out.println();
+                        System.out.println("  " + h.title() + "   [" + h.author() + "]   "
+                                + String.format("%,d", h.downloads()) + " 次下载");
+                        System.out.println("    " + h.description());
+                    }
+                }
+            }
             case "runtimes" -> listRuntimes();
+            case "login" -> {
+                if (a.size() < 2) {
+                    System.out.println("用法: login <client_id>   （在 Azure 门户注册公共客户端应用后获得）");
+                    return;
+                }
+                doLogin(Path.of(dir), a.get(1));
+            }
+            case "account" -> {
+                try (LauncherService svc = new LauncherService(Path.of(dir))) {
+                    var acc = svc.savedAccount();
+                    if (acc == null) {
+                        System.out.println("尚未登录正版账号（当前使用离线身份）");
+                    } else {
+                        System.out.println("已登录: " + acc.username() + "  uuid=" + acc.uuid()
+                                + "  userType=" + acc.userType());
+                    }
+                }
+            }
+            case "logout" -> {
+                try (LauncherService svc = new LauncherService(Path.of(dir))) {
+                    svc.logout();
+                    System.out.println("已退出正版账号");
+                }
+            }
             case "installed" -> {
                 try (LauncherService svc = new LauncherService(Path.of(dir))) {
                     var list = svc.installedVersionDetails();
@@ -127,6 +172,50 @@ public final class Main {
         System.out.println("当前 JVM: Java " + Runtime.version().feature());
     }
 
+    /** 设备码登录：终端显示代码，用户去浏览器输入，这里轮询等待。 */
+    private static void doLogin(Path dir, String clientId) throws Exception {
+        try (LauncherService svc = new LauncherService(dir)) {
+            var auth = svc.microsoftAuth(clientId);
+            System.out.println("[1/3] 请求设备码…");
+            var dc = auth.requestDeviceCode();
+
+            System.out.println();
+            System.out.println("  请打开浏览器访问: " + dc.verificationUri());
+            System.out.println("  输入代码:         " + dc.userCode());
+            System.out.println("  （有效期 " + dc.expiresIn() + " 秒）");
+            System.out.println();
+
+            long deadline = System.currentTimeMillis() + dc.expiresIn() * 1000L;
+            com.yjx.launcher.auth.MicrosoftToken token = null;
+            System.out.print("[2/3] 等待授权");
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(Math.max(1, dc.interval()) * 1000L);
+                var r = auth.pollToken(dc.deviceCode());
+                if (r instanceof com.yjx.launcher.auth.MicrosoftAuth.Authorized ok) {
+                    token = ok.token();
+                    break;
+                }
+                if (r instanceof com.yjx.launcher.auth.MicrosoftAuth.Failed bad) {
+                    System.out.println();
+                    System.out.println("[失败] " + bad.reason());
+                    return;
+                }
+                System.out.print(".");
+            }
+            System.out.println();
+            if (token == null) {
+                System.out.println("[失败] 等待超时，请重新登录");
+                return;
+            }
+
+            System.out.println("[3/3] 换取 Minecraft 身份…");
+            var account = svc.completeMicrosoftLogin(clientId, token);
+            System.out.println();
+            System.out.println("登录成功: " + account.username() + "  uuid=" + account.uuid());
+            System.out.println("现在启动游戏会自动使用正版身份");
+        }
+    }
+
     private static void requireVersion(List<String> a) {
         if (a.size() < 2) {
             usage();
@@ -164,6 +253,11 @@ public final class Main {
                   install <版本>               仅下载
                   run     <版本>               下载并启动
                   fabric  <MC版本> [加载器版本]  安装 Fabric（不填加载器版本则用推荐版）
+
+                账号:
+                  login   <client_id>         微软正版登录（设备码流程）
+                  account                     查看当前登录的账号
+                  logout                      退出正版账号
                 选项:
                   --dir <目录>                 游戏目录（默认 .minecraft）
                   --username <名字>            离线用户名（默认当前系统用户名）

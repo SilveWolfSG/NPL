@@ -744,6 +744,16 @@
     -fx-background-color: rgba(6, 8, 12, 0.62);
 }
 
+.settings-scroll {
+    -fx-background-color: transparent;
+    -fx-background: transparent;
+    -fx-padding: 0;
+}
+
+.settings-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
 .settings-card {
     -fx-background-color: rgba(20, 24, 32, 0.98);
     -fx-background-radius: 14;
@@ -1029,4 +1039,89 @@
 
 .crop-confirm:hover {
     -fx-background-color: #6a9dff;
+}
+/* ===== 微软登录：左栏入口 + 登录对话框 ===== */
+.account-login-button {
+    -fx-background-color: #4f8cff;
+    -fx-text-fill: white;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 6;
+    -fx-padding: 5 12 5 12;
+    -fx-cursor: hand;
+}
+
+.account-login-button:hover {
+    -fx-background-color: #6a9dff;
+}
+
+.account-logout-button {
+    -fx-background-color: transparent;
+    -fx-text-fill: #9aa4b4;
+    -fx-font-size: 11px;
+    -fx-background-radius: 6;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 6;
+    -fx-padding: 4 10 4 10;
+    -fx-cursor: hand;
+}
+
+.account-logout-button:hover {
+    -fx-text-fill: #e8ecf3;
+    -fx-border-color: #4a5568;
+}
+
+.avatar-initial {
+    -fx-text-fill: white;
+    -fx-font-size: 26px;
+    -fx-font-weight: bold;
+}
+
+.login-root {
+    -fx-background-color: #14181f;
+}
+
+.login-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 19px;
+    -fx-font-weight: bold;
+}
+
+.login-hint {
+    -fx-text-fill: #8a93a3;
+    -fx-font-size: 12px;
+}
+
+.login-code {
+    -fx-text-fill: #dbe8ff;
+    -fx-font-family: "Consolas", "Courier New", monospace;
+    -fx-font-size: 30px;
+    -fx-font-weight: bold;
+    -fx-background-color: #0d1016;
+    -fx-background-radius: 10;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 10;
+    -fx-padding: 12 18 12 18;
+}
+
+.login-status {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+}
+
+.login-detail {
+    -fx-text-fill: #7b8494;
+    -fx-font-size: 11px;
+}
+
+.login-cancel-button {
+    -fx-background-color: #2a3140;
+    -fx-text-fill: #e8ecf3;
+    -fx-background-radius: 8;
+    -fx-padding: 9 20 9 20;
+    -fx-cursor: hand;
+}
+
+.login-cancel-button:hover {
+    -fx-background-color: #343d4e;
 }

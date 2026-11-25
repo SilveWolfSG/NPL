@@ -2,6 +2,7 @@ package com.yjx.launcher.launch;
 
 import com.yjx.launcher.LauncherPaths;
 import com.yjx.launcher.args.ArgumentResolver;
+import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.env.FeatureSet;
 import com.yjx.launcher.env.SystemEnvironment;
 import com.yjx.launcher.install.Installer;
@@ -55,7 +56,7 @@ public final class LaunchBuilder {
     public List<String> buildCommand(Installer.Installed installed,
                                      OfflineAccount account,
                                      LaunchOptions options) {
-        return buildCommand(installed, account, options, paths.root());
+        return buildCommand(installed, AccountInfo.offline(account.username()), options, paths.root());
     }
 
     /**
@@ -63,7 +64,7 @@ public final class LaunchBuilder {
      *                指向 versions/&lt;id&gt;/，隔离各自的存档、模组与设置。
      */
     public List<String> buildCommand(Installer.Installed installed,
-                                     OfflineAccount account,
+                                     AccountInfo account,
                                      LaunchOptions options,
                                      Path gameDir) {
         VersionJson json = installed.version();
@@ -95,18 +96,18 @@ public final class LaunchBuilder {
     }
 
     private Map<String, String> buildVariables(Installer.Installed installed,
-                                               OfflineAccount account,
+                                               AccountInfo account,
                                                LaunchOptions options,
                                                Path gameDir) {
         VersionJson json = installed.version();
         Map<String, String> vars = new HashMap<>();
 
-        // 账号
+        // 账号：离线是 legacy + accessToken "0"；正版是 msa + 真令牌
         vars.put("auth_player_name", account.username());
         vars.put("auth_uuid", account.uuid().replace("-", ""));
-        vars.put("auth_access_token", "0");
-        vars.put("user_type", "legacy");
-        vars.put("auth_xuid", "0");
+        vars.put("auth_access_token", account.accessToken() == null ? "0" : account.accessToken());
+        vars.put("user_type", account.userType());
+        vars.put("auth_xuid", account.xuid() == null ? "0" : account.xuid());
         vars.put("clientid", "0");
 
         // 版本与目录

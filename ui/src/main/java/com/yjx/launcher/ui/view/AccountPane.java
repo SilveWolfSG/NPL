@@ -1,6 +1,7 @@
 package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
+import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.LaunchController;
 import javafx.beans.property.BooleanProperty;
@@ -40,6 +41,16 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     private final Label name = new Label("离线账号");
     private final Label state = new Label("离线模式 · 未登录");
+
+    // ===== 账号身份：正版 / 离线标签 + 登录/退出入口 =====
+    private final Label premiumTag = new Label("正版");
+    private final Label offlineTag = new Label("离线");
+    private final Button loginButton = new Button("正版登录");
+    private final Button logoutButton = new Button("退出登录");
+    private final Label avatarInitial = new Label("Y");
+    private final StackPane avatar = new StackPane(avatarInitial);
+    private boolean microsoft;
+    private String accountName = "Player";
     private final Label gameDir = new Label();
     private final Label hint = new Label("微软登录 / 外置认证将在后续版本接入");
 
@@ -89,6 +100,10 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     };
     private Runnable onOpenVersionSettings = () -> {
     };
+    private Runnable onLogin = () -> {
+    };
+    private Runnable onLogout = () -> {
+    };
 
     public AccountPane() {
         getStyleClass().add("account-pane");
@@ -97,19 +112,28 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         setMaxWidth(360);
         setAlignment(Pos.TOP_CENTER);
 
-        // ===== 顶部：正版 / 离线 标签 =====
-        Label premium = new Label("正版");
-        premium.getStyleClass().addAll("mode-tag", "mode-tag-disabled");
-        premium.setTooltip(new Tooltip("微软登录后续版本接入"));
-        Label offline = new Label("离线");
-        offline.getStyleClass().addAll("mode-tag", "mode-tag-active");
-        HBox modeRow = new HBox(8, premium, offline);
+        // ===== 顶部：正版 / 离线 标签 + 登录入口 =====
+        premiumTag.getStyleClass().addAll("mode-tag", "mode-tag-disabled");
+        premiumTag.setTooltip(new Tooltip("登录微软账号后显示正版身份"));
+        offlineTag.getStyleClass().addAll("mode-tag", "mode-tag-active");
+        loginButton.getStyleClass().add("account-login-button");
+        loginButton.setTooltip(new Tooltip("使用微软账号登录（需要先在设置里填写 client_id）"));
+        loginButton.setOnAction(e -> onLogin.run());
+        logoutButton.getStyleClass().add("account-logout-button");
+        logoutButton.setTooltip(new Tooltip("退出正版登录，回到离线身份"));
+        logoutButton.setOnAction(e -> onLogout.run());
+        logoutButton.setVisible(false);
+        logoutButton.setManaged(false);
+        Region modeSpacer = new Region();
+        HBox.setHgrow(modeSpacer, Priority.ALWAYS);
+        HBox modeRow = new HBox(8, premiumTag, offlineTag, modeSpacer, loginButton, logoutButton);
         modeRow.setAlignment(Pos.CENTER_LEFT);
 
-        StackPane avatar = new StackPane(new Label("Y"));
+        avatarInitial.getStyleClass().add("avatar-initial");
         avatar.getStyleClass().add("avatar");
         avatar.setMaxSize(68, 68);
         avatar.setMinSize(68, 68);
+        avatar.setAlignment(Pos.CENTER);
 
         name.getStyleClass().add("account-name");
         state.getStyleClass().add("section-hint");
@@ -259,10 +283,64 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     // ===== 外部接线 =====
 
+    /** 显示离线身份（没登录正版时的默认状态，启动游戏仍可用）。 */
     public void setOfflineUser(String username) {
-        String user = (username == null || username.isBlank()) ? "Player" : username;
-        name.setText(user);
-        state.setText("离线模式 · " + user);
+        accountName = (username == null || username.isBlank()) ? "Player" : username;
+        microsoft = false;
+        refreshAccount();
+    }
+
+    /** 显示微软正版身份（启动器启动时读到本地账号、或登录成功后调用）。 */
+    public void setMicrosoftAccount(AccountInfo account) {
+        if (account == null || account.username() == null || account.username().isBlank()) {
+            return;
+        }
+        accountName = account.username();
+        microsoft = true;
+        refreshAccount();
+    }
+
+    public boolean isMicrosoftLoggedIn() {
+        return microsoft;
+    }
+
+    public String accountName() {
+        return accountName;
+    }
+
+    private void refreshAccount() {
+        name.setText(accountName);
+        avatarInitial.setText(initialOf(accountName));
+        state.setText(microsoft ? "正版账号 · Microsoft" : "离线模式 · " + accountName);
+        setTagActive(premiumTag, microsoft);
+        setTagActive(offlineTag, !microsoft);
+        loginButton.setVisible(!microsoft);
+        loginButton.setManaged(!microsoft);
+        logoutButton.setVisible(microsoft);
+        logoutButton.setManaged(microsoft);
+        refreshControls();
+    }
+
+    private static void setTagActive(Label tag, boolean active) {
+        tag.getStyleClass().removeAll("mode-tag-active", "mode-tag-disabled");
+        tag.getStyleClass().add(active ? "mode-tag-active" : "mode-tag-disabled");
+    }
+
+    private static String initialOf(String value) {
+        if (value == null || value.isBlank()) {
+            return "?";
+        }
+        return value.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+    }
+
+    public void setOnLogin(Runnable action) {
+        this.onLogin = action == null ? () -> {
+        } : action;
+    }
+
+    public void setOnLogout(Runnable action) {
+        this.onLogout = action == null ? () -> {
+        } : action;
     }
 
     public void setGameDir(String path) {
@@ -272,6 +350,11 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     public void setHint(String text) {
         hint.setText(text);
+    }
+
+    /** 当前左栏底部提示文字（预览脚本断言用）。 */
+    public String hintText() {
+        return hint.getText();
     }
 
     public void setOnVersionChosen(Consumer<String> action) {
@@ -473,6 +556,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         launchButton.setDisable(blocked || selected == null);
         pickVersionButton.setDisable(blocked || installed.isEmpty());
         versionSettingsButton.setDisable(blocked || selected == null);
+        loginButton.setDisable(blocked);
+        logoutButton.setDisable(blocked);
     }
 
     private void rebuildOptions() {

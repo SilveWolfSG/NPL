@@ -1,5 +1,10 @@
 package com.yjx.launcher;
 
+import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.AccountStore;
+import com.yjx.launcher.auth.MicrosoftAuth;
+import com.yjx.launcher.auth.MicrosoftToken;
+import com.yjx.launcher.auth.MinecraftSession;
 import com.yjx.launcher.dep.LibraryResolver;
 import com.yjx.launcher.env.FeatureSet;
 import com.yjx.launcher.env.SystemEnvironment;
@@ -234,10 +239,17 @@ public final class LauncherService implements AutoCloseable {
     }
 
     /**
+     * 启动游戏（离线账号，兼容旧调用）。
+     */
+    public Process launch(Installer.Installed installed, String username, int maxMemoryMb) throws IOException {
+        return launch(installed, AccountInfo.offline(username), maxMemoryMb);
+    }
+
+    /**
      * 启动游戏：按版本 JSON 声明的 javaVersion.majorVersion 自动挑选合适的 JRE。
      * 找不到满足要求的运行时会抛 IOException，调用方应把消息展示给用户。
      */
-    public Process launch(Installer.Installed installed, String username, int maxMemoryMb) throws IOException {
+    public Process launch(Installer.Installed installed, AccountInfo account, int maxMemoryMb) throws IOException {
         int required = installed.version().javaVersion == null
                 ? -1
                 : installed.version().javaVersion.majorVersion;
@@ -257,7 +269,7 @@ public final class LauncherService implements AutoCloseable {
         String javaPath = runtime.javaExe().toString();
         Path gameDir = resolveGameDir(installed.versionId());
         List<String> command = builder.buildCommand(installed,
-                LaunchBuilder.OfflineAccount.of(username),
+                account,
                 new LaunchBuilder.LaunchOptions(javaPath, maxMemoryMb, 854, 480, "YLauncher", ""),
                 gameDir);
         return builder.launch(command, gameDir);
@@ -298,6 +310,16 @@ public final class LauncherService implements AutoCloseable {
      * 会遍历数千个 assets 与依赖逐个算 SHA1，表现为「每次点启动都在下一堆东西」。</p>
      */
     public Process launchInstalled(String versionId, String username, int maxMemoryMb) throws Exception {
+        return launchInstalled(versionId, AccountInfo.offline(username), maxMemoryMb);
+    }
+
+    /**
+     * 启动一个<b>已安装</b>的版本：只做本地解析，不下载、不校验 SHA1。
+     *
+     * <p>「已安装版本直接启动」走这条快路径。之前的做法是每次都跑完整 install，
+     * 会遍历数千个 assets 与依赖逐个算 SHA1，表现为「每次点启动都在下一堆东西」。</p>
+     */
+    public Process launchInstalled(String versionId, AccountInfo account, int maxMemoryMb) throws Exception {
         Path jsonPath = paths.versionJson(versionId);
         if (!Files.isRegularFile(jsonPath)) {
             throw new IOException("未安装该版本: " + versionId);
@@ -338,7 +360,7 @@ public final class LauncherService implements AutoCloseable {
 
         Installer.Installed installed = new Installer.Installed(versionId, json, clientJar, classpath,
                 paths.natives(versionId), 0, 0);
-        return launch(installed, username, maxMemoryMb);
+        return launch(installed, account, maxMemoryMb);
     }
 
     /** 定位客户端 jar：优先本版本目录；加载器版本沿用父版本的 jar。 */
@@ -375,6 +397,72 @@ public final class LauncherService implements AutoCloseable {
         }
         VersionJson json = source.gson().fromJson(Files.readString(jsonPath), VersionJson.class);
         return json.javaVersion == null ? -1 : json.javaVersion.majorVersion;
+    }
+
+    /** Modrinth 模组仓库（公开 API，无需账号）。 */
+    public com.yjx.launcher.mod.ModrinthClient modrinth() {
+        return new com.yjx.launcher.mod.ModrinthClient(http);
+    }
+
+    /** 某个版本的 mods 目录（版本隔离下就是 versions/&lt;id&gt;/mods）。 */
+    public Path modsDir(String versionId) {
+        return resolveGameDir(versionId).resolve("mods");
+    }
+
+    // ===== 微软正版账号 =====
+
+    /** 微软登录器。client_id 来自用户自己注册的 Azure 公共客户端应用。 */
+    public MicrosoftAuth microsoftAuth(String clientId) {
+        return new MicrosoftAuth(http, clientId);
+    }
+
+    /** 本地保存的账号（没有则 null）。 */
+    public AccountInfo savedAccount() {
+        return AccountStore.toAccountInfo(AccountStore.load());
+    }
+
+    /** 本地保存的账号名字，界面直接显示用。 */
+    public String savedAccountName() {
+        AccountStore.StoredAccount a = AccountStore.load();
+        return a == null ? null : a.name();
+    }
+
+    /**
+     * 确保拿到可用的正版账号：必要时用 refresh_token 静默续期（不打扰用户）。
+     *
+     * @return 可用账号；null 表示从没登录过
+     */
+    public AccountInfo ensureMicrosoftAccount(String clientId) throws Exception {
+        AccountStore.StoredAccount stored = AccountStore.load();
+        if (stored == null) {
+            return null;
+        }
+        if (stored.refreshToken() == null || stored.refreshToken().isBlank()) {
+            return AccountStore.toAccountInfo(stored);
+        }
+        // Minecraft 令牌 24 小时有效，超过 12 小时就保守续期一次
+        long age = System.currentTimeMillis() - stored.acquiredAtMillis();
+        if (age < 12 * 3600_000L) {
+            return AccountStore.toAccountInfo(stored);
+        }
+        MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
+        MicrosoftToken refreshed = auth.refresh(stored.refreshToken());
+        MinecraftSession session = auth.loginToMinecraft(refreshed);
+        AccountStore.save(AccountStore.fromSession(session));
+        return AccountInfo.microsoft(session);
+    }
+
+    /** 设备码授权完成后收尾：换 MC 令牌、取档案、落盘。 */
+    public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken msToken) throws Exception {
+        MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
+        MinecraftSession session = auth.loginToMinecraft(msToken);
+        AccountStore.save(AccountStore.fromSession(session));
+        return AccountInfo.microsoft(session);
+    }
+
+    /** 登出，清除本地账号。 */
+    public void logout() {
+        AccountStore.clear();
     }
 
     @Override

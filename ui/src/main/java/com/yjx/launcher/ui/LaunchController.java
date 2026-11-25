@@ -1,6 +1,9 @@
 package com.yjx.launcher.ui;
 
 import com.yjx.launcher.LauncherService;
+import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.MicrosoftAuth;
+import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
@@ -16,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * UI 与 core 的唯一接线点。
@@ -61,6 +65,8 @@ public final class LaunchController implements AutoCloseable {
     }
 
     private final String username;
+    /** 微软 client_id 的来源（设置面板随时可改，登录/启动时现读）。 */
+    private volatile Supplier<String> clientIdSupplier = () -> null;
     /** 最大堆内存（MB）：设置面板可改，启动游戏时读取当前值。 */
     private volatile int memoryMb;
     private final ExecutorService worker;
@@ -288,6 +294,14 @@ public final class LaunchController implements AutoCloseable {
      * 后台安装并启动指定版本。整个流程不会阻塞 JavaFX 线程，异常统一转成中文状态文字。
      */
     public void launch(String versionId, LaunchUi ui) {
+        launch(versionId, ui, null);
+    }
+
+    /**
+     * 同 {@link #launch(String, LaunchUi)}，额外把「账号相关提示」交给 onNotice
+     * （例如正版令牌失效回退离线时，左栏状态文字要能看到原因）。
+     */
+    public void launch(String versionId, LaunchUi ui, Consumer<String> onNotice) {
         if (!busy.compareAndSet(false, true)) {
             return;
         }
@@ -300,17 +314,18 @@ public final class LaunchController implements AutoCloseable {
             boolean gameStarted = false;
             try {
                 Files.createDirectories(dir);
+                AccountInfo account = resolveAccount(ui, onNotice, gen, svc);
                 Process process;
                 if (svc.isInstalled(versionId)) {
                     // 快路径：已安装版本直接启动。
                     // 之前这里无脑走 svc.install()，每次都要遍历数千个 assets 与依赖算 SHA1 校验，
                     // 表现为「每次点启动都在下一堆东西」。
                     fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数…"));
-                    process = svc.launchInstalled(versionId, username, memoryMb);
+                    process = svc.launchInstalled(versionId, account, memoryMb);
                 } else {
                     Installer.Installed installed = svc.install(versionId, listener(ui, gen, stageText));
                     fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));
-                    process = svc.launch(installed, username, memoryMb);
+                    process = svc.launch(installed, account, memoryMb);
                 }
 
                 // 启动成功后保持「运行中」状态，直到进程真正退出。
@@ -328,6 +343,51 @@ public final class LaunchController implements AutoCloseable {
                 }
             }
         });
+    }
+
+    /**
+     * 启动前决定用哪个账号：
+     * <ul>
+     *   <li>没登录正版 → 离线身份（离线可用性不退化）；</li>
+     *   <li>已登录正版 → 先 ensureMicrosoftAccount 续期（可能发网络请求）；</li>
+     *   <li>续期失败 / 没配 client_id → 左栏提示一句，再用离线身份启动，不阻断玩家。</li>
+     * </ul>
+     */
+    private AccountInfo resolveAccount(LaunchUi ui, Consumer<String> onNotice, long gen, LauncherService svc) {
+        AccountInfo saved = null;
+        try {
+            saved = svc.savedAccount();
+        } catch (Throwable ignored) {
+            // 读不到就当没登录
+        }
+        if (saved == null || !saved.isMicrosoft()) {
+            return AccountInfo.offline(username);
+        }
+        String clientId = clientId();
+        if (clientId == null || clientId.isBlank()) {
+            fxIf(gen, () -> ui.showIndeterminate("未配置 client_id，按离线身份启动…"));
+            notice(onNotice, gen, "正版登录缺少 client_id，本次按离线身份启动");
+            return AccountInfo.offline(username);
+        }
+        fxIf(gen, () -> ui.showIndeterminate("正在校验正版登录状态…"));
+        try {
+            AccountInfo fresh = svc.ensureMicrosoftAccount(clientId);
+            if (fresh != null && fresh.isMicrosoft()) {
+                return fresh;
+            }
+        } catch (Throwable t) {
+            notice(onNotice, gen, "正版令牌已失效，请重新登录（本次按离线身份启动）");
+            return AccountInfo.offline(username);
+        }
+        notice(onNotice, gen, "正版令牌已失效，请重新登录（本次按离线身份启动）");
+        return AccountInfo.offline(username);
+    }
+
+    /** 账号提示只在界面线程显示，且目录切换后丢弃。 */
+    private void notice(Consumer<String> onNotice, long gen, String text) {
+        if (onNotice != null) {
+            fxIf(gen, () -> onNotice.accept(text));
+        }
     }
 
     /** 监视游戏进程：退出后才释放 busy 并刷新状态。 */
@@ -490,6 +550,71 @@ public final class LaunchController implements AutoCloseable {
         } else {
             Platform.runLater(guarded);
         }
+    }
+
+    // ===== 微软正版登录（UI 接线） =====
+
+    /** client_id 来源：设置面板保存后立刻生效，不用重启。 */
+    public void setClientIdSupplier(Supplier<String> supplier) {
+        this.clientIdSupplier = supplier == null ? () -> null : supplier;
+    }
+
+    /** 当前 client_id（去空白）；没配置返回 null。 */
+    public String clientId() {
+        Supplier<String> supplier = clientIdSupplier;
+        String value = supplier == null ? null : supplier.get();
+        return (value == null || value.isBlank()) ? null : value.strip();
+    }
+
+    /** 后台读本地保存的账号，结果回到 JavaFX 线程（启动时显示正版身份）。 */
+    public void loadSavedAccount(Consumer<AccountInfo> onLoaded) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            AccountInfo account = null;
+            try {
+                account = svc.savedAccount();
+            } catch (Throwable ignored) {
+                // 读不到按未登录处理
+            }
+            AccountInfo result = account;
+            fxIf(gen, () -> onLoaded.accept(result));
+        });
+    }
+
+    /** 已登录账号名；没登录返回 null。 */
+    public String savedAccountName() {
+        try {
+            return service.savedAccountName();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 退出正版登录：删本地账号文件。 */
+    public void logout() {
+        LauncherService current = service;
+        if (current != null) {
+            try {
+                current.logout();
+            } catch (RuntimeException ignored) {
+                // 删不掉文件也只是下次还要登录
+            }
+        }
+    }
+
+    // 下面三个方法在 LoginDialog 的专用后台线程上同步调用：设备码轮询可能持续几分钟，
+    // 不能占用单线程 worker，否则安装/启动任务会被堵住。
+    public MicrosoftAuth.DeviceCode requestDeviceCode(String clientId) throws Exception {
+        return service.microsoftAuth(clientId).requestDeviceCode();
+    }
+
+    public MicrosoftAuth.PollResult pollMicrosoftToken(String clientId, String deviceCode) throws Exception {
+        return service.microsoftAuth(clientId).pollToken(deviceCode);
+    }
+
+    public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken token) throws Exception {
+        return service.completeMicrosoftLogin(clientId, token);
     }
 
     @Override

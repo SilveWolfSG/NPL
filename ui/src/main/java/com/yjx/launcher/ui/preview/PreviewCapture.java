@@ -1,8 +1,12 @@
 package com.yjx.launcher.ui.preview;
 
 import com.yjx.launcher.LauncherService;
+import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.MicrosoftAuth;
+import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.ui.AppShell;
+import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.background.BackgroundCropDialog;
 import com.yjx.launcher.ui.background.BackgroundStore;
 import com.yjx.launcher.ui.config.LauncherConfig;
@@ -64,6 +68,79 @@ public final class PreviewCapture {
     /** 主题重置验证模式：启动时确认主题色已恢复，再点「恢复默认配色」清掉配置键。 */
     public static boolean resetThemeEnabled() {
         return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.resetTheme"));
+    }
+
+    /** 登录 UI 验证模式：设置里的 client_id 区块 + 设备码对话框 + 登录后的账号区（全部 mock，不联网）。 */
+    public static boolean loginEnabled() {
+        return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.login"));
+    }
+
+    public static void runLoginPreview(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        MicrosoftAuth.DeviceCode fakeCode = new MicrosoftAuth.DeviceCode(
+                "ABCD-1234", "preview-device-code", "https://microsoft.com/link", 900, 5);
+        after(2400, () -> {
+            log("登录预览：当前 client_id=" + LauncherConfig.microsoftClientId());
+            log("启动时账号区: " + shell.accountPane().accountName()
+                    + "，正版=" + shell.accountPane().isMicrosoftLoggedIn());
+
+            // 1) 设置面板里的「微软登录」区块（client_id 输入框 + 保存）
+            shell.settingsOverlay().setMicrosoftClientId("00000000-0000-0000-0000-000000000000");
+            shell.openSettings();
+            after(400, () -> shell.settingsOverlay().scrollToBottom());
+            after(1000, () -> {
+                snapshot(stage, dir.resolve("preview-settings-ms.png"));
+                shell.closeSettings();
+
+                // 2) 设备码登录对话框（假设备码，不发起网络请求）
+                LoginDialog dialog = new LoginDialog(stage, new LoginDialog.Flow() {
+                    @Override
+                    public MicrosoftAuth.DeviceCode requestDeviceCode() {
+                        return fakeCode;
+                    }
+
+                    @Override
+                    public MicrosoftAuth.PollResult poll(MicrosoftAuth.DeviceCode code) {
+                        return new MicrosoftAuth.Pending("等待在浏览器中完成登录");
+                    }
+
+                    @Override
+                    public AccountInfo complete(MicrosoftAuth.DeviceCode code, MicrosoftToken token) {
+                        throw new IllegalStateException("预览模式不会真正登录");
+                    }
+                }, account -> {
+                });
+                dialog.showForPreview(fakeCode);
+                after(700, () -> {
+                    snapshot(dialog.stage(), dir.resolve("preview-login.png"));
+                    log("登录对话框状态文字: " + dialog.statusText());
+                    dialog.close();
+
+                    // 3) 登录后的账号区（假账号，验证正版标记/退出入口的排版）
+                    AccountInfo fakeAccount = new AccountInfo(
+                            "Steve", "00000000000000000000000000000000", "preview-token", "msa", "0");
+                    shell.accountPane().setMicrosoftAccount(fakeAccount);
+                    shell.accountPane().setHint("已登录正版：Steve（预览 mock 数据）");
+                    after(600, () -> {
+                        snapshot(stage, dir.resolve("preview-account.png"));
+
+                        // 4) 无 client_id 时点「正版登录」应只提示 + 打开设置，不能崩
+                        shell.requestMicrosoftLogin();
+                        after(400, () -> {
+                            log("无 client_id 时左栏提示: " + shell.accountPane().hintText()
+                                    + "，设置面板 isOpen=" + shell.settingsOverlay().isOpen());
+                            shell.closeSettings();
+                            log("登录预览完成，退出");
+                            finish();
+                        });
+                    });
+                });
+            });
+        });
     }
 
     public static void runThemeReset(Stage stage, AppShell shell, Path dir) {

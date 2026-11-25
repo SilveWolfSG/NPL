@@ -6,6 +6,7 @@ import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.ColorPicker;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
@@ -45,12 +46,16 @@ public final class SettingsOverlay extends StackPane {
     private final Button changeBackground = new Button("更换背景");
     private final Button resetBackground = new Button("恢复默认背景");
     private final Button applyMemory = new Button("应用");
+    private final TextField clientIdField = new TextField();
+    private final Button saveClientId = new Button("保存");
+    private final Label clientIdHint = new Label("在 Azure 门户注册公共客户端应用后，把「应用程序(客户端) ID」填这里");
 
     private final ColorPicker themePicker = new ColorPicker(LauncherTheme.DEFAULT_COLOR);
     private final Button resetThemeButton = new Button("恢复默认配色");
     private final HBox themePresets = new HBox(8);
     private final Label themeHint = new Label("左栏底色，选浅色时文字会自动变成深色");
 
+    private ScrollPane scroller;
     private Path currentGameDir;
     private boolean syncingTheme;
     private Runnable onClose = () -> {
@@ -66,6 +71,8 @@ public final class SettingsOverlay extends StackPane {
     private Consumer<Color> onThemeColorChanged = color -> {
     };
     private Runnable onResetTheme = () -> {
+    };
+    private Consumer<String> onMicrosoftClientIdSaved = id -> {
     };
 
     private final EventHandler<KeyEvent> escHandler = event -> {
@@ -84,7 +91,7 @@ public final class SettingsOverlay extends StackPane {
         backdrop.getStyleClass().add("settings-backdrop");
         backdrop.setOnMouseClicked(e -> close());
 
-        VBox card = buildCard();
+        Region card = buildCard();
         StackPane.setAlignment(card, Pos.CENTER);
 
         getChildren().addAll(backdrop, card);
@@ -92,7 +99,7 @@ public final class SettingsOverlay extends StackPane {
 
     // ===== 构建 =====
 
-    private VBox buildCard() {
+    private Region buildCard() {
         Label title = new Label("设置");
         title.getStyleClass().add("settings-title");
 
@@ -188,6 +195,26 @@ public final class SettingsOverlay extends StackPane {
         memoryHint.setWrapText(true);
         memoryHint.setMaxWidth(460);
 
+        // ----- 微软登录（client_id） -----
+        Label microsoftTitle = new Label("微软登录");
+        microsoftTitle.getStyleClass().add("settings-section-title");
+
+        clientIdField.getStyleClass().add("settings-field");
+        clientIdField.setPromptText("Azure 应用（客户端）ID");
+        clientIdField.setPrefWidth(360);
+        clientIdField.setOnAction(e -> saveClientIdAction());
+
+        saveClientId.getStyleClass().add("ghost-button");
+        saveClientId.setOnAction(e -> saveClientIdAction());
+
+        HBox clientIdRow = new HBox(10, clientIdField, saveClientId);
+        clientIdRow.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(clientIdField, Priority.ALWAYS);
+
+        clientIdHint.getStyleClass().add("settings-hint");
+        clientIdHint.setWrapText(true);
+        clientIdHint.setMaxWidth(460);
+
         VBox card = new VBox(14,
                 titleRow,
                 separator(),
@@ -197,11 +224,24 @@ public final class SettingsOverlay extends StackPane {
                 separator(),
                 gameDirTitle, gameDirRow, gameDirHint,
                 separator(),
-                memoryTitle, memoryRow, memoryHint);
+                memoryTitle, memoryRow, memoryHint,
+                separator(),
+                microsoftTitle, clientIdRow, clientIdHint);
         card.getStyleClass().add("settings-card");
         card.setMaxWidth(560);
-        card.setMaxHeight(Region.USE_PREF_SIZE);
-        return card;
+
+        // 区块变多后卡片会超过窗口高度，套一层滚动（窗口小时也能看到「微软登录」）
+        ScrollPane scroll = new ScrollPane(card);
+        scroll.getStyleClass().add("settings-scroll");
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        scroll.setMaxWidth(566);
+        scroll.setMaxHeight(664);
+        scroll.setPrefViewportWidth(540);
+        scroll.setPrefViewportHeight(600);
+        this.scroller = scroll;
+        return scroll;
     }
 
     private static Separator separator() {
@@ -245,6 +285,41 @@ public final class SettingsOverlay extends StackPane {
     public void setOnResetTheme(Runnable action) {
         this.onResetTheme = action == null ? () -> {
         } : action;
+    }
+
+    public void setOnMicrosoftClientIdSaved(Consumer<String> action) {
+        this.onMicrosoftClientIdSaved = action == null ? id -> {
+        } : action;
+    }
+
+    /** 把已保存的 client_id 填进输入框（启动时同步）。 */
+    public void setMicrosoftClientId(String clientId) {
+        clientIdField.setText(clientId == null ? "" : clientId);
+    }
+
+    /** 滚到卡片底部（预览截图 / 外部定位「微软登录」区块用）。 */
+    public void scrollToBottom() {
+        if (scroller != null) {
+            scroller.setVvalue(1.0);
+        }
+    }
+
+    /** 输入框里的 client_id（去空白，可能为空串）。 */
+    public String microsoftClientId() {
+        String text = clientIdField.getText();
+        return text == null ? "" : text.strip();
+    }
+
+    /** 外层保存成功后回调：把提示改成「已保存」。 */
+    public void markClientIdSaved() {
+        String id = microsoftClientId();
+        clientIdHint.setText(id.isEmpty()
+                ? "已清除 client_id；点「正版登录」会先提示去填写"
+                : "已保存 client_id（" + shortenClientId(id) + "）");
+    }
+
+    private static String shortenClientId(String id) {
+        return id.length() <= 16 ? id : id.substring(0, 12) + "\u2026";
     }
 
     /** 同步当前主题色到选择器（不触发回调，避免启动时反复写配置）。 */
@@ -313,6 +388,7 @@ public final class SettingsOverlay extends StackPane {
         }
         memoryHint.setText("单位 MB（-Xmx），下次启动游戏生效");
         themeHint.setText("左栏底色，选浅色时文字会自动变成深色");
+        clientIdHint.setText("在 Azure 门户注册公共客户端应用后，把「应用程序(客户端) ID」填这里");
     }
 
     public void close() {
@@ -328,6 +404,11 @@ public final class SettingsOverlay extends StackPane {
     }
 
     // ===== 内部动作 =====
+
+    /** 「保存」按钮：把输入框内容交给外层写配置。 */
+    private void saveClientIdAction() {
+        onMicrosoftClientIdSaved.accept(microsoftClientId());
+    }
 
     /** 应用内存输入框的值（「应用」按钮的动作，预览脚本也会调用）。 */
     public void applyMemoryValue() {

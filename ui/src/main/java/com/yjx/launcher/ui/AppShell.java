@@ -1,6 +1,10 @@
 package com.yjx.launcher.ui;
 
 import com.yjx.launcher.LauncherService;
+import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.MicrosoftAuth;
+import com.yjx.launcher.auth.MicrosoftToken;
+import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.background.BackgroundManager;
 import com.yjx.launcher.ui.background.BackgroundView;
@@ -16,6 +20,7 @@ import javafx.scene.Node;
 import javafx.scene.paint.Color;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
+import javafx.stage.Window;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -49,6 +54,7 @@ public final class AppShell extends StackPane {
     private List<LauncherService.InstalledVersion> installed = List.of();
     private LauncherService.InstalledVersion selected;
     private String pendingSelectId;
+    private LoginDialog loginDialog;
 
     public AppShell(LaunchController controller, AccountPane account) {
         this.controller = controller;
@@ -98,6 +104,14 @@ public final class AppShell extends StackPane {
         launchBar.busyProperty().addListener((obs, oldValue, value) -> updateBusy());
         account.busyProperty().addListener((obs, oldValue, value) -> updateBusy());
 
+        // ===== 微软正版登录 =====
+        settings.setOnMicrosoftClientIdSaved(this::saveMicrosoftClientId);
+        settings.setMicrosoftClientId(LauncherConfig.microsoftClientId());
+        controller.setClientIdSupplier(LauncherConfig::microsoftClientId);
+        account.setOnLogin(this::startMicrosoftLogin);
+        account.setOnLogout(this::logoutMicrosoft);
+        controller.loadSavedAccount(this::restoreSavedAccount);
+
         // ===== 设置浮层 =====
         settings.setOnGameDirChosen(this::switchGameDir);
         settings.setOnMemoryChanged(this::applyMemory);
@@ -138,7 +152,7 @@ public final class AppShell extends StackPane {
             return;
         }
         account.beginLaunch(version.displayName());
-        controller.launch(version.id(), account);
+        controller.launch(version.id(), account, account::setHint);
     }
 
     /** 终止当前运行中的游戏（预览脚本 / 外部入口）。 */
@@ -267,6 +281,76 @@ public final class AppShell extends StackPane {
     private void onThemeReset() {
         applyTheme(LauncherTheme.DEFAULT_COLOR);
         LauncherConfig.clearThemeColor();
+    }
+
+    // ===== 微软正版登录 =====
+
+    /** 启动器启动时读本地账号：有正版就显示正版身份（不联网，续期留到真正启动游戏时）。 */
+    private void restoreSavedAccount(AccountInfo saved) {
+        if (saved == null || !saved.isMicrosoft()) {
+            account.setOfflineUser(controller.username());
+            return;
+        }
+        account.setMicrosoftAccount(saved);
+        account.setHint("已登录正版：" + saved.username());
+    }
+
+    /** 左栏「正版登录」入口（预览脚本也会直接调用，验证无 client_id 时的降级）。 */
+    public void requestMicrosoftLogin() {
+        startMicrosoftLogin();
+    }
+
+    /** 左栏「正版登录」：没有 client_id 时先引导去设置，不弹错误框。 */
+    private void startMicrosoftLogin() {
+        String clientId = LauncherConfig.microsoftClientId();
+        if (clientId == null || clientId.isBlank()) {
+            account.setHint("请先在设置里填写 client_id");
+            openSettings();
+            return;
+        }
+        if (loginDialog != null && loginDialog.isShowing()) {
+            return;
+        }
+        LoginDialog.Flow flow = new LoginDialog.Flow() {
+            @Override
+            public MicrosoftAuth.DeviceCode requestDeviceCode() throws Exception {
+                return controller.requestDeviceCode(clientId);
+            }
+
+            @Override
+            public MicrosoftAuth.PollResult poll(MicrosoftAuth.DeviceCode code) throws Exception {
+                return controller.pollMicrosoftToken(clientId, code.deviceCode());
+            }
+
+            @Override
+            public AccountInfo complete(MicrosoftAuth.DeviceCode code, MicrosoftToken token) throws Exception {
+                return controller.completeMicrosoftLogin(clientId, token);
+            }
+        };
+        loginDialog = new LoginDialog(window(), flow, saved -> {
+            account.setMicrosoftAccount(saved);
+            account.setHint("已登录正版：" + saved.username());
+        });
+        loginDialog.show();
+    }
+
+    /** 退出正版登录：删本地账号、左栏回到离线身份（游戏仍可用离线启动）。 */
+    private void logoutMicrosoft() {
+        controller.logout();
+        account.setOfflineUser(controller.username());
+        account.setHint("已退出正版登录，当前使用离线身份");
+    }
+
+    private void saveMicrosoftClientId(String clientId) {
+        LauncherConfig.saveMicrosoftClientId(clientId);
+        settings.markClientIdSaved();
+        account.setHint(clientId == null || clientId.isBlank()
+                ? "已清除 client_id"
+                : "已保存 microsoft client_id");
+    }
+
+    private Window window() {
+        return getScene() == null ? null : getScene().getWindow();
     }
 
     // ===== 设置面板 =====
