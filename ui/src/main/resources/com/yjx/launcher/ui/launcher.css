@@ -1257,7 +1257,7 @@
 
 .mod-list .list-cell {
     -fx-background-color: transparent;
-    -fx-padding: 0 4 8 0;
+    -fx-padding: 0 4 6 0;
 }
 
 .mod-list .list-cell:filled:selected .mod-cell {
@@ -1279,7 +1279,7 @@
     -fx-background-radius: 10;
     -fx-border-color: -np-border;
     -fx-border-radius: 10;
-    -fx-padding: 10 14 10 12;
+    -fx-padding: 8 12 8 10;
 }
 
 .mod-icon {
@@ -1640,4 +1640,125 @@
 .egg-joke-body {
     -fx-text-fill: -np-text-muted;
     -fx-font-size: 18px;
+}
+
+/* ===== Mod 页：五维筛选条（PCL 风格） ===== */
+.mod-filter-card {
+    -fx-background-color: -np-card;
+    -fx-background-radius: 12;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 12;
+    -fx-padding: 10 14 10 14;
+}
+
+.mod-filter-label {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+}
+
+.mod-menu-button {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 8;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 8;
+    -fx-font-size: 12px;
+    -fx-padding: 6 10 6 10;
+    -fx-cursor: hand;
+}
+
+.mod-menu-button:hover {
+    -fx-border-color: -np-accent-border;
+}
+
+.mod-menu-button > .label {
+    -fx-text-fill: -np-text;
+}
+
+.mod-menu-button > .arrow-button > .arrow {
+    -fx-background-color: -np-text-muted;
+}
+
+.mod-install-row {
+    -fx-padding: 2 0 2 0;
+}
+
+.mod-warning {
+    -fx-background-color: -np-warn-soft;
+    -fx-text-fill: -np-warn-text;
+    -fx-background-radius: 8;
+    -fx-border-color: -np-warn-soft;
+    -fx-border-radius: 8;
+    -fx-padding: 8 12 8 12;
+    -fx-font-size: 12px;
+}
+
+.mod-tag {
+    -fx-background-color: -np-card-3;
+    -fx-text-fill: -np-text-muted;
+    -fx-background-radius: 6;
+    -fx-padding: 1 8 1 8;
+    -fx-font-size: 11px;
+}
+
+.mod-source-cf {
+    -fx-text-fill: -np-warn-text;
+    -fx-font-weight: bold;
+}
+
+.mod-source-mr {
+    -fx-text-fill: -np-success-text;
+    -fx-font-weight: bold;
+}
+
+/* 下拉弹层（ComboBox / MenuButton）跟随主题变量 */
+.combo-box-popup .list-view {
+    -fx-background-color: -np-card;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+}
+
+.combo-box-popup .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: -np-text;
+    -fx-font-size: 12px;
+    -fx-padding: 6 10 6 10;
+}
+
+.combo-box-popup .list-cell:filled:hover {
+    -fx-background-color: -np-accent-soft;
+}
+
+.combo-box-popup .list-cell:filled:selected {
+    -fx-background-color: -np-accent-soft;
+    -fx-text-fill: -np-accent-text;
+}
+
+.context-menu {
+    -fx-background-color: -np-card;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 4;
+}
+
+.menu-item {
+    -fx-background-radius: 6;
+}
+
+.menu-item > .label {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 12px;
+}
+
+.menu-item:focused {
+    -fx-background-color: -np-accent-soft;
+}
+
+.check-menu-item:checked > .left-container > .check {
+    -fx-background-color: -np-accent;
+}
+
+.separator:horizontal .line {
+    -fx-border-color: -np-border transparent transparent transparent;
 }

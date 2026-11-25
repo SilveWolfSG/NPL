@@ -1,78 +1,116 @@
 package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
-import com.yjx.launcher.mod.ModrinthClient;
+import com.yjx.launcher.loader.LoaderType;
+import com.yjx.launcher.mod.ResourceCategories;
+import com.yjx.launcher.mod.ResourceCategory;
+import com.yjx.launcher.mod.ResourceProject;
+import com.yjx.launcher.mod.ResourceSearcher;
+import com.yjx.launcher.mod.ResourceType;
+import com.yjx.launcher.mod.SearchQuery;
 import com.yjx.launcher.ui.LaunchController;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckMenuItem;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.MenuButton;
+import javafx.scene.control.MenuItem;
+import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.ColumnConstraints;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
 import javafx.stage.Window;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 下载中心 ·「Mod」页：搜 Modrinth 并安装到「已安装版本」的 mods 目录。
+ * 下载中心 ·「Mod」页：PCL 那种五维筛选 + 双源（CurseForge / Modrinth）。
  *
- * <p><b>版本对齐</b>：目标版本下拉框的数据来自 {@code installedVersionDetails()}，
- * 选中后自动取它的 {@code mcVersion} + {@code loaderType} 作为搜索过滤条件，用户不用自己填。
- * 选中原版（没有加载器）时搜索框禁用并提示；一个版本都没装时显示空状态。</p>
+ * <p><b>筛选</b>：名称（关键词）、版本（可编辑下拉，默认取已安装版本的 mcVersion）、
+ * 加载器（多选，任意 = 空集合）、类型（{@link ResourceCategories#of(ResourceType)}）、
+ * 来源（全部 / CurseForge / Modrinth）。「安装到」是独立一行——筛选版本只决定筛什么，
+ * 文件落到哪个版本的 mods 目录由「安装到」决定。</p>
  *
- * <p><b>列表</b>：{@link ListView} + 自定义 {@link ModCell}，每页 20 条、底部「加载更多」按 offset 累加。
- * 图标用 {@code new Image(url, true)} 后台解码，加载失败保留占位色块，不影响列表。</p>
+ * <p><b>结果</b>：{@link ListView} + 自定义 cell，每行 图标 / 名称 / 简介 / 分类标签 /
+ * 加载器 · 下载量 · 更新时间 · 来源；顶部黄色条显示 {@code SearchReport.warning()}
+ * （某个源降级时）。每页 20 条，底部「加载更多」累加 offset。</p>
  *
- * <p><b>线程</b>：搜索/版本查询/下载都走 {@link LaunchController} 的 worker；
- * 每次搜索持有一个 {@code searchSeq}，切页签/新搜索会让旧回调自动作废。</p>
+ * <p><b>线程</b>：搜索/查版本/下载都走 {@link LaunchController} 的 worker；每次搜索
+ * 持有 {@code searchSeq}，切页签或新搜索会让旧回调作废。</p>
  */
 public final class ModDownloadPane extends BorderPane {
 
     private static final int PAGE_SIZE = 20;
+    private static final String ALL = "全部";
+    private static final String SOURCE_CURSEFORGE = "CurseForge";
+    private static final String SOURCE_MODRINTH = "Modrinth";
+    private static final List<String> COMMON_VERSIONS =
+            List.of("1.20.1", "1.21.1", "1.21.4", "1.16.5", "1.12.2");
 
     private final LaunchController controller;
     private final LaunchBar launchBar;
 
-    // ===== 过滤条件 =====
-    private final ComboBox<LauncherService.InstalledVersion> versionBox = new ComboBox<>();
-    private final Label loaderHint = new Label("正在读取已安装版本…");
-    private final TextField searchField = new TextField();
-    private final Button searchButton = new Button("搜索");
+    // ===== 五维筛选 =====
+    private final TextField nameField = new TextField();
+    private final ComboBox<String> versionBox = new ComboBox<>();
+    private final ComboBox<String> sourceBox = new ComboBox<>();
+    private final ComboBox<String> categoryBox = new ComboBox<>();
+    private final MenuButton loadersMenu = new MenuButton("任意 Mod 加载器");
+    private final CheckMenuItem anyLoaderItem = new CheckMenuItem("任意");
+    private final Map<LoaderType, CheckMenuItem> loaderItems = new LinkedHashMap<>();
+
+    // ===== 安装目标 =====
+    private final ComboBox<LauncherService.InstalledVersion> installBox = new ComboBox<>();
+    private final Label installHint = new Label();
 
     // ===== 结果 =====
-    private final ObservableList<ModrinthClient.ModHit> hits = FXCollections.observableArrayList();
-    private final ListView<ModrinthClient.ModHit> resultList = new ListView<>(hits);
+    private final ObservableList<ResourceProject> hits = FXCollections.observableArrayList();
+    private final ListView<ResourceProject> resultList = new ListView<>(hits);
+    private final Button searchButton = new Button("搜索");
+    private final Button resetButton = new Button("重置条件");
     private final Button loadMore = new Button("加载更多");
     private final Label statusLabel = new Label();
+    private final Label warningLabel = new Label();
     private final Label emptyLabel = new Label();
     private final StackPane centerStack = new StackPane(resultList, emptyLabel);
-    private final HBox footer;
 
     private final AtomicLong searchSeq = new AtomicLong();
     private List<LauncherService.InstalledVersion> installed = List.of();
-    private LauncherService.InstalledVersion selected;
     private int totalHits;
+    private int nextOffset;
+    private int startOffset;
     private boolean loading;
     private boolean active;
+    private String defaultVersion = ALL;
     private ModDetailDialog detail;
 
     public ModDownloadPane(LaunchController controller, LaunchBar launchBar) {
@@ -80,290 +118,458 @@ public final class ModDownloadPane extends BorderPane {
         this.launchBar = launchBar;
         getStyleClass().add("mod-pane");
 
-        setTop(buildToolbar());
+        setTop(buildTop());
         buildCenter();
-        footer = buildFooter();
-        setBottom(footer);
+        setBottom(buildFooter());
 
         showEmpty("正在读取已安装版本…");
-        versionBox.setDisable(true);
-        searchField.setDisable(true);
-        searchButton.setDisable(true);
+        resetFilters(false);
     }
 
-    // ===== 构建 =====
+    // ===== 构建：筛选条 =====
 
-    private VBox buildToolbar() {
-        Label versionTitle = new Label("目标版本");
-        versionTitle.getStyleClass().add("section-hint");
+    private VBox buildTop() {
+        Label title = new Label("搜索 Mod");
+        title.getStyleClass().add("section-title");
+
+        nameField.getStyleClass().add("settings-field");
+        nameField.setPromptText("名称关键词，留空看热门");
+        nameField.setOnAction(e -> search(false));
+        HBox.setHgrow(nameField, Priority.ALWAYS);
 
         versionBox.getStyleClass().add("mod-version-box");
-        versionBox.setPrefWidth(320);
-        versionBox.setPromptText("选择要把模组装到哪个已安装版本");
-        versionBox.setCellFactory(view -> new ListCell<>() {
-            @Override
-            protected void updateItem(LauncherService.InstalledVersion item, boolean empty) {
-                super.updateItem(item, empty);
-                setText(empty || item == null ? null : item.displayName());
-            }
-        });
-        versionBox.setButtonCell(new ListCell<>() {
-            @Override
-            protected void updateItem(LauncherService.InstalledVersion item, boolean empty) {
-                super.updateItem(item, empty);
-                setText(empty || item == null ? null : item.displayName());
-            }
-        });
-        versionBox.valueProperty().addListener((obs, oldValue, value) -> onVersionChosen(value));
+        versionBox.setEditable(true);
+        versionBox.setPrefWidth(170);
+        versionBox.setPromptText(ALL);
+        versionBox.setTooltip(new Tooltip("可自行输入任意 MC 版本，如 1.20.1"));
 
-        HBox versionRow = new HBox(10, versionTitle, versionBox);
-        versionRow.setAlignment(Pos.CENTER_LEFT);
+        sourceBox.getStyleClass().add("mod-version-box");
+        sourceBox.setPrefWidth(150);
+        sourceBox.getItems().setAll(ALL, SOURCE_CURSEFORGE, SOURCE_MODRINTH);
+        sourceBox.setValue(ALL);
 
-        loaderHint.getStyleClass().add("section-hint");
-        loaderHint.setWrapText(true);
+        categoryBox.getStyleClass().add("mod-version-box");
+        categoryBox.setPrefWidth(170);
+        categoryBox.getItems().add(ALL);
+        for (ResourceCategory category : ResourceCategories.of(ResourceType.MOD)) {
+            categoryBox.getItems().add(category.label());
+        }
+        categoryBox.setValue(ALL);
 
-        searchField.getStyleClass().add("settings-field");
-        searchField.setPromptText("搜索模组…（留空看热门）");
-        searchField.setOnAction(e -> search(false));
-        HBox.setHgrow(searchField, Priority.ALWAYS);
+        buildLoaderMenu();
 
-        searchButton.getStyleClass().add("ghost-button");
+        GridPane grid = new GridPane();
+        grid.setHgap(10);
+        grid.setVgap(6);
+        ColumnConstraints labelColumn = new ColumnConstraints();
+        labelColumn.setMinWidth(44);
+        ColumnConstraints fieldColumn = new ColumnConstraints();
+        fieldColumn.setHgrow(Priority.ALWAYS);
+        ColumnConstraints labelColumn2 = new ColumnConstraints();
+        labelColumn2.setMinWidth(44);
+        ColumnConstraints fieldColumn2 = new ColumnConstraints();
+        fieldColumn2.setHgrow(Priority.ALWAYS);
+        grid.getColumnConstraints().addAll(labelColumn, fieldColumn, labelColumn2, fieldColumn2);
+
+        grid.add(filterLabel("名称"), 0, 0);
+        grid.add(nameField, 1, 0, 3, 1);
+        grid.add(filterLabel("版本"), 0, 1);
+        grid.add(versionBox, 1, 1);
+        grid.add(filterLabel("来源"), 2, 1);
+        grid.add(sourceBox, 3, 1);
+        grid.add(filterLabel("加载器"), 0, 2);
+        grid.add(loadersMenu, 1, 2);
+        grid.add(filterLabel("类型"), 2, 2);
+        grid.add(categoryBox, 3, 2);
+        GridPane.setHgrow(versionBox, Priority.ALWAYS);
+        GridPane.setHgrow(sourceBox, Priority.ALWAYS);
+        GridPane.setHgrow(loadersMenu, Priority.ALWAYS);
+        GridPane.setHgrow(categoryBox, Priority.ALWAYS);
+        versionBox.setMaxWidth(Double.MAX_VALUE);
+        sourceBox.setMaxWidth(Double.MAX_VALUE);
+        loadersMenu.setMaxWidth(Double.MAX_VALUE);
+        categoryBox.setMaxWidth(Double.MAX_VALUE);
+
+        searchButton.getStyleClass().add("primary-button");
         searchButton.setOnAction(e -> search(false));
+        resetButton.getStyleClass().add("ghost-button");
+        resetButton.setOnAction(e -> resetFilters(true));
 
-        HBox searchRow = new HBox(10, searchField, searchButton);
-        searchRow.setAlignment(Pos.CENTER_LEFT);
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox buttons = new HBox(10, searchButton, resetButton, spacer);
+        buttons.setAlignment(Pos.CENTER_LEFT);
 
-        VBox toolbar = new VBox(10, versionRow, loaderHint, searchRow);
-        toolbar.getStyleClass().add("mod-toolbar");
-        return toolbar;
+        VBox card = new VBox(10, title, grid, buttons);
+        card.getStyleClass().add("mod-filter-card");
+
+        installBox.getStyleClass().add("mod-version-box");
+        installBox.setPrefWidth(260);
+        installBox.setCellFactory(view -> installedCell());
+        installBox.setButtonCell(installedCell());
+        installBox.valueProperty().addListener((obs, oldValue, value) -> updateInstallHint(value));
+
+        installHint.getStyleClass().add("section-hint");
+        installHint.setWrapText(true);
+
+        Label installTitle = new Label("安装到");
+        installTitle.getStyleClass().add("section-hint");
+        installTitle.setMinWidth(Region.USE_PREF_SIZE);
+        HBox installRow = new HBox(10, installTitle, installBox, installHint);
+        installRow.setAlignment(Pos.CENTER_LEFT);
+        installRow.getStyleClass().add("mod-install-row");
+
+        return new VBox(12, card, installRow);
     }
 
+    private void buildLoaderMenu() {
+        loadersMenu.getStyleClass().add("mod-menu-button");
+        loadersMenu.setPrefWidth(170);
+
+        anyLoaderItem.setSelected(true);
+        anyLoaderItem.setOnAction(e -> {
+            anyLoaderItem.setSelected(true);
+            loaderItems.values().forEach(item -> item.setSelected(false));
+            refreshLoaderMenuText();
+        });
+        loadersMenu.getItems().add(anyLoaderItem);
+        loadersMenu.getItems().add(new SeparatorMenuItem());
+
+        for (LoaderType type : List.of(LoaderType.FORGE, LoaderType.FABRIC, LoaderType.NEOFORGE)) {
+            CheckMenuItem item = new CheckMenuItem(type.displayName());
+            item.setOnAction(e -> {
+                if (item.isSelected()) {
+                    anyLoaderItem.setSelected(false);
+                }
+                if (loaderItems.values().stream().noneMatch(CheckMenuItem::isSelected)) {
+                    anyLoaderItem.setSelected(true);
+                }
+                refreshLoaderMenuText();
+            });
+            loaderItems.put(type, item);
+            loadersMenu.getItems().add(item);
+        }
+
+        MenuItem quilt = new MenuItem("Quilt");
+        quilt.setDisable(true);
+        loadersMenu.getItems().add(quilt);
+    }
+
+    private static ListCell<LauncherService.InstalledVersion> installedCell() {
+        return new ListCell<>() {
+            @Override
+            protected void updateItem(LauncherService.InstalledVersion item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null ? null : item.displayName());
+            }
+        };
+    }
+
+    private static Label filterLabel(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("mod-filter-label");
+        return label;
+    }
+
+    private void refreshLoaderMenuText() {
+        List<String> selected = new ArrayList<>();
+        for (Map.Entry<LoaderType, CheckMenuItem> entry : loaderItems.entrySet()) {
+            if (entry.getValue().isSelected()) {
+                selected.add(entry.getKey().displayName());
+            }
+        }
+        if (selected.isEmpty()) {
+            anyLoaderItem.setSelected(true);
+            loadersMenu.setText("任意 Mod 加载器");
+        } else {
+            loadersMenu.setText(String.join(" + ", selected));
+        }
+    }
+
+    // ===== 构建：结果列表 / 底部 =====
+
     private void buildCenter() {
+        warningLabel.getStyleClass().add("mod-warning");
+        warningLabel.setWrapText(true);
+        warningLabel.setMaxWidth(Double.MAX_VALUE);
+        warningLabel.setVisible(false);
+        warningLabel.setManaged(false);
+
         resultList.getStyleClass().add("mod-list");
         resultList.setCellFactory(view -> new ModCell());
         resultList.setOnMouseClicked(e -> {
-            ModrinthClient.ModHit hit = resultList.getSelectionModel().getSelectedItem();
-            if (hit != null) {
-                openDetail(hit);
+            ResourceProject project = resultList.getSelectionModel().getSelectedItem();
+            if (project != null) {
+                openDetail(project);
             }
         });
+        centerStack.getStyleClass().add("mod-results");
 
         emptyLabel.getStyleClass().add("mod-empty");
         emptyLabel.setWrapText(true);
-        emptyLabel.setMaxWidth(420);
+        emptyLabel.setMaxWidth(520);
         StackPane.setAlignment(emptyLabel, Pos.CENTER);
 
-        centerStack.getStyleClass().add("mod-results");
-        setCenter(centerStack);
+        VBox results = new VBox(8, warningLabel, centerStack);
+        VBox.setVgrow(centerStack, Priority.ALWAYS);
+        setCenter(results);
     }
 
     private HBox buildFooter() {
+        statusLabel.getStyleClass().add("section-hint");
+
         loadMore.getStyleClass().add("ghost-button");
         loadMore.setOnAction(e -> search(true));
         loadMore.setVisible(false);
         loadMore.setManaged(false);
 
-        statusLabel.getStyleClass().add("section-hint");
-
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        HBox box = new HBox(10, statusLabel, spacer, loadMore);
-        box.setAlignment(Pos.CENTER_LEFT);
-        box.getStyleClass().add("mod-footer");
-        return box;
+        HBox footer = new HBox(10, statusLabel, spacer, loadMore);
+        footer.setAlignment(Pos.CENTER_LEFT);
+        footer.getStyleClass().add("mod-footer");
+        return footer;
     }
 
-    // ===== 生命周期（由下载中心调用） =====
+    // ===== 生命周期（下载中心调用） =====
 
-    /** 切到本页签：重新读已安装版本（模组只能装到已装版本里）。 */
     public void onShown() {
         active = true;
         controller.loadInstalled(this::renderInstalled, this::installedFailed);
     }
 
-    /** 切走本页签：作废在途搜索结果并关掉详情对话框。 */
     public void onHidden() {
         active = false;
         searchSeq.incrementAndGet();
         closeDetail();
     }
 
-    /** 切换游戏目录：清空一切。 */
     public void reset() {
         active = false;
         searchSeq.incrementAndGet();
         closeDetail();
         installed = List.of();
-        selected = null;
-        versionBox.getItems().clear();
-        versionBox.setDisable(true);
+        installBox.getItems().clear();
+        installBox.setValue(null);
+        installBox.setDisable(true);
         hits.clear();
         totalHits = 0;
+        nextOffset = 0;
         loading = false;
         loadMore.setVisible(false);
         loadMore.setManaged(false);
         statusLabel.setText("");
-        loaderHint.setText("正在读取已安装版本…");
-        searchField.setDisable(true);
-        searchButton.setDisable(true);
+        setWarning(null);
         showEmpty("正在读取已安装版本…");
+        resetFilters(false);
     }
 
-    // ===== 版本下拉 =====
+    // ===== 已安装版本 → 筛选项 / 安装目标 =====
 
     private void renderInstalled(List<LauncherService.InstalledVersion> list) {
         installed = list == null ? List.of() : list;
-        String keepId = selected == null ? null : selected.id();
 
         List<LauncherService.InstalledVersion> sorted = new ArrayList<>(installed);
-        // 有加载器的版本排前面，方便默认选中「能装模组」的那个
-        sorted.sort(Comparator.comparing(v -> v.loaderType() == null));
+        sorted.sort((a, b) -> Boolean.compare(a.loaderType() == null, b.loaderType() == null));
 
-        versionBox.getItems().setAll(sorted);
-        versionBox.setDisable(sorted.isEmpty());
-
+        installBox.getItems().setAll(sorted);
         if (sorted.isEmpty()) {
-            selected = null;
-            loaderHint.setText("先去原版游戏里装一个带 Fabric 的版本");
-            searchField.setDisable(true);
-            searchButton.setDisable(true);
-            showEmpty("先去原版游戏里装一个带 Fabric 的版本");
+            installBox.setValue(null);
+            installBox.setDisable(true);
+            installHint.setText("没有已安装版本；先去「原版游戏」装一个带 Fabric 的版本");
+        } else {
+            installBox.setDisable(false);
+            LauncherService.InstalledVersion keep = installBox.getValue();
+            if (keep == null || sorted.stream().noneMatch(v -> v.id().equals(keep.id()))) {
+                installBox.setValue(sorted.get(0));
+            }
+            updateInstallHint(installBox.getValue());
+        }
+
+        defaultVersion = sorted.isEmpty() || sorted.get(0).mcVersion() == null
+                ? ALL : sorted.get(0).mcVersion();
+        rebuildVersionOptions();
+        if (!active) {
+            showEmpty("准备好条件后点「搜索」");
             return;
         }
+        search(false);
+    }
 
-        LauncherService.InstalledVersion target = null;
-        if (keepId != null) {
-            for (LauncherService.InstalledVersion version : sorted) {
-                if (version.id().equals(keepId)) {
-                    target = version;
-                    break;
-                }
+    private void rebuildVersionOptions() {
+        Set<String> versions = new LinkedHashSet<>();
+        versions.add(ALL);
+        for (LauncherService.InstalledVersion version : installed) {
+            if (version.mcVersion() != null && !version.mcVersion().isBlank()) {
+                versions.add(version.mcVersion());
             }
         }
-        if (target == null) {
-            target = sorted.get(0);
+        versions.addAll(COMMON_VERSIONS);
+
+        String current = readVersionFilter();
+        versionBox.getItems().setAll(versions);
+        if (current == null) {
+            versionBox.setValue(ALL);
+        } else {
+            versionBox.setValue(current);
         }
-        versionBox.setValue(target);
-        if (target == selected) {
-            // 值没变时监听器不会触发，手动同步一次状态
-            onVersionChosen(target);
+        defaultVersion = versionBox.getValue() == null ? ALL : versionBox.getValue();
+    }
+
+    private void updateInstallHint(LauncherService.InstalledVersion version) {
+        if (version == null) {
+            installHint.setText("没有已安装版本，无法安装 Mod");
+            return;
         }
+        installHint.setText("下载目录：" + controller.modsDir(version.id()));
     }
 
     private void installedFailed(String message) {
-        versionBox.setDisable(true);
-        loaderHint.setText("读取已安装版本失败：" + message);
+        installBox.setDisable(true);
+        installLabelError("读取已安装版本失败：" + message);
         showEmpty("读取已安装版本失败：" + message);
     }
 
-    private void onVersionChosen(LauncherService.InstalledVersion version) {
-        selected = version;
-        hits.clear();
-        totalHits = 0;
-        statusLabel.setText("");
-        loadMore.setVisible(false);
-        loadMore.setManaged(false);
+    private void installLabelError(String text) {
+        installHint.setText(text);
+    }
 
-        boolean noVersion = version == null;
-        boolean vanilla = !noVersion && version.loaderType() == null;
+    // ===== 条件读写 =====
 
-        if (noVersion) {
-            loaderHint.setText("还没有选择版本");
-            searchField.setDisable(true);
-            searchButton.setDisable(true);
-            showEmpty("先去原版游戏里装一个带 Fabric 的版本");
-            return;
+    private void resetFilters(boolean searchNow) {
+        nameField.clear();
+        anyLoaderItem.setSelected(true);
+        loaderItems.values().forEach(item -> item.setSelected(false));
+        refreshLoaderMenuText();
+        categoryBox.setValue(ALL);
+        sourceBox.setValue(ALL);
+        if (versionBox.getItems().isEmpty()) {
+            versionBox.getItems().add(ALL);
         }
-        if (vanilla) {
-            loaderHint.setText("该版本没有模组加载器，无法安装模组");
-            searchField.setDisable(true);
-            searchButton.setDisable(true);
-            showEmpty("该版本是原版，没有模组加载器；装上 Fabric / Forge 之后再来这里");
-            return;
-        }
-
-        String loaderName = version.loaderType().displayName()
-                + (version.loaderVersion() == null || version.loaderVersion().isBlank()
-                ? "" : " " + version.loaderVersion());
-        loaderHint.setText("加载器自动识别：" + loaderName + " · MC " + version.mcVersion());
-        searchField.setDisable(false);
-        searchButton.setDisable(false);
-
-        if (active) {
-            // 默认空关键词搜一次（Modrinth 返回热门模组）
+        versionBox.setValue(defaultVersion == null ? ALL : defaultVersion);
+        if (searchNow && active) {
             search(false);
-        } else {
-            showEmpty("点「搜索」查看这个版本可用的模组");
         }
     }
 
-    // ===== 搜索 / 分页 =====
+    /** 版本筛选：可编辑下拉里手输的内容优先；「全部」/空 → null（不筛）。 */
+    private String readVersionFilter() {
+        String text = versionBox.getEditor() == null ? null : versionBox.getEditor().getText();
+        if (text == null || text.isBlank()) {
+            text = versionBox.getValue();
+        }
+        if (text == null || text.isBlank() || ALL.equals(text.strip())) {
+            return null;
+        }
+        return text.strip();
+    }
 
-    /** 触发搜索：append=false 从头搜，true 追加下一页。 */
-    private void search(boolean append) {
-        LauncherService.InstalledVersion version = selected;
-        if (version == null || version.loaderType() == null) {
+    private Set<LoaderType> selectedLoaders() {
+        Set<LoaderType> loaders = new LinkedHashSet<>();
+        for (Map.Entry<LoaderType, CheckMenuItem> entry : loaderItems.entrySet()) {
+            if (entry.getValue().isSelected()) {
+                loaders.add(entry.getKey());
+            }
+        }
+        return loaders;
+    }
+
+    private ResourceCategory currentCategory() {
+        String label = categoryBox.getValue();
+        if (label == null || ALL.equals(label)) {
+            return null;
+        }
+        return ResourceCategories.byLabel(ResourceType.MOD, label);
+    }
+
+    private SearchQuery buildQuery(int offset) {
+        String source = sourceBox.getValue() == null ? ALL : sourceBox.getValue();
+        boolean curseForge = !SOURCE_MODRINTH.equals(source);
+        boolean modrinth = !SOURCE_CURSEFORGE.equals(source);
+        return SearchQuery.builder()
+                .query(nameField.getText() == null ? "" : nameField.getText().strip())
+                .mcVersion(readVersionFilter())
+                .loaders(selectedLoaders())
+                .category(currentCategory())
+                .sources(curseForge, modrinth)
+                .page(offset, PAGE_SIZE)
+                .build();
+    }
+
+    // ===== 搜索 =====
+
+    public void search(boolean append) {
+        if (loading) {
             return;
         }
-        String query = searchField.getText() == null ? "" : searchField.getText().strip();
-        int offset = append ? hits.size() : 0;
-
+        int offset = append ? nextOffset : 0;
+        startOffset = offset;
+        SearchQuery query = buildQuery(offset);
         long seq = searchSeq.incrementAndGet();
         loading = true;
-        searchField.setDisable(true);
         searchButton.setDisable(true);
         loadMore.setDisable(true);
         statusLabel.setText(append ? "正在加载更多…" : "正在搜索…");
         if (!append) {
-            showEmpty(query.isEmpty() ? "正在拉取热门模组…" : "正在搜索「" + query + "」…");
+            hits.clear();
+            setWarning(null);
+            showEmpty("正在搜索…");
         }
 
-        controller.searchMods(query, version.mcVersion(), version.loaderType(), offset, PAGE_SIZE,
-                result -> {
-                    if (seq != searchSeq.get()) {
-                        return;
-                    }
-                    loading = false;
-                    searchField.setDisable(false);
-                    searchButton.setDisable(false);
-                    List<ModrinthClient.ModHit> list = result == null ? List.of() : result.hits();
-                    if (append) {
-                        hits.addAll(list);
-                    } else {
-                        hits.setAll(list);
-                    }
-                    totalHits = result == null ? 0 : result.totalHits();
-                    updateFooter();
-                    if (hits.isEmpty()) {
-                        showEmpty("没有找到匹配的模组，换个关键词试试");
-                    } else {
-                        showList();
-                    }
-                },
-                error -> {
-                    if (seq != searchSeq.get()) {
-                        return;
-                    }
-                    loading = false;
-                    searchField.setDisable(false);
-                    searchButton.setDisable(false);
-                    statusLabel.setText("搜索失败：" + error);
-                    if (hits.isEmpty()) {
-                        showEmpty("搜索失败：" + error);
-                    }
-                });
+        controller.searchResources(ResourceType.MOD, query, report -> {
+            if (seq != searchSeq.get()) {
+                return;
+            }
+            loading = false;
+            searchButton.setDisable(false);
+            List<ResourceProject> items = report == null || report.result() == null
+                    ? List.of() : report.result().items();
+            if (append) {
+                hits.addAll(items);
+            } else {
+                hits.setAll(items);
+            }
+            totalHits = report == null || report.result() == null ? 0 : report.result().totalHits();
+            nextOffset = offset + PAGE_SIZE;
+            setWarning(report == null ? null : report.warning());
+            updateFooter();
+            if (hits.isEmpty()) {
+                showEmpty("没有找到匹配的 Mod，换个关键词或放宽筛选条件");
+            } else {
+                showList();
+            }
+        }, error -> {
+            if (seq != searchSeq.get()) {
+                return;
+            }
+            loading = false;
+            searchButton.setDisable(false);
+            loadMore.setDisable(false);
+            statusLabel.setText("搜索失败：" + error);
+            if (hits.isEmpty()) {
+                showEmpty("搜索失败：" + error);
+            }
+        });
     }
 
     private void updateFooter() {
         int shown = hits.size();
         statusLabel.setText(shown == 0
                 ? ""
-                : "共 " + String.format(Locale.ROOT, "%,d", totalHits) + " 个结果，已显示 " + shown);
+                : "共 " + String.format(Locale.ROOT, "%,d", totalHits)
+                + " 个结果，已显示 " + shown);
         boolean more = shown < totalHits;
         loadMore.setVisible(more);
         loadMore.setManaged(more);
         loadMore.setDisable(loading);
+    }
+
+    private void setWarning(String text) {
+        boolean show = text != null && !text.isBlank();
+        warningLabel.setText(show ? text : "");
+        warningLabel.setVisible(show);
+        warningLabel.setManaged(show);
     }
 
     private void showList() {
@@ -383,17 +589,17 @@ public final class ModDownloadPane extends BorderPane {
 
     // ===== 详情 =====
 
-    private void openDetail(ModrinthClient.ModHit hit) {
-        if (selected == null || selected.loaderType() == null) {
-            return;
-        }
+    private void openDetail(ResourceProject project) {
         closeDetail();
-        detail = new ModDetailDialog(window(), controller, launchBar, selected, hit, () -> {
-            // 下载完成后刷新一次「已安装」判断（下次打开详情可见）
-            if (active) {
-                statusLabel.setText("已安装 " + hit.title() + " 到 " + selected.id() + "/mods");
-            }
-        });
+        LauncherService.InstalledVersion target = installBox.getValue();
+        detail = new ModDetailDialog(window(), controller, launchBar, project,
+                readVersionFilter(), selectedLoaders(), target,
+                () -> {
+                    if (active) {
+                        statusLabel.setText("已安装 " + project.title()
+                                + (target == null ? "" : " 到 " + target.id() + "/mods"));
+                    }
+                });
         detail.show();
     }
 
@@ -404,59 +610,55 @@ public final class ModDownloadPane extends BorderPane {
         }
     }
 
-    // ===== 给预览脚本 / 外部用的入口 =====
+    // ===== 预览脚本 / 外部入口 =====
 
-    public void selectVersion(String versionId) {
-        if (versionId == null) {
-            return;
+    public void setQuery(String query) {
+        nameField.setText(query == null ? "" : query);
+    }
+
+    public void setVersionFilter(String version) {
+        versionBox.setValue(version == null || version.isBlank() ? ALL : version.strip());
+    }
+
+    public void setLoaders(LoaderType... loaders) {
+        loaderItems.values().forEach(item -> item.setSelected(false));
+        anyLoaderItem.setSelected(loaders == null || loaders.length == 0);
+        if (loaders != null) {
+            for (LoaderType loader : loaders) {
+                CheckMenuItem item = loaderItems.get(loader);
+                if (item != null) {
+                    item.setSelected(true);
+                    anyLoaderItem.setSelected(false);
+                }
+            }
         }
-        for (LauncherService.InstalledVersion version : versionBox.getItems()) {
+        refreshLoaderMenuText();
+    }
+
+    public void setCategoryLabel(String label) {
+        categoryBox.setValue(label == null || label.isBlank() ? ALL : label);
+    }
+
+    public void setSource(String source) {
+        sourceBox.setValue(source == null || source.isBlank() ? ALL : source);
+    }
+
+    public void selectInstallVersion(String versionId) {
+        for (LauncherService.InstalledVersion version : installBox.getItems()) {
             if (version.id().equals(versionId)) {
-                versionBox.setValue(version);
+                installBox.setValue(version);
                 return;
             }
         }
     }
 
-    /** 设关键词并立即搜（预览脚本 / 测试用）。 */
-    public void searchFor(String query) {
-        searchField.setText(query == null ? "" : query);
-        search(false);
-    }
-
-    public int installedCount() {
-        return installed.size();
-    }
-
-    public int hitCount() {
-        return hits.size();
-    }
-
-    public String statusText() {
-        return statusLabel.getText();
-    }
-
-    /** 加载器识别提示（预览脚本断言用）。 */
-    public String loaderHintText() {
-        return loaderHint.getText();
-    }
-
-    /** 搜索框当前是否禁用（原版/无版本时为 true）。 */
-    public boolean isSearchDisabled() {
-        return searchField.isDisable();
-    }
-
-    public String selectedVersionName() {
-        return selected == null ? null : selected.displayName();
-    }
-
-    public ModDetailDialog openFirstHit() {
-        if (hits.isEmpty()) {
+    public ModDetailDialog openHit(int index) {
+        if (index < 0 || index >= hits.size()) {
             return null;
         }
-        ModrinthClient.ModHit hit = hits.get(0);
-        resultList.getSelectionModel().select(0);
-        openDetail(hit);
+        ResourceProject project = hits.get(index);
+        resultList.getSelectionModel().select(index);
+        openDetail(project);
         return detail;
     }
 
@@ -464,12 +666,72 @@ public final class ModDownloadPane extends BorderPane {
         return detail;
     }
 
-    /** 当前目标版本的 mods 目录（预览脚本核对落盘用）。 */
-    public Path modsDirPath() {
-        return selected == null ? null : controller.modsDir(selected.id());
+    /** 列表里第一个非 CurseForge 结果的索引；-1 表示没有。 */
+    public int firstModrinthIndex() {
+        for (int i = 0; i < hits.size(); i++) {
+            if (!hits.get(i).isCurseForge()) {
+                return i;
+            }
+        }
+        return -1;
     }
 
-    /** 当前 mods 目录里的文件（名字 + 字节数），预览脚本核对用。 */
+    /** 把结果列表滚到指定行（预览截图想让两源标记同框）。 */
+    public void scrollToRow(int index) {
+        if (index >= 0 && index < hits.size()) {
+            resultList.scrollTo(index);
+        }
+    }
+
+    public int hitCount() {
+        return hits.size();
+    }
+
+    public int totalHits() {
+        return totalHits;
+    }
+
+    public int installedCount() {
+        return installed.size();
+    }
+
+    public String statusText() {
+        return statusLabel.getText();
+    }
+
+    public String warningText() {
+        return warningLabel.isVisible() ? warningLabel.getText() : "";
+    }
+
+    public String installHintText() {
+        return installHint.getText();
+    }
+
+    public String selectedInstallName() {
+        return installBox.getValue() == null ? null : installBox.getValue().displayName();
+    }
+
+    /** 当前结果里某一源的条数（预览脚本核对"两个源都出现了"）。 */
+    public int countBySource(boolean curseForge) {
+        int count = 0;
+        for (ResourceProject project : hits) {
+            if (project.isCurseForge() == curseForge) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** 当前条件下请求的第一页 offset（预览日志用）。 */
+    public int startOffset() {
+        return startOffset;
+    }
+
+    public Path modsDirPath() {
+        LauncherService.InstalledVersion target = installBox.getValue();
+        return target == null ? null : controller.modsDir(target.id());
+    }
+
     public List<String> listModFiles() {
         Path dir = modsDirPath();
         List<String> out = new ArrayList<>();
@@ -484,6 +746,35 @@ public final class ModDownloadPane extends BorderPane {
         return out;
     }
 
+    /** 预览截图用：把版本/加载器/类型三个下拉都展开。 */
+    public void showFilterPopups() {
+        try {
+            versionBox.show();
+        } catch (RuntimeException ignored) {
+            // 有的弹层在无鼠标时打不开，忽略
+        }
+        try {
+            loadersMenu.show();
+        } catch (RuntimeException ignored) {
+            // 同上
+        }
+        try {
+            categoryBox.show();
+        } catch (RuntimeException ignored) {
+            // 同上
+        }
+    }
+
+    public void hideFilterPopups() {
+        try {
+            versionBox.hide();
+            loadersMenu.hide();
+            categoryBox.hide();
+        } catch (RuntimeException ignored) {
+            // 关闭失败不影响
+        }
+    }
+
     private static long size(Path path) {
         try {
             return Files.size(path);
@@ -492,51 +783,150 @@ public final class ModDownloadPane extends BorderPane {
         }
     }
 
-    private static Window windowOf(javafx.scene.Node node) {
-        return node.getScene() == null ? null : node.getScene().getWindow();
-    }
-
     private Window window() {
-        return windowOf(this);
+        return getScene() == null ? null : getScene().getWindow();
     }
 
-    /** 结果列表的一行：图标 + 标题 + 作者/下载量 + 简介 + 箭头。 */
-    private static final class ModCell extends ListCell<ModrinthClient.ModHit> {
+    // ===== 分类 / 加载器显示 =====
+
+    private static final Map<String, String> CATEGORY_LABELS = buildCategoryLabels();
+
+    private static Map<String, String> buildCategoryLabels() {
+        Map<String, String> map = new HashMap<>();
+        for (ResourceCategory category : ResourceCategories.of(ResourceType.MOD)) {
+            if (category.modrinthSlug() != null) {
+                map.put(category.modrinthSlug().toLowerCase(Locale.ROOT), category.label());
+            }
+        }
+        // CurseForge 返回英文分类名，常见项顺手对上中文；对不上就按原样显示
+        map.put("optimization", "性能优化");
+        map.put("technology", "科技");
+        map.put("adventure", "冒险");
+        map.put("magic", "魔法");
+        map.put("decoration", "装饰");
+        map.put("storage", "仓储");
+        map.put("utility", "实用");
+        map.put("equipment", "装备与工具");
+        map.put("worldgen", "世界元素");
+        map.put("world gen", "世界元素");
+        map.put("mobs", "生物");
+        map.put("library", "支持库");
+        map.put("api and library", "支持库");
+        map.put("server", "服务器");
+        map.put("food", "食物与烹饪");
+        map.put("game mechanics", "游戏机制");
+        map.put("transportation", "运输");
+        return Map.copyOf(map);
+    }
+
+    private static String categoryLabel(List<String> categories) {
+        if (categories == null || categories.isEmpty()) {
+            return "未分类";
+        }
+        for (String raw : categories) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String mapped = CATEGORY_LABELS.get(raw.strip().toLowerCase(Locale.ROOT));
+            if (mapped != null) {
+                return mapped;
+            }
+        }
+        String first = categories.get(0);
+        return first == null || first.isBlank() ? "未分类" : first;
+    }
+
+    private static String loaderLabel(List<String> loaders) {
+        if (loaders == null || loaders.isEmpty()) {
+            return "通用";
+        }
+        List<String> out = new ArrayList<>();
+        for (String raw : loaders) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            out.add(switch (raw.toLowerCase(Locale.ROOT)) {
+                case "fabric" -> "Fabric";
+                case "forge" -> "Forge";
+                case "neoforge" -> "NeoForge";
+                case "quilt" -> "Quilt";
+                case "liteloader" -> "LiteLoader";
+                case "rift" -> "Rift";
+                default -> raw;
+            });
+            if (out.size() >= 3) {
+                break;
+            }
+        }
+        return out.isEmpty() ? "通用" : String.join(" / ", out);
+    }
+
+    private static String shortDate(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "未知时间";
+        }
+        return raw.length() >= 10 ? raw.substring(0, 10) : raw;
+    }
+
+    /** 结果列表的一行：图标 / 名称 / 简介 / 分类 / 加载器 · 下载 · 日期 · 来源。 */
+    private static final class ModCell extends ListCell<ResourceProject> {
 
         private final StackPane iconBox = new StackPane();
         private final ImageView iconView = new ImageView();
         private final Region placeholder = new Region();
         private final Label title = new Label();
-        private final Label meta = new Label();
         private final Label desc = new Label();
+        private final Label category = new Label();
+        private final Label loaders = new Label();
+        private final Label downloads = new Label();
+        private final Label date = new Label();
+        private final Label source = new Label();
         private final HBox root;
         private String iconUrl;
 
         ModCell() {
             placeholder.getStyleClass().add("mod-icon-placeholder");
-            iconView.setFitWidth(40);
-            iconView.setFitHeight(40);
+            iconView.setFitWidth(44);
+            iconView.setFitHeight(44);
             iconView.setPreserveRatio(true);
             iconView.setSmooth(true);
             iconView.setVisible(false);
             iconBox.getStyleClass().add("mod-icon");
-            iconBox.setMinSize(40, 40);
-            iconBox.setPrefSize(40, 40);
-            iconBox.setMaxSize(40, 40);
+            iconBox.setMinSize(44, 44);
+            iconBox.setPrefSize(44, 44);
+            iconBox.setMaxSize(44, 44);
             iconBox.getChildren().addAll(placeholder, iconView);
 
             title.getStyleClass().add("mod-title");
-            meta.getStyleClass().add("mod-meta");
+            title.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
             desc.getStyleClass().add("mod-desc");
-            desc.setWrapText(true);
-            Label arrow = new Label("▸");
-            arrow.getStyleClass().add("mod-arrow");
+            desc.setWrapText(false);
+            desc.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+            desc.setMaxWidth(Double.MAX_VALUE);
 
-            VBox text = new VBox(3, title, meta, desc);
+            category.getStyleClass().addAll("mod-tag");
+            loaders.getStyleClass().add("mod-meta");
+            downloads.getStyleClass().add("mod-meta");
+            date.getStyleClass().add("mod-meta");
+            source.getStyleClass().add("mod-meta");
+
+            HBox metaRow = new HBox(10, loaders, downloads, date, source);
+            metaRow.setAlignment(Pos.CENTER_LEFT);
+
+            VBox text = new VBox(3, title, desc, category, metaRow);
+            text.setMaxWidth(Double.MAX_VALUE);
             HBox.setHgrow(text, Priority.ALWAYS);
-            root = new HBox(12, iconBox, text, arrow);
+
+            root = new HBox(12, iconBox, text);
             root.setAlignment(Pos.CENTER_LEFT);
             root.getStyleClass().add("mod-cell");
+
+            // 列表窄的时候长简介/长名字要截断，否则会顶出卡片右边
+            widthProperty().addListener((obs, oldWidth, newWidth) -> {
+                double available = Math.max(140, newWidth.doubleValue() - 96);
+                title.setMaxWidth(available);
+                desc.setMaxWidth(available);
+            });
             setOnMouseClicked(e -> {
                 if (getItem() != null) {
                     getListView().getSelectionModel().select(getItem());
@@ -545,7 +935,7 @@ public final class ModDownloadPane extends BorderPane {
         }
 
         @Override
-        protected void updateItem(ModrinthClient.ModHit item, boolean empty) {
+        protected void updateItem(ResourceProject item, boolean empty) {
             super.updateItem(item, empty);
             if (empty || item == null) {
                 setGraphic(null);
@@ -556,8 +946,14 @@ public final class ModDownloadPane extends BorderPane {
                 return;
             }
             title.setText(item.title() == null || item.title().isBlank() ? "(未命名)" : item.title());
-            meta.setText(buildMeta(item));
             desc.setText(item.description() == null ? "" : item.description());
+            category.setText(categoryLabel(item.categories()));
+            loaders.setText(loaderLabel(item.loaders()));
+            downloads.setText("↓ " + item.downloadsText());
+            date.setText("↑ " + shortDate(item.dateModified()));
+            source.setText("🌐 " + item.sourceLabel());
+            source.getStyleClass().removeAll("mod-source-cf", "mod-source-mr");
+            source.getStyleClass().add(item.isCurseForge() ? "mod-source-cf" : "mod-source-mr");
             placeholder.setStyle("-fx-background-color: " + placeholderColor(item.title()) + ";");
             setGraphic(root);
             loadIcon(item.iconUrl());
@@ -587,38 +983,19 @@ public final class ModDownloadPane extends BorderPane {
                         });
                     }
                 });
-                image.errorProperty().addListener((obs, oldValue, failed) -> {
-                    if (Boolean.TRUE.equals(failed) && url.equals(iconUrl)) {
-                        Platform.runLater(() -> {
-                            if (url.equals(iconUrl)) {
-                                iconView.setImage(null);
-                                iconView.setVisible(false);
-                            }
-                        });
-                    }
-                });
                 if (!image.isError() && image.getProgress() >= 1.0) {
                     iconView.setImage(image);
                     iconView.setVisible(true);
                 }
             } catch (RuntimeException e) {
-                // 非法 URL 之类：保持占位色块
                 iconView.setImage(null);
                 iconView.setVisible(false);
             }
         }
 
-        private static String buildMeta(ModrinthClient.ModHit hit) {
-            String author = hit.author() == null || hit.author().isBlank() ? "未知作者" : hit.author();
-            return author + " · " + String.format(Locale.ROOT, "%,d", hit.downloads()) + " 次下载"
-                    + (hit.categories() == null || hit.categories().isEmpty()
-                    ? "" : " · " + String.join(", ", hit.categories()));
-        }
-
         private static String placeholderColor(String title) {
             int hash = title == null ? 0 : Math.abs(title.hashCode());
-            double hue = hash % 360;
-            Color color = Color.hsb(hue, 0.32, 0.42);
+            Color color = Color.hsb(hash % 360, 0.32, 0.42);
             return String.format(Locale.ROOT, "rgba(%d, %d, %d, 0.9)",
                     (int) Math.round(color.getRed() * 255),
                     (int) Math.round(color.getGreen() * 255),

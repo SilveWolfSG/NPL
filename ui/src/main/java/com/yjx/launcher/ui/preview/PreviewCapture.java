@@ -18,17 +18,20 @@ import com.yjx.launcher.ui.background.BackgroundCropDialog;
 import com.yjx.launcher.ui.background.BackgroundStore;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.config.LauncherTheme;
+import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.config.UiTheme;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.scene.SnapshotParameters;
 import javafx.scene.image.Image;
 import javafx.scene.image.PixelReader;
+import javafx.scene.image.PixelWriter;
 import javafx.scene.image.WritableImage;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
+import javafx.scene.robot.Robot;
 import javafx.scene.layout.Region;
 import javafx.stage.Stage;
 import javafx.util.Duration;
@@ -224,75 +227,127 @@ public final class PreviewCapture {
             });
         });
     }
-    /** Mod 页验证模式：真实联网搜 sodium → 打开详情 → 下载主文件 → 核对落盘。 */
-    public static boolean modEnabled() {
-        return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.mod"));
+    /** Mod 页（五维筛选 + 双源）验证模式。 */
+    public static boolean modSearchEnabled() {
+        return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.mod2"));
     }
 
-    public static void runModPreview(Stage stage, AppShell shell, Path dir) {
+    public static void runModSearchPreview(Stage stage, AppShell shell, Path dir) {
         try {
             Files.createDirectories(dir);
         } catch (IOException e) {
             log("创建输出目录失败: " + e.getMessage());
         }
-        after(2200, () -> {
+        after(2400, () -> {
             shell.showDownload();
             shell.downloadCenter().showMod();
-            after(1800, () -> {
+            await(() -> shell.downloadCenter().modPane().installedCount() > 0, 30_000, "已安装版本", () -> {
                 ModDownloadPane pane = shell.downloadCenter().modPane();
-                log("已安装版本数: " + pane.installedCount() + "，目标版本: " + pane.selectedVersionName());
-                if (pane.installedCount() == 0) {
-                    snapshot(stage, dir.resolve("preview-mod-empty.png"));
-                    log("没有任何已安装版本，空状态已截图，退出");
-                    finish();
-                    return;
-                }
-                pane.searchFor("sodium");
-                await(() -> pane.hitCount() > 0, 30_000, "模组搜索结果", () -> {
-                    log("搜索结果: " + pane.hitCount() + " 条，" + pane.statusText());
-                    snapshot(stage, dir.resolve("preview-mod-list.png"));
+                log("已安装版本数: " + pane.installedCount() + "，安装到: " + pane.selectedInstallName());
+                log("安装提示: " + pane.installHintText());
 
-                    ModDetailDialog dialog = pane.openFirstHit();
-                    if (dialog == null) {
-                        log("没有搜索结果，退出");
-                        finish();
-                        return;
-                    }
-                    await(() -> dialog.versionCount() > 0, 30_000, "模组可用版本", () -> {
-                        log("可用版本: " + dialog.versionCount() + " 个");
-                        snapshot(dialog.stage(), dir.resolve("preview-mod-detail.png"));
+                // 1) 五维筛选条（先搜出结果，再把下拉展开截图；弹出层是独立窗口，要整屏截）
+                pane.setVersionFilter("1.20.1");
+                pane.setLoaders(LoaderType.FABRIC);
+                pane.setSource("全部");
+                pane.setQuery("sodium");
+                pane.search(false);
+                await(() -> pane.hitCount() > 0, 60_000, "双源搜索结果", () -> {
+                    log("搜索 sodium: 条数=" + pane.hitCount() + "，总命中=" + pane.totalHits()
+                            + "，CurseForge=" + pane.countBySource(true)
+                            + "，Modrinth=" + pane.countBySource(false)
+                            + "，警告=" + (pane.warningText().isBlank() ? "无" : pane.warningText()));
 
-                        if (!dialog.isFirstDownloaded()) {
-                            dialog.clickFirstDownload();
-                        }
-                        await(() -> dialog.isFirstDownloaded() && !shell.launchBar().isBusy(),
-                                180_000, "模组下载完成", () -> {
-                            log("下载后状态: " + dialog.statusText());
-                            snapshot(dialog.stage(), dir.resolve("preview-mod-detail-installed.png"));
-                            dialog.close();
-                            after(500, () -> {
-                                log("底部状态条 busy=" + shell.launchBar().isBusy());
-                                log("mods 目录: " + pane.modsDirPath());
-                                log("目录内容: " + pane.listModFiles());
-                                snapshot(stage, dir.resolve("preview-mod-installed.png"));
-
-                                // 选原版（没有加载器）→ 搜索应禁用并给出提示
-                                pane.selectVersion("1.20.1");
-                                after(400, () -> {
-                                    log("原版提示: " + pane.loaderHintText()
-                                            + "，搜索框禁用=" + pane.isSearchDisabled());
-                                    snapshot(stage, dir.resolve("preview-mod-vanilla.png"));
-                                    log("Mod 预览完成，退出");
-                                    finish();
-                                });
-                            });
+                    Runnable showFilters = () -> {
+                        pane.showFilterPopups();
+                        after(900, () -> {
+                            snapshotWithPopups(stage, dir.resolve("preview-mod-filter.png"));
+                            pane.hideFilterPopups();
+                            after(600, () -> modResultsStage(stage, shell, pane, dir));
                         });
-                    });
+                    };
+
+                    if (pane.countBySource(true) == 0 || pane.countBySource(false) == 0) {
+                        log("首页只有单一来源，改用热门列表取双源样本");
+                        pane.setQuery("");
+                        pane.search(false);
+                        await(() -> pane.hitCount() > 0, 60_000, "双源热门结果", showFilters);
+                    } else {
+                        showFilters.run();
+                    }
                 });
             });
         });
     }
 
+    /** 截图双源结果 → 打开详情截版本列表 → 下载并核对落盘 → 类型筛选对比。 */
+    private static void modResultsStage(Stage stage, AppShell shell, ModDownloadPane pane, Path dir) {
+        log("结果: 条数=" + pane.hitCount() + "，总命中=" + pane.totalHits()
+                + "，CurseForge=" + pane.countBySource(true)
+                + "，Modrinth=" + pane.countBySource(false));
+        int firstModrinth = pane.firstModrinthIndex();
+        if (firstModrinth > 0) {
+            // 让「最后一个 CurseForge + 第一个 Modrinth」同框，截图里能看到两种来源标记
+            pane.scrollToRow(Math.max(0, firstModrinth - 1));
+        }
+        after(700, () -> {
+            snapshot(stage, dir.resolve("preview-mod-results.png"));
+
+            int index = pane.hitCount() > 1 ? 1 : 0;
+            ModDetailDialog dialog = pane.openHit(index);
+            if (dialog == null) {
+                log("没有结果，退出");
+                finish();
+                return;
+            }
+            await(() -> dialog.versionCount() > 0, 60_000, "可用文件列表", () -> {
+                log("详情: 可用文件 " + dialog.versionCount() + " 个");
+                snapshot(dialog.stage(), dir.resolve("preview-mod-detail2.png"));
+
+                if (!dialog.isFirstDownloaded()) {
+                    dialog.clickFirstDownload();
+                }
+                await(() -> dialog.isFirstDownloaded() && !shell.launchBar().isBusy(),
+                        240_000, "文件下载完成", () -> {
+                            log("下载后状态: " + dialog.statusText());
+                            dialog.close();
+                            after(500, () -> {
+                                log("mods 目录: " + pane.modsDirPath());
+                                log("目录内容: " + pane.listModFiles());
+
+                                // 类型筛选：性能优化，总命中数应与默认类型不同
+                                int before = pane.totalHits();
+                                pane.setCategoryLabel("性能优化");
+                                pane.setQuery("");
+                                pane.search(false);
+                                await(() -> !pane.statusText().startsWith("正在"), 60_000,
+                                        "类型筛选搜索", () -> {
+                                            log("类型=性能优化: 总命中=" + pane.totalHits()
+                                                    + "（默认类型时 " + before + "）");
+                                            snapshot(stage, dir.resolve("preview-mod-category.png"));
+                                            shell.applyTheme(LauncherTheme.Mode.DARK, shell.themeColor());
+                                            after(800, () -> {
+                                                snapshot(stage, dir.resolve("preview-mod-dark.png"));
+
+                                                // 版本下拉可编辑：手输一个不在列表里的版本也能搜
+                                                pane.setCategoryLabel("全部");
+                                                pane.setVersionFilter("1.21.9");
+                                                pane.setQuery("");
+                                                pane.search(false);
+                                                await(() -> !pane.statusText().startsWith("正在"), 60_000,
+                                                        "手输版本搜索", () -> {
+                                                            log("手输版本 1.21.9: 总命中=" + pane.totalHits()
+                                                                    + "（可编辑下拉生效）");
+                                                            log("Mod 五维筛选预览完成，退出");
+                                                            finish();
+                                                        });
+                                            });
+                                        });
+                            });
+                        });
+            });
+        });
+    }
     /** 登录 UI 验证模式：设置里的 client_id 区块 + 设备码对话框 + 登录后的账号区（全部 mock，不联网）。 */
     public static boolean loginEnabled() {
         return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.login"));
@@ -1113,6 +1168,74 @@ public final class PreviewCapture {
         }
     }
 
+    /**
+     * 场景截图 + 把所有弹层窗口（ComboBox / MenuButton 的 popup）按屏幕坐标合成上去。
+     *
+     * <p>JavaFX 的下拉弹层是独立 Window，{@code stage.getScene().snapshot()} 截不到；
+     * 这台机器上整屏抓图又会被前台窗口挡掉，所以直接对每个 popup 的 scene 各截一张，
+     * 再按 {@code popup.getX() - stage.getX()} 偏移做 alpha 混合。</p>
+     */
+    private static void snapshotWithPopups(Stage stage, Path out) {
+        try {
+            WritableImage base = stage.getScene().snapshot(null);
+            int width = (int) base.getWidth();
+            int height = (int) base.getHeight();
+            WritableImage result = new WritableImage(width, height);
+            PixelReader baseReader = base.getPixelReader();
+            PixelWriter writer = result.getPixelWriter();
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    writer.setArgb(x, y, baseReader.getArgb(x, y));
+                }
+            }
+
+            for (javafx.stage.Window window : javafx.stage.Window.getWindows()) {
+                if (window == stage || !window.isShowing() || window.getScene() == null) {
+                    continue;
+                }
+                WritableImage popup = window.getScene().snapshot(null);
+                int offsetX = (int) Math.round(window.getX() - stage.getX());
+                int offsetY = (int) Math.round(window.getY() - stage.getY());
+                PixelReader popupReader = popup.getPixelReader();
+                int popupWidth = (int) popup.getWidth();
+                int popupHeight = (int) popup.getHeight();
+                for (int y = 0; y < popupHeight; y++) {
+                    int targetY = offsetY + y;
+                    if (targetY < 0 || targetY >= height) {
+                        continue;
+                    }
+                    for (int x = 0; x < popupWidth; x++) {
+                        int targetX = offsetX + x;
+                        if (targetX < 0 || targetX >= width) {
+                            continue;
+                        }
+                        int argb = popupReader.getArgb(x, y);
+                        int alpha = (argb >>> 24) & 0xFF;
+                        if (alpha == 0) {
+                            continue;
+                        }
+                        if (alpha == 255) {
+                            writer.setArgb(targetX, targetY, argb);
+                            continue;
+                        }
+                        int below = baseReader.getArgb(targetX, targetY);
+                        int r = blend((argb >> 16) & 0xFF, (below >> 16) & 0xFF, alpha);
+                        int g = blend((argb >> 8) & 0xFF, (below >> 8) & 0xFF, alpha);
+                        int b = blend(argb & 0xFF, below & 0xFF, alpha);
+                        writer.setArgb(targetX, targetY, (255 << 24) | (r << 16) | (g << 8) | b);
+                    }
+                }
+            }
+            write(result, out);
+        } catch (Throwable t) {
+            log("弹层合成截图失败（退回场景截图）: " + t);
+            snapshot(stage, out);
+        }
+    }
+
+    private static int blend(int top, int bottom, int alpha) {
+        return (top * alpha + bottom * (255 - alpha)) / 255;
+    }
     private static void write(WritableImage image, Path out) throws IOException {
         int width = (int) image.getWidth();
         int height = (int) image.getHeight();

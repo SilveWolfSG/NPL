@@ -1,7 +1,9 @@
 package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.LauncherService;
-import com.yjx.launcher.mod.ModrinthClient;
+import com.yjx.launcher.loader.LoaderType;
+import com.yjx.launcher.mod.ResourceProject;
+import com.yjx.launcher.mod.ResourceSearcher;
 import com.yjx.launcher.ui.LaunchController;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -23,55 +25,59 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
- * 模组详情对话框：列出该模组在「目标版本 + 加载器」下可用的文件，并逐个下载。
+ * 资源详情对话框（Mod 页用）：列出该资源在「筛选版本 + 加载器」下可用的文件，并逐个下载。
  *
- * <p>打开时用 {@code versions(projectId, mcVersion, loader)} 拉列表（后台线程）；
- * 每行显示版本号 / 发布时间 / 文件名 + 「下载」按钮。文件已经存在于
- * {@code modsDir(版本)} 时按钮直接显示「已安装」并禁用。</p>
+ * <p>数据来自 {@code ResourceSearcher.versions(project, mcVersion, loaders)}；下载目标目录
+ * 是「安装到」那个已安装版本的 {@code modsDir}（版本隔离下是 versions/&lt;id&gt;/mods）。
+ * 同名文件已存在时按钮直接显示「已安装」。</p>
  */
 public final class ModDetailDialog {
 
     private final Stage stage = new Stage();
     private final LaunchController controller;
     private final LaunchBar launchBar;
-    private final LauncherService.InstalledVersion version;
-    private final ModrinthClient.ModHit hit;
+    private final ResourceProject project;
+    private final String mcVersion;
+    private final Set<LoaderType> loaders;
+    private final LauncherService.InstalledVersion target;
     private final Runnable onDownloaded;
 
     private final VBox rowsBox = new VBox(8);
-    private final Label statusLabel = new Label("正在获取可用版本…");
+    private final Label statusLabel = new Label("正在获取可用文件…");
     private final List<Button> downloadButtons = new ArrayList<>();
     private boolean closed;
     private double dragX;
     private double dragY;
 
     public ModDetailDialog(Window owner, LaunchController controller, LaunchBar launchBar,
-                           LauncherService.InstalledVersion version, ModrinthClient.ModHit hit,
-                           Runnable onDownloaded) {
+                           ResourceProject project, String mcVersion, Set<LoaderType> loaders,
+                           LauncherService.InstalledVersion target, Runnable onDownloaded) {
         this.controller = controller;
         this.launchBar = launchBar;
-        this.version = version;
-        this.hit = hit;
+        this.project = project;
+        this.mcVersion = mcVersion;
+        this.loaders = loaders == null ? Set.of() : Set.copyOf(loaders);
+        this.target = target;
         this.onDownloaded = onDownloaded;
 
         stage.initOwner(owner);
         stage.initModality(Modality.APPLICATION_MODAL);
         stage.initStyle(StageStyle.UNDECORATED);
-        stage.setTitle("模组详情 - " + (hit.title() == null ? "" : hit.title()));
+        stage.setTitle("资源详情 - " + (project.title() == null ? "" : project.title()));
         stage.setResizable(false);
 
-        Scene scene = new Scene(buildRoot(), 620, 460);
+        Scene scene = new Scene(buildRoot(), 660, 470);
         var css = ModDetailDialog.class.getResource("/com/yjx/launcher/ui/launcher.css");
         if (css != null) {
             scene.getStylesheets().add(css.toExternalForm());
         }
         stage.setScene(scene);
-        com.yjx.launcher.ui.config.UiTheme.decorate(scene.getRoot());
         stage.setOnHidden(e -> closed = true);
 
-        // 没有系统标题栏：整块卡片可拖动
+        // 没有系统标题栏：整块卡片可拖动（按钮区域不触发）
         scene.getRoot().setOnMousePressed(e -> {
             dragX = e.getScreenX() - stage.getX();
             dragY = e.getScreenY() - stage.getY();
@@ -86,11 +92,9 @@ public final class ModDetailDialog {
 
     // ===== 对外 =====
 
-    /** 打开对话框并异步拉取可用版本。 */
     public void show() {
         stage.show();
-        controller.loadModVersions(hit.projectId(), version.mcVersion(), version.loaderType(),
-                this::render, this::failed);
+        controller.loadResourceVersions(project, mcVersion, loaders, this::render, this::failed);
     }
 
     public Stage stage() {
@@ -115,7 +119,6 @@ public final class ModDetailDialog {
         }
     }
 
-    /** 第一个版本是否已经「已安装」。 */
     public boolean isFirstDownloaded() {
         return !downloadButtons.isEmpty() && "已安装".equals(downloadButtons.get(0).getText());
     }
@@ -130,15 +133,16 @@ public final class ModDetailDialog {
     // ===== UI =====
 
     private VBox buildRoot() {
-        Label title = new Label(hit.title() == null ? "(未命名)" : hit.title());
+        Label title = new Label(project.title() == null || project.title().isBlank() ? "(未命名)" : project.title());
         title.getStyleClass().add("mod-detail-title");
 
-        Label subtitle = new Label((hit.author() == null ? "未知作者" : hit.author())
-                + " · " + String.format(Locale.ROOT, "%,d", hit.downloads()) + " 次下载"
-                + " · " + version.displayName());
+        String targetText = target == null ? "未选择安装目标" : target.displayName();
+        Label subtitle = new Label((project.author() == null ? "未知作者" : project.author())
+                + " · " + project.downloadsText() + " 下载 · " + project.sourceLabel()
+                + " · 安装到 " + targetText);
         subtitle.getStyleClass().add("mod-meta");
 
-        Label description = new Label(hit.description() == null ? "" : hit.description());
+        Label description = new Label(project.description() == null ? "" : project.description());
         description.getStyleClass().add("mod-detail-desc");
         description.setWrapText(true);
 
@@ -146,7 +150,7 @@ public final class ModDetailDialog {
         scroll.getStyleClass().add("mod-detail-scroll");
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        scroll.setPrefViewportHeight(250);
+        scroll.setPrefViewportHeight(260);
         VBox.setVgrow(scroll, Priority.ALWAYS);
 
         statusLabel.getStyleClass().add("section-hint");
@@ -168,31 +172,30 @@ public final class ModDetailDialog {
 
     // ===== 数据 =====
 
-    private void render(List<ModrinthClient.ModVersion> versions) {
+    private void render(List<ResourceSearcher.ResourceVersion> versions) {
         if (closed) {
             return;
         }
         rowsBox.getChildren().clear();
         downloadButtons.clear();
         if (versions == null || versions.isEmpty()) {
-            statusLabel.setText("这个版本下没有可用的模组文件");
+            statusLabel.setText("当前筛选条件下没有可用的文件（试试把版本/加载器放宽）");
             return;
         }
         int shown = 0;
-        for (ModrinthClient.ModVersion modVersion : versions) {
-            ModrinthClient.ModFile file = modVersion.primaryFile();
-            if (file == null) {
+        for (ResourceSearcher.ResourceVersion version : versions) {
+            if (version.fileName() == null || version.fileName().isBlank()) {
                 continue;
             }
-            rowsBox.getChildren().add(buildRow(modVersion, file));
+            rowsBox.getChildren().add(buildRow(version));
             shown++;
             if (shown >= 40) {
                 break;
             }
         }
         statusLabel.setText(shown == 0
-                ? "这个版本下没有可用的模组文件"
-                : "共 " + versions.size() + " 个可用版本"
+                ? "当前筛选条件下没有可用的文件"
+                : "共 " + versions.size() + " 个可用文件"
                 + (versions.size() > shown ? "（显示前 " + shown + " 个）" : ""));
     }
 
@@ -200,32 +203,41 @@ public final class ModDetailDialog {
         if (closed) {
             return;
         }
-        statusLabel.setText("获取可用版本失败：" + message);
+        statusLabel.setText("获取可用文件失败：" + message);
     }
 
-    private HBox buildRow(ModrinthClient.ModVersion modVersion, ModrinthClient.ModFile file) {
-        String versionNumber = modVersion.versionNumber() == null || modVersion.versionNumber().isBlank()
-                ? modVersion.name() : modVersion.versionNumber();
-        Label number = new Label(versionNumber == null ? "未命名版本" : versionNumber);
-        number.getStyleClass().add("mod-detail-version");
+    private HBox buildRow(ResourceSearcher.ResourceVersion version) {
+        String number = version.versionNumber() == null || version.versionNumber().isBlank()
+                ? version.name() : version.versionNumber();
+        Label versionLabel = new Label(number == null || number.isBlank() ? "未命名版本" : number);
+        versionLabel.getStyleClass().add("mod-detail-version");
 
-        Label meta = new Label(formatDate(modVersion.datePublished()) + " · "
-                + (file.filename() == null ? "文件" : file.filename()));
+        String size = version.size() > 0 ? ResourceSearcher.sizeText(version.size()) : "大小未知";
+        Label meta = new Label(version.fileName() + " · " + size + " · "
+                + ("curseforge".equals(version.source()) ? "CurseForge" : "Modrinth"));
         meta.getStyleClass().add("mod-meta");
         meta.setWrapText(true);
 
-        VBox text = new VBox(3, number, meta);
+        Label compat = new Label(compatText(version));
+        compat.getStyleClass().add("mod-tag");
+
+        VBox text = new VBox(3, versionLabel, meta, compat);
         HBox.setHgrow(text, Priority.ALWAYS);
 
-        Path target = controller.modsDir(version.id()).resolve(file.filename());
+        Path dir = target == null ? null : controller.modsDir(target.id());
         Button download = new Button("下载");
         download.getStyleClass().add("ghost-button");
         downloadButtons.add(download);
-        if (Files.isRegularFile(target)) {
+
+        if (dir == null) {
+            download.setText("无目标版本");
+            download.setDisable(true);
+            statusLabel.setText("没有选择安装目标，先在筛选条下方选一个已安装版本");
+        } else if (Files.isRegularFile(dir.resolve(version.fileName()))) {
             download.setText("已安装");
             download.setDisable(true);
         } else {
-            download.setOnAction(e -> startDownload(file, download));
+            download.setOnAction(e -> startDownload(version, download));
         }
 
         HBox row = new HBox(12, text, download);
@@ -234,15 +246,33 @@ public final class ModDetailDialog {
         return row;
     }
 
-    private void startDownload(ModrinthClient.ModFile file, Button button) {
+    private static String compatText(ResourceSearcher.ResourceVersion version) {
+        List<String> parts = new ArrayList<>();
+        if (version.gameVersions() != null && !version.gameVersions().isEmpty()) {
+            List<String> versions = version.gameVersions();
+            parts.add(versions.size() > 4
+                    ? String.join(" / ", versions.subList(0, 4)) + " …"
+                    : String.join(" / ", versions));
+        }
+        if (version.loaders() != null && !version.loaders().isEmpty()) {
+            parts.add(String.join(" / ", version.loaders()));
+        }
+        return parts.isEmpty() ? "通用" : String.join(" · ", parts);
+    }
+
+    private void startDownload(ResourceSearcher.ResourceVersion version, Button button) {
+        if (target == null) {
+            statusLabel.setText("没有选择安装目标，无法下载");
+            return;
+        }
+        Path dir = controller.modsDir(target.id());
         button.setText("下载中…");
         button.setDisable(true);
-        boolean started = controller.downloadModFile(file, controller.modsDir(version.id()), version.id(),
-                launchBar,
+        boolean started = controller.downloadResource(version, dir, target.id(), launchBar,
                 saved -> {
                     button.setText("已安装");
                     button.setDisable(true);
-                    statusLabel.setText("已安装 " + file.filename());
+                    statusLabel.setText("已安装 " + version.fileName());
                     if (onDownloaded != null) {
                         onDownloaded.run();
                     }
@@ -270,12 +300,5 @@ public final class ModDetailDialog {
             node = node.getParent();
         }
         return false;
-    }
-
-    private static String formatDate(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "未知时间";
-        }
-        return raw.length() >= 10 ? raw.substring(0, 10) : raw;
     }
 }

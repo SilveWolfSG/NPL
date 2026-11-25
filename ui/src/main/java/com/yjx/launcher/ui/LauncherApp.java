@@ -135,8 +135,8 @@ public class LauncherApp extends Application {
             PreviewCapture.runPopupTest(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.resetThemeEnabled()) {
             PreviewCapture.runThemeReset(stage, shell, PreviewCapture.outputDir());
-        } else if (PreviewCapture.modEnabled()) {
-            PreviewCapture.runModPreview(stage, shell, PreviewCapture.outputDir());
+        } else if (PreviewCapture.modSearchEnabled()) {
+            PreviewCapture.runModSearchPreview(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.loginEnabled()) {
             PreviewCapture.runLoginPreview(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.themeEnabled()) {

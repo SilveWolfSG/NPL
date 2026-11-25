@@ -134,8 +134,8 @@ gradle :cli:run --args="run 1.20.1 --dir D:\mc-test --username Steve"
 
 - 目前只支持**不带 `inheritsFrom` 的完整版本 JSON**（加载器版本需先合并父版本，尚未实现）
 - 无正版登录，仅离线账号
-- 下载源暂固定为官方源，尚未支持镜像切换
-- Java 运行时只做**本机扫描**，找不到匹配版本时不会自动下载 JRE
+- 下载源暂固定为官方源，尚未支持镜像切换（仅 Fabric 元数据走 BMCLAPI）
+- Java 运行时优先扫描本机；缺失时会**自动下载** Temurin 到 `~/.nullpointer/jre/`
 
 ## 实测记录
 
@@ -155,6 +155,25 @@ gradle :cli:run --args="run 1.20.1 --dir D:\mc-test --username Steve"
 **meta.fabricmc.net 会卡死 Java 客户端**：curl 能下（慢），Java `HttpClient` 同步 `send` 会永久挂住（实测 449 秒不返回，`HttpRequest.timeout` 也不生效）——Cloudflare 对非浏览器 TLS 指纹的处理。改用 `sendAsync + orTimeout` 做硬超时，加载器元数据优先走 BMCLAPI 镜像（profile 0.2 秒 vs 官方 60 秒没下完）。
 
 **增量编译残留**：`core/build/classes` 里残留源码已删除的旧 class 会导致「找不到符号」的假编译错误，先 `gradle :core:clean` 即可。
+
+## 致谢
+
+**[PCL (Plain Craft Launcher)](https://github.com/Meloong-Git/PCL)** —— 作者：龙腾猫跃
+
+本项目的下载中心布局、双源搜索策略、启动参数调优、版本隔离判定等**设计思路**借鉴自 PCL。
+具体包括：资源分类表的构成方式、CurseForge 与 Modrinth 双源合并去重的做法、
+精调 G1GC 的参数组合、部分设置项的定义。
+
+**代码为 Java 从零独立实现，未复制 PCL 的任何源代码。**
+（PCL 是 VB.NET + WPF，本项目是 Java + JavaFX，架构与实现均不相同。）
+
+另致谢以下数据与资源提供方：
+
+- [Modrinth](https://modrinth.com) —— 模组数据与文件
+- [CurseForge](https://www.curseforge.com) —— 模组数据（经 [BMCLAPI 镜像](https://bmclapi2.bangbang93.com) 访问）
+- [BMCLAPI](https://bmclapi2.bangbang93.com) —— Fabric 元数据镜像
+- [Adoptium Temurin](https://adoptium.net) / [清华镜像](https://mirrors.tuna.tsinghua.edu.cn/Adoptium/) —— JRE 自动下载源
+- 微软 / Mojang 提供的官方元数据（piston-meta / piston-data）
 
 ## 免责声明
 

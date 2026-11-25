@@ -7,13 +7,18 @@ import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
-import com.yjx.launcher.mod.ModrinthClient;
+import com.yjx.launcher.mod.ResourceProject;
+import com.yjx.launcher.mod.ResourceSearcher;
+import com.yjx.launcher.mod.ResourceType;
+import com.yjx.launcher.mod.SearchQuery;
+import com.yjx.launcher.net.Http;
 import javafx.application.Platform;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -594,33 +599,35 @@ public final class LaunchController implements AutoCloseable {
         }
     }
 
-    // ===== Modrinth 模组 =====
+    // ===== 双源资源搜索（CurseForge + Modrinth） =====
 
-    /** 后台搜索模组：mcVersion / loader 由界面按「目标版本」自动带进来。 */
-    public void searchMods(String query, String mcVersion, LoaderType loader, int offset, int limit,
-                           Consumer<ModrinthClient.SearchResult> onLoaded,
-                           Consumer<String> onError) {
+    /** 资源搜索门面；自己 new（LauncherService 没有访问器），Http 是 daemon 线程安全复用的。 */
+    private final ResourceSearcher resourceSearcher = new ResourceSearcher(new Http());
+
+    /** 后台双源搜索，回调带降级报告（warning 非空时界面显示一行提示）。 */
+    public void searchResources(ResourceType type, SearchQuery query,
+                                Consumer<ResourceSearcher.SearchReport> onReport,
+                                Consumer<String> onError) {
         long gen = generation.get();
-        LauncherService svc = service;
         worker.execute(() -> {
             try {
-                ModrinthClient.SearchResult result = svc.modrinth().search(query, mcVersion, loader, offset, limit);
-                fxIf(gen, () -> onLoaded.accept(result));
+                ResourceSearcher.SearchReport report = resourceSearcher.searchWithReport(type, query);
+                fxIf(gen, () -> onReport.accept(report));
             } catch (Throwable t) {
                 fxIf(gen, () -> onError.accept(describe(t)));
             }
         });
     }
 
-    /** 后台查询某模组在指定 MC 版本 + 加载器下的可用文件列表。 */
-    public void loadModVersions(String projectId, String mcVersion, LoaderType loader,
-                                Consumer<java.util.List<ModrinthClient.ModVersion>> onLoaded,
-                                Consumer<String> onError) {
+    /** 后台查某资源在指定 MC 版本 + 加载器集合下可用的文件列表。 */
+    public void loadResourceVersions(ResourceProject project, String mcVersion, Set<LoaderType> loaders,
+                                     Consumer<List<ResourceSearcher.ResourceVersion>> onLoaded,
+                                     Consumer<String> onError) {
         long gen = generation.get();
-        LauncherService svc = service;
         worker.execute(() -> {
             try {
-                java.util.List<ModrinthClient.ModVersion> versions = svc.modrinth().versions(projectId, mcVersion, loader);
+                List<ResourceSearcher.ResourceVersion> versions =
+                        resourceSearcher.versions(project, mcVersion, loaders);
                 fxIf(gen, () -> onLoaded.accept(versions));
             } catch (Throwable t) {
                 fxIf(gen, () -> onError.accept(describe(t)));
@@ -634,24 +641,24 @@ public final class LaunchController implements AutoCloseable {
     }
 
     /**
-     * 下载模组主文件到 mods 目录。进度走底部状态条（Downloader 只给任务数，按不确定进度显示）。
+     * 下载一个资源文件到目标目录（Mod 就是 modsDir）。进度走底部状态条。
      *
      * @return false 表示当前有安装/启动任务在跑，没开始下载
      */
-    public boolean downloadModFile(ModrinthClient.ModFile file, Path targetDir, String versionId,
-                                   LaunchUi ui, Consumer<Path> onDone, Consumer<String> onError) {
+    public boolean downloadResource(ResourceSearcher.ResourceVersion version, Path targetDir,
+                                    String versionId, LaunchUi ui,
+                                    Consumer<Path> onDone, Consumer<String> onError) {
         if (!busy.compareAndSet(false, true)) {
             return false;
         }
         long gen = generation.get();
-        LauncherService svc = service;
         lastProgressAt.set(0L);
-        String name = file == null ? "模组文件" : String.valueOf(file.filename());
-        fxIf(gen, () -> ui.showIndeterminate("下载模组 " + name + "…"));
+        String name = version == null || version.fileName() == null ? "资源文件" : version.fileName();
+        fxIf(gen, () -> ui.showIndeterminate("下载 " + name + "…"));
         worker.execute(() -> {
             try {
-                Path saved = svc.modrinth().download(file, targetDir, (done, total, current) -> {
-                    // 单文件下载：Downloader 的 total 是任务数不是字节，进度条保持不确定态即可
+                Path saved = resourceSearcher.download(version, targetDir, (done, total, current) -> {
+                    // 单文件下载：Downloader 的 total 是任务数不是字节，进度条保持不确定态
                     lastProgressAt.set(0L);
                 });
                 fxIf(gen, () -> {
@@ -661,7 +668,7 @@ public final class LaunchController implements AutoCloseable {
                     }
                 });
             } catch (Throwable t) {
-                fail(ui, gen, "模组下载失败：" + describe(t));
+                fail(ui, gen, "下载失败：" + describe(t));
                 if (onError != null) {
                     String message = describe(t);
                     fxIf(gen, () -> onError.accept(message));
@@ -672,7 +679,6 @@ public final class LaunchController implements AutoCloseable {
         });
         return true;
     }
-
     // ===== 微软正版登录（UI 接线） =====
 
     /** client_id 来源：设置面板保存后立刻生效，不用重启。 */
