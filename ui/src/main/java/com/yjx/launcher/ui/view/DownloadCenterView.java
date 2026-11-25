@@ -4,6 +4,7 @@ import com.yjx.launcher.ui.LaunchController;
 import javafx.animation.PauseTransition;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
@@ -16,38 +17,48 @@ import javafx.util.Duration;
 import java.util.function.Consumer;
 
 /**
- * 下载中心：左侧资源分类（原版游戏 + 社区资源占位），右侧「原版游戏」的两级流程。
+ * 下载中心：左侧资源分类（原版游戏 + 社区资源），右侧按页签切换。
  *
- * <p>下载和启动页彻底分开——进下载中心是整页切换，左上角「‹ 返回主界面」回去。
- * 社区资源（Mod / 整合包 / 数据包 / 资源包 / 光影包）本轮只占位，点击给一条
- * 「后续支持」的提示，不切页面。</p>
+ * <p>「原版游戏」是两级流程；「Mod」是真实页签（Modrinth 搜索 + 安装）；
+ * 整合包 / 数据包 / 资源包 / 光影包仍是灰置占位，点击只给一条提示。</p>
+ *
+ * <p>切页签会通知页签组件 {@code onShown()/onHidden()}，用于取消在途搜索、关闭详情对话框。</p>
  */
 public final class DownloadCenterView extends BorderPane {
 
-    private static final String[] PLACEHOLDER_CATEGORIES = {"Mod", "整合包", "数据包", "资源包", "光影包"};
+    private static final String[] PLACEHOLDER_CATEGORIES = {"整合包", "数据包", "资源包", "光影包"};
 
     private final VanillaDownloadPane vanilla;
+    private final ModDownloadPane mod;
+    private final LaunchBar launchBar;
     private final Label resourceHint = new Label();
     private final PauseTransition hintTimer = new PauseTransition(Duration.seconds(3));
+
+    private final Button vanillaButton = new Button("原版游戏");
+    private final Button modButton = new Button("Mod");
 
     private Runnable onBack = () -> {
     };
     private Consumer<String> onInstalled = id -> {
     };
     private boolean dirty = true;
+    private boolean modActive;
 
     public DownloadCenterView(LaunchController controller, LaunchBar launchBar) {
         getStyleClass().add("download-center");
 
+        this.launchBar = launchBar;
         vanilla = new VanillaDownloadPane(controller, launchBar);
         vanilla.setOnInstalled(id -> {
             dirty = true;
             onInstalled.accept(id);
         });
+        mod = new ModDownloadPane(controller, launchBar);
 
         setTop(buildHeader());
         setLeft(buildNav());
         setCenter(vanilla);
+        applyNavState();
 
         resourceHint.getStyleClass().add("section-hint");
         hintTimer.setOnFinished(e -> resourceHint.setText(""));
@@ -79,8 +90,49 @@ public final class DownloadCenterView extends BorderPane {
         return vanilla;
     }
 
+    public ModDownloadPane modPane() {
+        return mod;
+    }
+
+    public boolean isModActive() {
+        return modActive;
+    }
+
+    /** 切到「Mod」页签（左侧导航 / 外部调用）。 */
+    public void showMod() {
+        if (!modActive) {
+            modActive = true;
+            vanilla.setVisible(false);
+            vanilla.setManaged(false);
+            setCenter(mod);
+            applyNavState();
+            if (!launchBar.isBusy()) {
+                launchBar.setStatus("Mod · 按目标版本自动过滤，点结果看可用文件");
+            }
+            mod.onShown();
+        }
+        updateCenterVisibility();
+    }
+
+    /** 切回「原版游戏」页签。 */
+    public void showVanilla() {
+        if (modActive) {
+            modActive = false;
+            mod.onHidden();
+            setCenter(vanilla);
+            applyNavState();
+        }
+        vanilla.setVisible(true);
+        vanilla.setManaged(true);
+        updateCenterVisibility();
+    }
+
     /** 进入下载中心时调用：数据脏了就重新拉清单，否则按需加载。 */
     public void onShown() {
+        if (modActive) {
+            mod.onShown();
+            return;
+        }
         if (dirty) {
             dirty = false;
             vanilla.reload();
@@ -93,6 +145,7 @@ public final class DownloadCenterView extends BorderPane {
     public void reset() {
         dirty = true;
         vanilla.reset();
+        mod.reset();
     }
 
     public void markDirty() {
@@ -125,15 +178,20 @@ public final class DownloadCenterView extends BorderPane {
         Label groupTitle = new Label("资源");
         groupTitle.getStyleClass().add("nav-section-title");
 
-        Button vanillaButton = new Button("原版游戏");
         vanillaButton.getStyleClass().addAll("nav-button", "nav-button-active");
         vanillaButton.setMaxWidth(Double.MAX_VALUE);
         vanillaButton.setAlignment(Pos.CENTER_LEFT);
+        vanillaButton.setOnAction(e -> showVanilla());
 
         Label communityTitle = new Label("社区资源");
         communityTitle.getStyleClass().add("nav-section-title");
 
-        nav.getChildren().addAll(groupTitle, vanillaButton, communityTitle);
+        modButton.getStyleClass().add("nav-button");
+        modButton.setMaxWidth(Double.MAX_VALUE);
+        modButton.setAlignment(Pos.CENTER_LEFT);
+        modButton.setOnAction(e -> showMod());
+
+        nav.getChildren().addAll(groupTitle, vanillaButton, communityTitle, modButton);
         for (String name : PLACEHOLDER_CATEGORIES) {
             Button placeholder = new Button(name);
             placeholder.getStyleClass().addAll("nav-button", "nav-button-placeholder");
@@ -143,11 +201,27 @@ public final class DownloadCenterView extends BorderPane {
             nav.getChildren().add(placeholder);
         }
 
-        Label footnote = new Label("本轮先做原版与加载器\n模组/整合包/资源包稍后接入");
+        Label footnote = new Label("原版与模组已接入\n整合包/资源包稍后支持");
         footnote.getStyleClass().add("footnote");
         footnote.setWrapText(true);
         nav.getChildren().add(footnote);
         return nav;
+    }
+
+    private void applyNavState() {
+        setActive(vanillaButton, !modActive);
+        setActive(modButton, modActive);
+    }
+
+    private static void setActive(Button button, boolean active) {
+        button.getStyleClass().removeAll("nav-button-active", "nav-button-active-soft");
+        button.getStyleClass().add(active ? "nav-button-active" : "nav-button-active-soft");
+    }
+
+    private void updateCenterVisibility() {
+        Node center = modActive ? mod : vanilla;
+        center.setVisible(true);
+        center.setManaged(true);
     }
 
     private void flashHint(String text) {

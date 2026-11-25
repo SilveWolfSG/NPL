@@ -1125,3 +1125,149 @@
 .login-cancel-button:hover {
     -fx-background-color: #343d4e;
 }
+/* ===== 下载中心 · Mod 页 ===== */
+.nav-button-active-soft {
+    -fx-text-fill: #9fc2ff;
+}
+
+.mod-pane {
+    -fx-padding: 16 20 10 20;
+}
+
+.mod-toolbar {
+    -fx-padding: 0 0 2 0;
+}
+
+.mod-version-box {
+    -fx-background-color: #1a202b;
+    -fx-background-radius: 8;
+    -fx-border-color: #2f3746;
+    -fx-border-radius: 8;
+    -fx-padding: 2 6 2 6;
+    -fx-cursor: hand;
+}
+
+.mod-version-box .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 12px;
+}
+
+.mod-version-box .arrow {
+    -fx-background-color: #9aa4b4;
+}
+
+.mod-results {
+    -fx-padding: 10 0 0 0;
+}
+
+.mod-list {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+}
+
+.mod-list .list-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 0 4 8 0;
+}
+
+.mod-list .list-cell:filled:selected .mod-cell {
+    -fx-background-color: rgba(79, 140, 255, 0.18);
+    -fx-border-color: rgba(79, 140, 255, 0.55);
+}
+
+.mod-list .list-cell:filled:hover .mod-cell {
+    -fx-background-color: rgba(255, 255, 255, 0.075);
+}
+
+.mod-list:focused {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+}
+
+.mod-cell {
+    -fx-background-color: rgba(22, 27, 36, 0.9);
+    -fx-background-radius: 10;
+    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-radius: 10;
+    -fx-padding: 10 14 10 12;
+}
+
+.mod-icon {
+    -fx-background-radius: 8;
+}
+
+.mod-icon-placeholder {
+    -fx-background-radius: 8;
+    -fx-background-color: #2a3140;
+}
+
+.mod-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+
+.mod-meta {
+    -fx-text-fill: #8a93a3;
+    -fx-font-size: 11px;
+}
+
+.mod-desc {
+    -fx-text-fill: #b7c0cf;
+    -fx-font-size: 12px;
+}
+
+.mod-arrow {
+    -fx-text-fill: #6d7787;
+    -fx-font-size: 16px;
+}
+
+.mod-empty {
+    -fx-text-fill: #8a93a3;
+    -fx-font-size: 13px;
+}
+
+.mod-footer {
+    -fx-padding: 8 0 0 0;
+}
+
+/* ===== 模组详情对话框 ===== */
+.mod-detail-root {
+    -fx-background-color: #14181f;
+}
+
+.mod-detail-title {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 19px;
+    -fx-font-weight: bold;
+}
+
+.mod-detail-desc {
+    -fx-text-fill: #b7c0cf;
+    -fx-font-size: 12px;
+}
+
+.mod-detail-scroll {
+    -fx-background-color: transparent;
+    -fx-background: transparent;
+}
+
+.mod-detail-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.mod-detail-row {
+    -fx-background-color: rgba(22, 27, 36, 0.92);
+    -fx-background-radius: 10;
+    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-radius: 10;
+    -fx-padding: 10 12 10 12;
+}
+
+.mod-detail-version {
+    -fx-text-fill: #e8ecf3;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+}

@@ -7,6 +7,7 @@ import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
+import com.yjx.launcher.mod.ModrinthClient;
 import javafx.application.Platform;
 
 import java.io.IOException;
@@ -550,6 +551,85 @@ public final class LaunchController implements AutoCloseable {
         } else {
             Platform.runLater(guarded);
         }
+    }
+
+    // ===== Modrinth 模组 =====
+
+    /** 后台搜索模组：mcVersion / loader 由界面按「目标版本」自动带进来。 */
+    public void searchMods(String query, String mcVersion, LoaderType loader, int offset, int limit,
+                           Consumer<ModrinthClient.SearchResult> onLoaded,
+                           Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            try {
+                ModrinthClient.SearchResult result = svc.modrinth().search(query, mcVersion, loader, offset, limit);
+                fxIf(gen, () -> onLoaded.accept(result));
+            } catch (Throwable t) {
+                fxIf(gen, () -> onError.accept(describe(t)));
+            }
+        });
+    }
+
+    /** 后台查询某模组在指定 MC 版本 + 加载器下的可用文件列表。 */
+    public void loadModVersions(String projectId, String mcVersion, LoaderType loader,
+                                Consumer<java.util.List<ModrinthClient.ModVersion>> onLoaded,
+                                Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            try {
+                java.util.List<ModrinthClient.ModVersion> versions = svc.modrinth().versions(projectId, mcVersion, loader);
+                fxIf(gen, () -> onLoaded.accept(versions));
+            } catch (Throwable t) {
+                fxIf(gen, () -> onError.accept(describe(t)));
+            }
+        });
+    }
+
+    /** 该版本的 mods 目录（版本隔离下是 versions/&lt;id&gt;/mods）。 */
+    public Path modsDir(String versionId) {
+        return service.modsDir(versionId);
+    }
+
+    /**
+     * 下载模组主文件到 mods 目录。进度走底部状态条（Downloader 只给任务数，按不确定进度显示）。
+     *
+     * @return false 表示当前有安装/启动任务在跑，没开始下载
+     */
+    public boolean downloadModFile(ModrinthClient.ModFile file, Path targetDir, String versionId,
+                                   LaunchUi ui, Consumer<Path> onDone, Consumer<String> onError) {
+        if (!busy.compareAndSet(false, true)) {
+            return false;
+        }
+        long gen = generation.get();
+        LauncherService svc = service;
+        lastProgressAt.set(0L);
+        String name = file == null ? "模组文件" : String.valueOf(file.filename());
+        fxIf(gen, () -> ui.showIndeterminate("下载模组 " + name + "…"));
+        worker.execute(() -> {
+            try {
+                Path saved = svc.modrinth().download(file, targetDir, (done, total, current) -> {
+                    // 单文件下载：Downloader 的 total 是任务数不是字节，进度条保持不确定态即可
+                    lastProgressAt.set(0L);
+                });
+                fxIf(gen, () -> {
+                    ui.showFinished("已安装 " + name + " 到 " + versionId + "/mods", true);
+                    if (onDone != null) {
+                        onDone.accept(saved);
+                    }
+                });
+            } catch (Throwable t) {
+                fail(ui, gen, "模组下载失败：" + describe(t));
+                if (onError != null) {
+                    String message = describe(t);
+                    fxIf(gen, () -> onError.accept(message));
+                }
+            } finally {
+                busy.set(false);
+            }
+        });
+        return true;
     }
 
     // ===== 微软正版登录（UI 接线） =====

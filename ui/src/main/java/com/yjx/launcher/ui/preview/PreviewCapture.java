@@ -7,6 +7,8 @@ import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.ui.AppShell;
 import com.yjx.launcher.ui.auth.LoginDialog;
+import com.yjx.launcher.ui.view.ModDetailDialog;
+import com.yjx.launcher.ui.view.ModDownloadPane;
 import com.yjx.launcher.ui.background.BackgroundCropDialog;
 import com.yjx.launcher.ui.background.BackgroundStore;
 import com.yjx.launcher.ui.config.LauncherConfig;
@@ -68,6 +70,75 @@ public final class PreviewCapture {
     /** 主题重置验证模式：启动时确认主题色已恢复，再点「恢复默认配色」清掉配置键。 */
     public static boolean resetThemeEnabled() {
         return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.resetTheme"));
+    }
+
+    /** Mod 页验证模式：真实联网搜 sodium → 打开详情 → 下载主文件 → 核对落盘。 */
+    public static boolean modEnabled() {
+        return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.mod"));
+    }
+
+    public static void runModPreview(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        after(2200, () -> {
+            shell.showDownload();
+            shell.downloadCenter().showMod();
+            after(1800, () -> {
+                ModDownloadPane pane = shell.downloadCenter().modPane();
+                log("已安装版本数: " + pane.installedCount() + "，目标版本: " + pane.selectedVersionName());
+                if (pane.installedCount() == 0) {
+                    snapshot(stage, dir.resolve("preview-mod-empty.png"));
+                    log("没有任何已安装版本，空状态已截图，退出");
+                    finish();
+                    return;
+                }
+                pane.searchFor("sodium");
+                await(() -> pane.hitCount() > 0, 30_000, "模组搜索结果", () -> {
+                    log("搜索结果: " + pane.hitCount() + " 条，" + pane.statusText());
+                    snapshot(stage, dir.resolve("preview-mod-list.png"));
+
+                    ModDetailDialog dialog = pane.openFirstHit();
+                    if (dialog == null) {
+                        log("没有搜索结果，退出");
+                        finish();
+                        return;
+                    }
+                    await(() -> dialog.versionCount() > 0, 30_000, "模组可用版本", () -> {
+                        log("可用版本: " + dialog.versionCount() + " 个");
+                        snapshot(dialog.stage(), dir.resolve("preview-mod-detail.png"));
+
+                        if (!dialog.isFirstDownloaded()) {
+                            dialog.clickFirstDownload();
+                        }
+                        await(() -> dialog.isFirstDownloaded() && !shell.launchBar().isBusy(),
+                                180_000, "模组下载完成", () -> {
+                            log("下载后状态: " + dialog.statusText());
+                            snapshot(dialog.stage(), dir.resolve("preview-mod-detail-installed.png"));
+                            dialog.close();
+                            after(500, () -> {
+                                log("底部状态条 busy=" + shell.launchBar().isBusy());
+                                log("mods 目录: " + pane.modsDirPath());
+                                log("目录内容: " + pane.listModFiles());
+                                snapshot(stage, dir.resolve("preview-mod-installed.png"));
+
+                                // 选原版（没有加载器）→ 搜索应禁用并给出提示
+                                pane.selectVersion("1.20.1");
+                                after(400, () -> {
+                                    log("原版提示: " + pane.loaderHintText()
+                                            + "，搜索框禁用=" + pane.isSearchDisabled());
+                                    snapshot(stage, dir.resolve("preview-mod-vanilla.png"));
+                                    log("Mod 预览完成，退出");
+                                    finish();
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
     }
 
     /** 登录 UI 验证模式：设置里的 client_id 区块 + 设备码对话框 + 登录后的账号区（全部 mock，不联网）。 */
