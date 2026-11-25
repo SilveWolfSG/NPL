@@ -441,8 +441,8 @@ public final class SettingsOverlay extends StackPane {
         HBox gameDirRow = row(10, gameDirValue, chooseGameDirButton);
         HBox.setHgrow(gameDirValue, Priority.ALWAYS);
 
-        // 最近使用过的目录：选中即切换，免去每次去文件选择器里翻
-        gameDirHistoryBox.setPromptText("最近使用过的目录…");
+        // 已添加进启动器的游戏目录：选中即切换（「切换目录」按钮把新目录添加进来）
+        gameDirHistoryBox.setPromptText("添加或选择游戏目录…");
         gameDirHistoryBox.setMaxWidth(Double.MAX_VALUE);
         gameDirHistoryBox.setConverter(new javafx.util.StringConverter<>() {
             @Override
@@ -468,7 +468,7 @@ public final class SettingsOverlay extends StackPane {
         return new VBox(4, title, gameDirRow, historyRow);
     }
 
-    /** 刷新「最近使用过的目录」下拉（打开设置 / 切目录后调用）。 */
+    /** 刷新「已添加进启动器的游戏目录」下拉（打开设置 / 切目录后调用）。 */
     private void refreshGameDirHistory() {
         gameDirHistoryBox.getItems().setAll(
                 com.yjx.launcher.ui.config.LauncherConfig.gameDirHistory());
