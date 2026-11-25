@@ -111,6 +111,8 @@ public final class Installer implements AutoCloseable {
 
         cb.onStage("manifest", "拉取版本清单");
         VersionManifest manifest = source.fetchManifest();
+        // 网络请求期间没法中断，但返回后要立刻检查：取消后不要再往下走
+        checkCancelled();
         // 空响应时 gson 返回 null：不判空的话下一行 manifest.find 直接 NPE
         if (manifest == null) {
             throw new IOException("版本清单解析失败（空响应）: " + MojangSource.MANIFEST_URL);
@@ -122,6 +124,7 @@ public final class Installer implements AutoCloseable {
 
         cb.onStage("version", "获取版本 JSON: " + entry.id);
         VersionJson json = source.fetchVersion(entry);
+        checkCancelled();
         // 必须判空：否则 gson().toJson(null) 会把字符串 "null" 写进版本 JSON 落盘，
         // 后续 json.downloads / json.libraries 访问才会 NPE，排查时看到的是一个内容为 null 的文件
         if (json == null) {

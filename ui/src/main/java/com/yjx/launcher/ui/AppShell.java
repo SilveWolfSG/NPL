@@ -345,6 +345,12 @@ public final class AppShell extends StackPane {
     private void cancelCurrentTask() {
         account.setHint("正在取消…");
         controller.cancelInstall();
+        // 立即反馈：后台可能正卡在 45 秒超时的网络请求里（拉清单/版本 JSON），
+        // 不能等它返回才显示结果，否则用户会以为「取消是假的」。
+        // 后台线程返回后还会再报一次「已取消」，覆盖同一状态，无副作用。
+        if (downloadPane.isVisible()) {
+            downloadProgress.finish("已取消安装", false);
+        }
     }
 
     /** 终止当前运行中的游戏（预览脚本 / 外部入口）。 */

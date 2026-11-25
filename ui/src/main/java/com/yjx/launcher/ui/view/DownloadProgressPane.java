@@ -29,7 +29,6 @@ public final class DownloadProgressPane extends VBox {
     private final Label percent = new Label("0%");
     private final ProgressBar progress = new ProgressBar(0);
     private final Button cancelButton = new Button("取消");
-    private final Button collapseButton = new Button("收起 ▴");
     /** 三行详情（当前步骤 / 正在下载 / 文件进度），空闲态整组隐藏。 */
     private final HBox stageRow;
     private final HBox currentRow;
@@ -61,10 +60,6 @@ public final class DownloadProgressPane extends VBox {
         title.getStyleClass().add("page-title");
         title.setWrapText(true);
 
-        // 抽屉式：右上角「收起」把详情收成底部的摘要条；点页面空白处也一样
-        collapseButton.getStyleClass().add("ghost-button");
-        collapseButton.setOnAction(e -> onCollapse.run());
-
         percent.getStyleClass().add("download-progress-percent");
         HBox progressRow = new HBox(14, progress, percent);
         progressRow.setAlignment(Pos.CENTER_LEFT);
@@ -95,7 +90,7 @@ public final class DownloadProgressPane extends VBox {
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox titleRow = new HBox(12, title, spacer, collapseButton);
+        HBox titleRow = new HBox(12, title, spacer);
         titleRow.setAlignment(Pos.CENTER_LEFT);
 
         Region bottomSpacer = new Region();
@@ -164,8 +159,6 @@ public final class DownloadProgressPane extends VBox {
         result.setVisible(false);
         result.setManaged(false);
         result.getStyleClass().removeAll("download-result-ok", "download-result-fail");
-        collapseButton.setVisible(true);
-        collapseButton.setManaged(true);
         cancelButton.setText("取消");
         cancelButton.setVisible(true);
         cancelButton.setManaged(true);
@@ -177,8 +170,6 @@ public final class DownloadProgressPane extends VBox {
         hasContent = true;
         result.setVisible(false);
         result.setManaged(false);
-        collapseButton.setVisible(true);
-        collapseButton.setManaged(true);
         cancelButton.setVisible(true);
         cancelButton.setManaged(true);
         cancelButton.setText("取消");
@@ -210,9 +201,7 @@ public final class DownloadProgressPane extends VBox {
         result.setVisible(false);
         result.setManaged(false);
         result.getStyleClass().removeAll("download-result-ok", "download-result-fail");
-        // 空闲时「收起」没意义（点空白/胶囊都能收回），「取消」也没任务可取消
-        collapseButton.setVisible(false);
-        collapseButton.setManaged(false);
+        // 空闲时「取消」没任务可取消（收回抽屉点空白/胶囊即可）
         cancelButton.setVisible(false);
         cancelButton.setManaged(false);
         cancelButton.setText("取消");
@@ -265,9 +254,6 @@ public final class DownloadProgressPane extends VBox {
         result.setVisible(true);
         result.setManaged(true);
         cancelButton.setText("返回主界面");
-        // 完成后「收起」和「返回主界面」是同一件事，藏掉收起避免两个按钮重复
-        collapseButton.setVisible(false);
-        collapseButton.setManaged(false);
     }
 
     /** 拆 "下载资源文件 1309/5149 · asset minecraft/sounds/x.ogg"。 */
