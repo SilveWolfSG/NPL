@@ -53,7 +53,9 @@ public final class RenameDialog {
         } : onConfirm;
 
         StackPane root = buildRoot();
-        Scene scene = new Scene(root, 480, 330);
+        // 330 放不下「警告块 + 勾选框 + 错误行」，警告文字会被压成一行并截断；
+        // 高度按内容给足，宽度固定。
+        Scene scene = new Scene(root, 480, 430);
         String css = UiTheme.stylesheet();
         if (css != null) {
             scene.getStylesheets().add(css);
@@ -134,14 +136,15 @@ public final class RenameDialog {
         Label warn = new Label("改名后游戏会把你当作另一个玩家。世界存档文件不会丢失，但这个身份下的物品栏、位置、成就等角色数据会重新开始；用原来的名字启动仍可继续旧进度。");
         warn.getStyleClass().add("dialog-warn");
         warn.setWrapText(true);
-        warn.setMaxWidth(420);
+        // 跟着卡片内容宽度走（卡片 440 减左右 padding），写死 420 会和实际可用宽度打架
+        warn.setMaxWidth(Double.MAX_VALUE);
 
         acknowledge.getStyleClass().add("dialog-check");
         acknowledge.selectedProperty().addListener((obs, oldValue, value) -> refreshState());
 
         errorLabel.getStyleClass().add("dialog-error");
         errorLabel.setWrapText(true);
-        errorLabel.setMaxWidth(420);
+        errorLabel.setMaxWidth(Double.MAX_VALUE);
         errorLabel.setMinHeight(18);
 
         Button cancel = new Button("取消");

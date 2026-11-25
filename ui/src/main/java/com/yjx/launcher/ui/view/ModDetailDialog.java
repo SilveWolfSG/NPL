@@ -447,7 +447,39 @@ public final class ModDetailDialog {
         if (!required.isEmpty()) {
             box.getChildren().add(buildDependencyRow(required));
         }
+        if (!matchesTargetLoader(version)) {
+            Label warn = new Label("⚠ 这是 " + loaderNames(version) + " 版本，与安装目标（"
+                    + target.loaderType().displayName() + "）不一致，装了也加载不了");
+            warn.getStyleClass().add("mod-warning");
+            warn.setWrapText(true);
+            box.getChildren().add(warn);
+        }
         return box;
+    }
+
+    /**
+     * 文件的加载器是否与「安装到」目标一致。
+     * 目标没加载器（原版）或文件没标加载器（通用）时不提醒，避免误报。
+     */
+    private boolean matchesTargetLoader(ResourceSearcher.ResourceVersion version) {
+        if (target == null || target.loaderType() == null
+                || version.loaders() == null || version.loaders().isEmpty()) {
+            return true;
+        }
+        String wanted = target.loaderType().displayName();
+        for (String loader : version.loaders()) {
+            if (loader != null && loader.strip().equalsIgnoreCase(wanted)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String loaderNames(ResourceSearcher.ResourceVersion version) {
+        if (version.loaders() == null || version.loaders().isEmpty()) {
+            return "未知加载器";
+        }
+        return String.join(" / ", version.loaders());
     }
 
     private static List<ResourceSearcher.ResourceDependency> requiredDependenciesOf(
