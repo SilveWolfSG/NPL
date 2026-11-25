@@ -1001,6 +1001,30 @@
     -fx-font-weight: bold;
 }
 
+.settings-subtitle {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+}
+
+/* 设置分页标签（启动参数 / 外观与行为） */
+.settings-tab {
+    -fx-background-color: transparent;
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 13px;
+    -fx-padding: 6 16 6 16;
+    -fx-background-radius: 8px;
+    -fx-cursor: hand;
+}
+
+.settings-tab:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.08);
+}
+
+.settings-tab:selected {
+    -fx-background-color: -np-accent;
+    -fx-text-fill: white;
+}
+
 .settings-value {
     -fx-text-fill: -np-text-muted;
     -fx-font-size: 12px;

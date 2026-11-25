@@ -52,8 +52,8 @@ public final class SettingsOverlay extends StackPane {
     public static final int MEMORY_MAX = 32768;
 
     private final Label gameDirValue = new Label();
-    /** 最近用过的游戏目录：点一下直接切，不用每次重新翻文件选择器。 */
-    private final ComboBox<Path> gameDirHistoryBox = new ComboBox<>();
+    /** 已添加进启动器的游戏目录（内联列表，不用弹层，避免浮出面板）。 */
+    private final VBox gameDirHistoryList = new VBox(4);
     private final TextField memoryField = new TextField();
     private final Label memorySummary = new Label();
     private final Label memoryHint = new Label("单位 MB（-Xmx），下次启动游戏生效");
@@ -154,18 +154,25 @@ public final class SettingsOverlay extends StackPane {
         HBox titleRow = new HBox(12, title, subtitle, titleSpacer, closeButton);
         titleRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox leftColumn = new VBox(6,
+        // 分类：启动参数 / 外观与行为。设置项变多后一页塞不下，按 PCL 那样分两页
+        javafx.scene.control.ToggleButton paramTab = new javafx.scene.control.ToggleButton("启动参数");
+        javafx.scene.control.ToggleButton appearanceTab = new javafx.scene.control.ToggleButton("外观与行为");
+        paramTab.getStyleClass().add("settings-tab");
+        appearanceTab.getStyleClass().add("settings-tab");
+        paramTab.setSelected(true);
+        HBox tabs = new HBox(8, paramTab, appearanceTab);
+
+        VBox paramPage = new VBox(6,
                 buildMemorySection(),
                 divider(),
                 buildGcSection(),
                 divider(),
                 buildJvmSection(),
                 divider(),
-                buildGameArgsSection());
-        leftColumn.setPrefWidth(430);
-        leftColumn.setMinWidth(400);
-
-        VBox rightColumn = new VBox(6,
+                buildGameArgsSection(),
+                divider(),
+                buildGameDirSection());
+        VBox appearancePage = new VBox(6,
                 buildWindowSection(),
                 divider(),
                 buildLauncherBehaviorSection(),
@@ -174,16 +181,23 @@ public final class SettingsOverlay extends StackPane {
                 divider(),
                 buildBackgroundSection(),
                 divider(),
-                buildThemeSection(),
-                divider(),
-                buildGameDirSection());
-        rightColumn.setPrefWidth(430);
-        rightColumn.setMinWidth(400);
+                buildThemeSection());
+        paramPage.setPrefWidth(430);
+        appearancePage.setPrefWidth(430);
 
-        HBox columns = new HBox(22, leftColumn, rightColumn);
-        columns.setAlignment(Pos.TOP_LEFT);
+        javafx.scene.control.ToggleGroup tabGroup = new javafx.scene.control.ToggleGroup();
+        paramTab.setToggleGroup(tabGroup);
+        appearanceTab.setToggleGroup(tabGroup);
+        paramTab.setOnAction(e -> switchSettingsPage(paramTab, appearanceTab, paramPage, appearancePage, true));
+        appearanceTab.setOnAction(e ->
+                switchSettingsPage(paramTab, appearanceTab, paramPage, appearancePage, false));
 
-        VBox card = new VBox(10, titleRow, separator(), columns);
+        StackPane pageStack = new StackPane(paramPage, appearancePage);
+        pageStack.setAlignment(Pos.TOP_LEFT);
+        appearancePage.setVisible(false);
+        appearancePage.setManaged(false);
+
+        VBox card = new VBox(10, titleRow, tabs, separator(), pageStack);
         card.getStyleClass().add("settings-card");
         card.setMaxWidth(946);
 
@@ -199,6 +213,18 @@ public final class SettingsOverlay extends StackPane {
         scroll.setPrefViewportHeight(650);
         this.scroller = scroll;
         return scroll;
+    }
+
+    /** 切换设置分页（启动参数 / 外观与行为）。 */
+    private static void switchSettingsPage(javafx.scene.control.ToggleButton paramTab,
+            javafx.scene.control.ToggleButton appearanceTab,
+            VBox paramPage, VBox appearancePage, boolean showParam) {
+        paramTab.setSelected(showParam);
+        appearanceTab.setSelected(!showParam);
+        paramPage.setVisible(showParam);
+        paramPage.setManaged(showParam);
+        appearancePage.setVisible(!showParam);
+        appearancePage.setManaged(!showParam);
     }
 
     private VBox buildMemorySection() {
@@ -441,38 +467,24 @@ public final class SettingsOverlay extends StackPane {
         HBox gameDirRow = row(10, gameDirValue, chooseGameDirButton);
         HBox.setHgrow(gameDirValue, Priority.ALWAYS);
 
-        // 已添加进启动器的游戏目录：选中即切换（「切换目录」按钮把新目录添加进来）
-        gameDirHistoryBox.getStyleClass().add("settings-combo");
-        gameDirHistoryBox.setPromptText("添加或选择游戏目录…");
-        gameDirHistoryBox.setMaxWidth(Double.MAX_VALUE);
-        gameDirHistoryBox.setConverter(new javafx.util.StringConverter<>() {
-            @Override
-            public String toString(Path path) {
-                return path == null ? "" : path.toString();
-            }
-
-            @Override
-            public Path fromString(String string) {
-                return null;
-            }
-        });
-        gameDirHistoryBox.setOnAction(e -> {
-            Path chosen = gameDirHistoryBox.getValue();
-            if (chosen != null) {
-                gameDirHistoryBox.setValue(null);
-                onGameDirChosen.accept(chosen);
-            }
-        });
-        HBox historyRow = row(10, gameDirHistoryBox);
-        HBox.setHgrow(gameDirHistoryBox, Priority.ALWAYS);
-
-        return new VBox(4, title, gameDirRow, historyRow);
+        // 已添加的目录用内联列表（最多 8 个），点一行直接切，避免下拉浮层超出面板
+        Label historyTitle = new Label("已添加的目录（点击切换）");
+        historyTitle.getStyleClass().add("settings-subtitle");
+        return new VBox(4, title, gameDirRow, historyTitle, gameDirHistoryList);
     }
 
-    /** 刷新「已添加进启动器的游戏目录」下拉（打开设置 / 切目录后调用）。 */
+    /** 刷新「已添加进启动器的游戏目录」列表（打开设置 / 切目录后调用）。 */
     private void refreshGameDirHistory() {
-        gameDirHistoryBox.getItems().setAll(
-                com.yjx.launcher.ui.config.LauncherConfig.gameDirHistory());
+        gameDirHistoryList.getChildren().clear();
+        for (Path path : com.yjx.launcher.ui.config.LauncherConfig.gameDirHistory()) {
+            Button entry = new Button(path.toString());
+            entry.getStyleClass().add("ghost-button");
+            entry.setMaxWidth(Double.MAX_VALUE);
+            entry.setAlignment(Pos.CENTER_LEFT);
+            entry.setWrapText(true);
+            entry.setOnAction(e -> onGameDirChosen.accept(path));
+            gameDirHistoryList.getChildren().add(entry);
+        }
     }
 
     private static Label sectionTitle(String text) {
