@@ -5,11 +5,14 @@ import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.auth.OfflineAccountHistory;
+import com.yjx.launcher.launch.LaunchBuilder;
 import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.background.BackgroundManager;
 import com.yjx.launcher.ui.background.BackgroundView;
+import com.yjx.launcher.ui.config.LaunchSettings;
 import com.yjx.launcher.ui.config.LauncherTheme;
+import com.yjx.launcher.ui.config.MemoryPlanner;
 import com.yjx.launcher.ui.config.UiTheme;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.DownloadCenterView;
@@ -18,13 +21,16 @@ import com.yjx.launcher.ui.view.LaunchBar;
 import com.yjx.launcher.ui.view.OfflineHistoryDialog;
 import com.yjx.launcher.ui.view.RenameDialog;
 import com.yjx.launcher.ui.view.SettingsOverlay;
+import com.yjx.launcher.ui.view.SkinDialog;
 import com.yjx.launcher.ui.view.VersionSettingsPage;
+import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.scene.Node;
 import javafx.scene.paint.Color;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
+import javafx.stage.Stage;
 import javafx.stage.Window;
 
 import java.nio.file.Path;
@@ -63,6 +69,8 @@ public final class AppShell extends StackPane {
     private LoginDialog loginDialog;
     private RenameDialog renameDialog;
     private OfflineHistoryDialog historyDialog;
+    /** 离线皮肤对话框（左栏「皮肤」入口）。 */
+    private SkinDialog skinDialog;
     /**
      * 离线账号历史：记录用过的所有离线用户名。
      *
@@ -71,6 +79,11 @@ public final class AppShell extends StackPane {
      * 一个用即可；改名 / 切换时各记一次，重复写盘的代价可以忽略（一次一个几 KB 的小文件）。</p>
      */
     private final OfflineAccountHistory offlineHistory = new OfflineAccountHistory();
+
+    /** 启动参数设置快照（内存 / GC / JVM / 游戏参数 / 窗口 / 可见性 / 优先级 / 显卡）。 */
+    private LaunchSettings.Values launchSettings = LaunchSettings.load();
+    /** 「隐藏，退出后重新打开」模式下，窗口是被启动器自己藏起来的（游戏退出要 show 回来）。 */
+    private boolean hiddenForGame;
 
     public AppShell(LaunchController controller, AccountPane account) {
         this.controller = controller;
@@ -129,11 +142,19 @@ public final class AppShell extends StackPane {
         account.setOnEasterEgg(this::showEasterEgg);
         account.setOnEditOfflineUsername(this::openRenameDialog);
         account.setOnOpenOfflineHistory(this::openOfflineHistory);
+        account.setOnOpenSkin(this::openSkinDialog);
         controller.loadSavedAccount(this::restoreSavedAccount);
 
         // ===== 设置浮层 =====
         settings.setOnGameDirChosen(this::switchGameDir);
         settings.setOnMemoryChanged(this::applyMemory);
+        settings.setOnLaunchSettingsChanged(this::applyLaunchSettings);
+        settings.setLaunchSettings(launchSettings);
+        settings.setMemoryInfo(MemoryPlanner.totalMemoryMb(), 0);
+        // 启动参数每次启动现读配置，改完不用重启启动器
+        controller.setLaunchOptionsFactory(this::launchOptions);
+        controller.setOnGameStarted(this::onGameStarted);
+        controller.setOnGameExited(this::onGameExited);
 
         account.setGameDir(controller.gameDir().toString());
         settings.setGameDir(controller.gameDir().toString());
@@ -400,6 +421,23 @@ public final class AppShell extends StackPane {
         account.setHint("已切换到离线账号 " + controller.username() + "（下次启动游戏即用这个名字）");
     }
 
+    // ===== 离线皮肤 =====
+
+    /**
+     * 打开「离线皮肤」对话框（左栏「皮肤」按钮 / 预览脚本都走这里）。
+     *
+     * <p>已安装版本列表直接从本类的 {@code installed} 快照给过去：对话框里的版本下拉
+     * 与左栏版本选择永远是同一份数据，装完新版本不会再对不上。</p>
+     */
+    public SkinDialog openSkinDialog() {
+        if (skinDialog != null && skinDialog.stage().isShowing()) {
+            return skinDialog;
+        }
+        skinDialog = new SkinDialog(window(), controller, () -> installed);
+        skinDialog.show();
+        return skinDialog;
+    }
+
     // ===== 微软正版登录 =====
 
     /** 启动器启动时读本地账号：有正版就显示正版身份（不联网，续期留到真正启动游戏时）。 */
@@ -485,8 +523,12 @@ public final class AppShell extends StackPane {
     // ===== 设置面板 =====
 
     public void openSettings() {
+        launchSettings = LaunchSettings.load();
+        settings.setLaunchSettings(launchSettings);
         settings.setGameDir(controller.gameDir().toString());
-        settings.setMemoryMb(controller.memoryMb());
+        settings.setMemoryInfo(MemoryPlanner.totalMemoryMb(),
+                modsCount(selected == null ? null : selected.id()));
+        settings.setMemoryMb(launchSettings.memoryMb());
         settings.setGameDirSwitchEnabled(!busyAll.get());
         settings.open();
     }
@@ -500,6 +542,89 @@ public final class AppShell extends StackPane {
         LauncherConfig.saveMemoryMb(memoryMb);
         settings.setMemoryMb(controller.memoryMb());
         account.setHint("内存已设为 " + controller.memoryMb() + " MB（下次启动游戏生效）");
+    }
+
+    /**
+     * 设置面板里任何启动参数变化都会走到这里：存配置 + 更新左栏提示。
+     * 真正的注入在 {@link #launchOptions(String)} 里现读，所以下一次启动就生效。
+     */
+    private void applyLaunchSettings(LaunchSettings.Values values) {
+        if (values == null) {
+            return;
+        }
+        launchSettings = values;
+        LaunchSettings.save(values);
+        controller.setMemoryMb(values.memoryMb());
+        int memoryMb = values.effectiveMemoryMb(MemoryPlanner.totalMemoryMb(),
+                modsCount(selected == null ? null : selected.id()));
+        account.setHint("启动设置已保存：" + MemoryPlanner.gb(memoryMb)
+                + (values.ramMode() == LaunchSettings.RamMode.AUTO ? "（自动）" : "")
+                + " · " + values.gcMode()
+                + (values.fullscreen() ? " · 全屏" : " · " + values.effectiveWidth()
+                + "x" + values.effectiveHeight())
+                + "（下次启动生效）");
+    }
+
+    /** 当前版本实际会用的启动配置（自动内存在这里按物理内存 + Mod 数现算）。 */
+    private LaunchBuilder.LaunchOptions launchOptions(String versionId) {
+        LaunchSettings.Values values = LaunchSettings.load();
+        int memoryMb = values.effectiveMemoryMb(MemoryPlanner.totalMemoryMb(), modsCount(versionId));
+        return LaunchBuilder.LaunchOptions.of(null,
+                memoryMb,
+                values.jvmArgs(),
+                values.gameArgs(),
+                values.gcMode().value(),
+                values.effectiveWidth(),
+                values.effectiveHeight(),
+                values.fullscreen(),
+                values.highPerformanceGpu(),
+                values.processPriority().key());
+    }
+
+    /** 该版本的 mod 数量（版本隔离目录优先，和启动时的 --gameDir 规则一致）。 */
+    private int modsCount(String versionId) {
+        return MemoryPlanner.countMods(controller.gameDir(), versionId);
+    }
+
+    // ===== 启动器可见性 =====
+
+    /** 游戏进程已拉起：按设置保持不变 / 最小化 / 隐藏。 */
+    private void onGameStarted(Process process) {
+        LaunchSettings.Values values = LaunchSettings.load();
+        if (!(window() instanceof Stage stage)) {
+            return;
+        }
+        switch (values.launcherVisible()) {
+            case MINIMIZE -> stage.setIconified(true);
+            case HIDE -> {
+                hiddenForGame = true;
+                // 藏起来不等于关掉：这条期间不能因为「没有可见窗口」把 JavaFX 关掉
+                Platform.setImplicitExit(false);
+                stage.hide();
+            }
+            default -> {
+                // 保持不变
+            }
+        }
+    }
+
+    /** 游戏进程退出：隐藏模式把启动器窗口重新打开。 */
+    private void onGameExited(int exitCode) {
+        if (!hiddenForGame) {
+            return;
+        }
+        hiddenForGame = false;
+        if (window() instanceof Stage stage) {
+            stage.show();
+            stage.setIconified(false);
+            stage.toFront();
+        }
+        Platform.setImplicitExit(true);
+    }
+
+    /** 窗口是启动器为了启动游戏自己藏起来的（LauncherApp 的 onHidden 据此跳过 controller.close）。 */
+    public boolean isHiddenForGame() {
+        return hiddenForGame;
     }
 
     /** 切换游戏目录：持久化 + 重建 LauncherService + 立刻刷新左栏版本列表与下载中心。 */

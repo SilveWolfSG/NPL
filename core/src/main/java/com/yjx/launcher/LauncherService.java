@@ -249,12 +249,30 @@ public final class LauncherService implements AutoCloseable {
         return launch(installed, account, maxMemoryMb, null);
     }
 
+    /** 设置面板的完整启动配置（JVM/GC/窗口/显卡/优先级）。 */
+    public Process launch(Installer.Installed installed, AccountInfo account,
+                          LaunchBuilder.LaunchOptions options) throws IOException {
+        return launch(installed, account, options, null);
+    }
+
     /**
      * 启动游戏：按版本 JSON 声明的 javaVersion.majorVersion 自动挑选合适的 JRE。
      * 本机没有满足要求的 JRE 时会**自动下载**一个 Temurin 到 ~/.nullpointer/jre/。
      */
     public Process launch(Installer.Installed installed, AccountInfo account, int maxMemoryMb,
                           Listener listener) throws IOException {
+        return launch(installed, account, LaunchBuilder.LaunchOptions.forMemory(null, maxMemoryMb), listener);
+    }
+
+    /**
+     * 启动游戏（完整配置版）：挑好 JRE 后回填 java.exe 路径与版本，
+     * 再按 GC 档位 / 自定义参数组装命令行。
+     *
+     * <p>启动前会按配置写一次「高性能显卡」注册表；进程拉起后按配置设一次优先级，
+     * 两者失败都只打日志、不影响启动。</p>
+     */
+    public Process launch(Installer.Installed installed, AccountInfo account,
+                          LaunchBuilder.LaunchOptions options, Listener listener) throws IOException {
         Listener cb = listener == null ? NOOP : listener;
         int required = installed.version().javaVersion == null
                 ? -1
@@ -288,12 +306,24 @@ public final class LauncherService implements AutoCloseable {
 
         LaunchBuilder builder = new LaunchBuilder(paths);
         String javaPath = runtime.javaExe().toString();
+        LaunchBuilder.LaunchOptions resolved = options.withJava(javaPath, runtime.majorVersion());
+
+        // 启动前：把目标 java.exe 登记为「高性能」显卡（失败静默）
+        if (resolved.highPerformanceGpu()) {
+            LaunchBuilder.preferHighPerformanceGpu(javaPath);
+        }
+        String gcWarning = LaunchBuilder.gcModeWarning(resolved.gcMode(), resolved.javaMajor());
+        if (gcWarning != null) {
+            System.out.println("[launch] GC 档位提示：" + gcWarning);
+        }
+
         Path gameDir = resolveGameDir(installed.versionId());
-        List<String> command = builder.buildCommand(installed,
-                account,
-                new LaunchBuilder.LaunchOptions(javaPath, maxMemoryMb, 854, 480, "NullPointer Launcher", ""),
-                gameDir);
-        return builder.launch(command, gameDir);
+        List<String> command = builder.buildCommand(installed, account, resolved, gameDir);
+        Process process = builder.launch(command, gameDir);
+
+        // 启动后：按配置调整进程优先级（高 / 低才需要动手，中就是默认值）
+        LaunchBuilder.applyProcessPriority(process.pid(), resolved.processPriority());
+        return process;
     }
 
     /**
@@ -341,6 +371,14 @@ public final class LauncherService implements AutoCloseable {
      * 会遍历数千个 assets 与依赖逐个算 SHA1，表现为「每次点启动都在下一堆东西」。</p>
      */
     public Process launchInstalled(String versionId, AccountInfo account, int maxMemoryMb) throws Exception {
+        return launchInstalled(versionId, account, LaunchBuilder.LaunchOptions.forMemory(null, maxMemoryMb));
+    }
+
+    /**
+     * 启动一个<b>已安装</b>的版本（设置面板完整配置版）。
+     */
+    public Process launchInstalled(String versionId, AccountInfo account,
+                                   LaunchBuilder.LaunchOptions options) throws Exception {
         Path jsonPath = paths.versionJson(versionId);
         if (!Files.isRegularFile(jsonPath)) {
             throw new IOException("未安装该版本: " + versionId);
@@ -381,7 +419,7 @@ public final class LauncherService implements AutoCloseable {
 
         Installer.Installed installed = new Installer.Installed(versionId, json, clientJar, classpath,
                 paths.natives(versionId), 0, 0);
-        return launch(installed, account, maxMemoryMb);
+        return launch(installed, account, options);
     }
 
     /** 定位客户端 jar：优先本版本目录；加载器版本沿用父版本的 jar。 */

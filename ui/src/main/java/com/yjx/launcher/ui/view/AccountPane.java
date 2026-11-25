@@ -82,6 +82,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     private final Button settingsButton = new Button("设置");
     private final Button downloadButton = new Button("下载中心");
+    /** 账号区下方的「皮肤」入口（离线皮肤对话框）。 */
+    private final Button skinButton = new Button("皮肤");
 
     private final BooleanProperty busy = new SimpleBooleanProperty(false);
     private ObservableValue<Boolean> busyAll = busy;
@@ -112,6 +114,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private Runnable onEditOfflineUsername = () -> {
     };
     private Runnable onOpenOfflineHistory = () -> {
+    };
+    private Runnable onOpenSkin = () -> {
     };
     private int avatarClicks;
     private long lastAvatarClickAt;
@@ -180,6 +184,16 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         HBox stateRow = new HBox(6, state, stateSpacer, historyButton, editOfflineButton);
         stateRow.setAlignment(Pos.CENTER_LEFT);
 
+        // 账号区下方：离线皮肤入口。皮肤是「这个身份长什么样」，和账号信息放一起最顺手
+        skinButton.getStyleClass().add("ghost-button");
+        skinButton.setMaxWidth(Double.MAX_VALUE);
+        skinButton.setTooltip(new Tooltip("离线皮肤：1.19.2 及以前用资源包覆盖默认皮肤，"
+                + "1.19.3 及以上需要 CustomSkinLoader"));
+        skinButton.setOnAction(e -> onOpenSkin.run());
+        HBox skinRow = new HBox(skinButton);
+        skinRow.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(skinButton, Priority.ALWAYS);
+
         buildLaunchBox();
         buildStatusBox();
         launchArea.setAlignment(Pos.CENTER_LEFT);
@@ -224,6 +238,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         getChildren().addAll(
                 modeRow,
                 avatar, name, stateRow,
+                skinRow,
                 divider,
                 launchArea,
                 versionScroll,
@@ -410,6 +425,17 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     /** 点「历史」入口的回调（打开离线账号历史浮层）。 */
     public void setOnOpenOfflineHistory(Runnable action) {
         this.onOpenOfflineHistory = action == null ? () -> {
+        } : action;
+    }
+
+    /**
+     * 点「皮肤」入口的回调（打开离线皮肤对话框）。
+     *
+     * <p>入口放在账号信息区下方：皮肤是「这个身份穿什么」，跟账号同一块最顺手。
+     * 正版登录时也保留——离线皮肤同样能作用于正版身份的本地显示。</p>
+     */
+    public void setOnOpenSkin(Runnable action) {
+        this.onOpenSkin = action == null ? () -> {
         } : action;
     }
 

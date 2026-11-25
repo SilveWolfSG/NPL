@@ -116,6 +116,13 @@ public class LauncherApp extends Application {
         stage.setScene(scene);
         // 关闭窗口时释放后台线程（core 的下载线程本身是 daemon，不会拖住 JVM）
         stage.setOnHidden(e -> {
+            // 「隐藏启动器」模式下窗口只是藏起来，后台线程还要留着给游戏退出后还原界面
+            if (shell != null && shell.isHiddenForGame()) {
+                if (PreviewCapture.enabled()) {
+                    System.out.println("[preview] 启动器被隐藏（启动游戏中），跳过 controller.close()");
+                }
+                return;
+            }
             if (controller != null) {
                 controller.close();
             }
@@ -129,6 +136,8 @@ public class LauncherApp extends Application {
 
         if (PreviewCapture.offlineHistoryEnabled()) {
             PreviewCapture.runOfflineHistoryPreview(stage, shell, PreviewCapture.outputDir());
+        } else if (PreviewCapture.settingsExtEnabled()) {
+            PreviewCapture.runSettingsExtPreview(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.switchEnabled()) {
             PreviewCapture.runSwitch(stage, shell, PreviewCapture.outputDir());
         } else if (PreviewCapture.popupEnabled()) {

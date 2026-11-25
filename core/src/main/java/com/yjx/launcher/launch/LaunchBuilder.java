@@ -9,17 +9,55 @@ import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.model.VersionJson;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
- * 组装并执行启动命令。参数顺序遵循官方：java.exe <jvm args> <mainClass> <game args>。
+ * 组装并执行启动命令。参数顺序遵循官方：java.exe &lt;jvm args&gt; &lt;mainClass&gt; &lt;game args&gt;。
+ *
+ * <p>本启动器自己的 JVM 参数顺序（PCL 同款）：</p>
+ * <pre>
+ * java.exe [版本 JSON 的 jvm 参数] -Xmx&lt;N&gt;m [自定义 JVM 参数（已去掉 GC 相关）] [GC 档位参数] mainClass ...
+ * </pre>
+ *
+ * <p>GC 档位参数一定放在自定义 JVM 参数<b>之后</b>，并且注入前先用
+ * {@link #stripGcArguments(List)} 把用户自己写的 GC 参数清掉：
+ * JVM 对重复参数取后者，两者同时存在会静默打架。</p>
  */
 public final class LaunchBuilder {
+
+    /**
+     * 默认 JVM 参数（与 PCL 的默认值一致）：
+     * 关掉 FastThrow 隐藏堆栈、允许 Process 参数含歧义、忽略 Forge 的证书/补丁校验。
+     */
+    public static final String DEFAULT_JVM_ARGS =
+            "-XX:-OmitStackTraceInFastThrow "
+                    + "-Djdk.lang.Process.allowAmbiguousCommands=True "
+                    + "-Dfml.ignoreInvalidMinecraftCertificates=True "
+                    + "-Dfml.ignorePatchDiscrepancies=True";
+
+    /** GC 档位（与 PCL 的配置值对齐）。 */
+    public static final int GC_MODE_NONE = 0;
+    public static final int GC_MODE_G1_STANDARD = 2;
+    public static final int GC_MODE_G1_TUNED = 4;
+    public static final int GC_MODE_ZGC = 5;
+    public static final int GC_MODE_ZGC_GENERATIONAL = 6;
+
+    /**
+     * 用户 JVM 参数里「GC / 堆相关」的写法（PCL 的正则）。
+     * 命中就整条丢弃 —— 只删除匹配片段会留下 {@code =20} 这种残渣。
+     */
+    private static final Pattern GC_ARGUMENT = Pattern.compile(
+            "( )*-XX:[+-]?(Use\\w+GC|ZGenerational|UseCompactObjectHeaders"
+                    + "|G1\\w+Percent|G1\\w+Size|(Max|Min)(GCPauseMillis|HeapFreeRatio))",
+            Pattern.CASE_INSENSITIVE);
 
     /** 离线账号信息。 */
     public record OfflineAccount(String username, String uuid) {
@@ -28,16 +66,73 @@ public final class LaunchBuilder {
         }
     }
 
-    /** 启动配置。 */
+    /**
+     * 启动配置。
+     *
+     * @param extraJvmArgs     旧的「额外 JVM 参数」入口（保留兼容，实际由设置面板的 jvmArgs 接管）
+     * @param jvmArgs          设置面板里的 JVM 参数文本（按空格拆分，支持引号）
+     * @param gameArgs         追加到游戏参数末尾的自定义参数（支持 ${...} 替换）
+     * @param gcMode           0 不指定 / 2 标准 G1GC / 4 调优 G1GC / 5 尽量 ZGC / 6 尽量分代 ZGC
+     * @param javaMajor        目标 java.exe 的大版本（&lt;=0 表示未知，GC 参数按当前 JVM 推测）
+     * @param fullscreen       是否追加 --fullscreen
+     * @param highPerformanceGpu 启动前把 java.exe 写进 Windows 高性能显卡偏好
+     * @param processPriority  high / normal / low
+     */
     public record LaunchOptions(String javaPath,
                                 int maxMemoryMb,
                                 int width,
                                 int height,
                                 String versionType,
-                                String extraJvmArgs) {
+                                String extraJvmArgs,
+                                String jvmArgs,
+                                String gameArgs,
+                                int gcMode,
+                                int javaMajor,
+                                boolean fullscreen,
+                                boolean highPerformanceGpu,
+                                String processPriority) {
 
         public static LaunchOptions defaults(String javaPath) {
-            return new LaunchOptions(javaPath, 4096, 854, 480, "NullPointer Launcher", "");
+            return forMemory(javaPath, 4096);
+        }
+
+        /** 只关心内存的老调用方（CLI / 旧接口）用这个。 */
+        public static LaunchOptions forMemory(String javaPath, int maxMemoryMb) {
+            return new LaunchOptions(javaPath, maxMemoryMb, 854, 480,
+                    "NullPointer Launcher", "", "", "", GC_MODE_NONE, -1, false, false, "normal");
+        }
+
+        /** 设置面板渲染出来的完整配置。 */
+        public static LaunchOptions of(String javaPath,
+                                       int maxMemoryMb,
+                                       String jvmArgs,
+                                       String gameArgs,
+                                       int gcMode,
+                                       int width,
+                                       int height,
+                                       boolean fullscreen,
+                                       boolean highPerformanceGpu,
+                                       String processPriority) {
+            return new LaunchOptions(javaPath, maxMemoryMb,
+                    width > 0 ? width : 854,
+                    height > 0 ? height : 480,
+                    "NullPointer Launcher", "",
+                    jvmArgs == null ? "" : jvmArgs,
+                    gameArgs == null ? "" : gameArgs,
+                    gcMode, -1, fullscreen, highPerformanceGpu,
+                    processPriority == null ? "normal" : processPriority);
+        }
+
+        /** 内存版（保留旧字段语义）。 */
+        public LaunchOptions withMemory(int mb) {
+            return new LaunchOptions(javaPath, mb, width, height, versionType, extraJvmArgs,
+                    jvmArgs, gameArgs, gcMode, javaMajor, fullscreen, highPerformanceGpu, processPriority);
+        }
+
+        /** 运行时挑好 java.exe 之后回填路径与版本（GC 参数依赖版本号）。 */
+        public LaunchOptions withJava(String javaPath, int javaMajor) {
+            return new LaunchOptions(javaPath, maxMemoryMb, width, height, versionType, extraJvmArgs,
+                    jvmArgs, gameArgs, gcMode, javaMajor, fullscreen, highPerformanceGpu, processPriority);
         }
     }
 
@@ -79,19 +174,29 @@ public final class LaunchBuilder {
                 env, features, vars);
         cmd.addAll(jvmArgs);
         cmd.add("-Xmx" + options.maxMemoryMb() + "m");
-        if (options.extraJvmArgs() != null && !options.extraJvmArgs().isBlank()) {
-            for (String s : options.extraJvmArgs().trim().split("\\s+")) {
-                if (!s.isBlank()) {
-                    cmd.add(s);
-                }
-            }
-        }
+
+        // 自定义 JVM 参数：先拆词、再清掉 GC 相关，最后才注入 GC 档位（顺序即优先级）
+        List<String> custom = splitArguments(options.extraJvmArgs());
+        custom.addAll(splitArguments(options.jvmArgs()));
+        cmd.addAll(stripGcArguments(custom));
+        cmd.addAll(gcArguments(options.gcMode(), options.javaMajor()));
 
         cmd.add(json.mainClass);
 
         List<String> gameArgs = ArgumentResolver.resolve(json.arguments == null ? null : json.arguments.game,
                 env, features, vars);
         cmd.addAll(gameArgs);
+
+        // 设置面板里的自定义游戏参数（支持 ${game_directory} 等变量），追加到末尾
+        for (String arg : splitArguments(options.gameArgs())) {
+            String resolved = ArgumentResolver.substitute(arg, vars);
+            if (resolved != null && !resolved.isEmpty()) {
+                cmd.add(resolved);
+            }
+        }
+        if (options.fullscreen()) {
+            cmd.add("--fullscreen");
+        }
         return cmd;
     }
 
@@ -139,6 +244,210 @@ public final class LaunchBuilder {
         vars.put("resolution_height", String.valueOf(options.height()));
 
         return vars;
+    }
+
+    // ===== 参数拆分 / GC 去重 / GC 档位 =====
+
+    /**
+     * 按空格拆分参数，但保留引号里的空格：
+     * {@code -Dfoo="a b"} → 一个 token {@code -Dfoo=a b}。
+     * 引号本身不保留（ProcessBuilder 用 argv 数组，不需要再转义）。
+     */
+    public static List<String> splitArguments(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.isBlank()) {
+            return out;
+        }
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                } else {
+                    current.append(c);
+                }
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (Character.isWhitespace(c)) {
+                if (current.length() > 0) {
+                    out.add(current.toString());
+                    current.setLength(0);
+                }
+            } else {
+                current.append(c);
+            }
+        }
+        if (current.length() > 0) {
+            out.add(current.toString());
+        }
+        return out;
+    }
+
+    /** 清掉用户 JVM 参数里的 GC / 堆参数（命中正则整条丢弃，避免和 GC 档位打架）。 */
+    public static List<String> stripGcArguments(List<String> args) {
+        List<String> out = new ArrayList<>();
+        if (args == null) {
+            return out;
+        }
+        for (String arg : args) {
+            if (arg == null || arg.isBlank()) {
+                continue;
+            }
+            if (GC_ARGUMENT.matcher(arg).find()) {
+                continue;
+            }
+            out.add(arg);
+        }
+        return out;
+    }
+
+    /** 判断一条参数是否属于会被清掉的 GC / 堆参数（设置面板提示用）。 */
+    public static boolean isGcArgument(String arg) {
+        return arg != null && GC_ARGUMENT.matcher(arg).find();
+    }
+
+    /**
+     * GC 档位对应的 JVM 参数。低于该档位要求的 Java 版本直接忽略（返回空），
+     * 具体原因用 {@link #gcModeWarning(int, int)} 取，供调用方打印。
+     */
+    public static List<String> gcArguments(int gcMode, int javaMajor) {
+        List<String> out = new ArrayList<>();
+        int major = javaMajor > 0 ? javaMajor : Runtime.version().feature();
+        switch (gcMode) {
+            case GC_MODE_G1_STANDARD -> addStandardG1(out);
+            case GC_MODE_G1_TUNED -> {
+                addStandardG1(out);
+                out.add("-XX:+PerfDisableSharedMem");
+                // 这两个参数只有 Java 12+ 才认
+                if (major >= 12) {
+                    out.add("-XX:MinHeapFreeRatio=25");
+                    out.add("-XX:MaxHeapFreeRatio=40");
+                }
+            }
+            case GC_MODE_ZGC -> {
+                if (major >= 15) {
+                    out.add("-XX:+UseZGC");
+                }
+            }
+            case GC_MODE_ZGC_GENERATIONAL -> {
+                if (major >= 23) {
+                    // Java 23 起 ZGC 默认就是分代，再写 +ZGenerational 会报 Unrecognized VM option
+                    out.add("-XX:+UseZGC");
+                } else if (major >= 21) {
+                    out.add("-XX:+UseZGC");
+                    out.add("-XX:+ZGenerational");
+                } else if (major >= 15) {
+                    // 15~20 只有非分代 ZGC，降级成普通 ZGC
+                    out.add("-XX:+UseZGC");
+                }
+            }
+            default -> {
+                // 0 / 未知：不注入
+            }
+        }
+        return out;
+    }
+
+    private static void addStandardG1(List<String> out) {
+        out.add("-XX:+UnlockExperimentalVMOptions");
+        out.add("-XX:+UseG1GC");
+        out.add("-XX:G1NewSizePercent=20");
+        out.add("-XX:G1ReservePercent=20");
+        out.add("-XX:G1HeapRegionSize=32M");
+        out.add("-XX:MaxGCPauseMillis=50");
+    }
+
+    /** 该 GC 档位在当前 Java 版本下的降级提示；不需要提示时返回 null。 */
+    public static String gcModeWarning(int gcMode, int javaMajor) {
+        if (javaMajor <= 0) {
+            return null;
+        }
+        return switch (gcMode) {
+            case GC_MODE_ZGC -> javaMajor < 15
+                    ? "ZGC 需要 Java 15+，当前 Java " + javaMajor + "，已忽略该档位" : null;
+            case GC_MODE_ZGC_GENERATIONAL -> {
+                if (javaMajor >= 21) {
+                    yield null;
+                }
+                if (javaMajor >= 15) {
+                    yield "分代 ZGC 需要 Java 21+，当前 Java " + javaMajor + "，已降级为普通 ZGC";
+                }
+                yield "分代 ZGC 需要 Java 21+，当前 Java " + javaMajor + "，已忽略该档位";
+            }
+            default -> null;
+        };
+    }
+
+    // ===== 启动前 / 启动后的系统级小动作（失败一律静默，不影响启动） =====
+
+    /**
+     * Windows：把目标 java.exe 在「图形设置」里登记为高性能显卡
+     * （HKCU\Software\Microsoft\DirectX\UserGpuPreferences，值名就是 exe 全路径）。
+     *
+     * @return 是否写入成功；非 Windows / 失败都返回 false，只打一行调试日志
+     */
+    public static boolean preferHighPerformanceGpu(String javaExe) {
+        if (!isWindows() || javaExe == null || javaExe.isBlank()) {
+            return false;
+        }
+        try {
+            Process p = new ProcessBuilder("reg", "add",
+                    "HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences",
+                    "/v", javaExe, "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f")
+                    .redirectErrorStream(true)
+                    .start();
+            String output;
+            try (var in = p.getInputStream()) {
+                output = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+            }
+            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
+            boolean ok = finished && p.exitValue() == 0;
+            System.out.println("[launch] 高性能显卡偏好" + (ok ? "已写入" : "写入失败（忽略）")
+                    + "：" + javaExe + (ok ? "" : " · " + output));
+            return ok;
+        } catch (Exception e) {
+            System.out.println("[launch] 高性能显卡偏好写入失败（忽略）：" + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 设置游戏进程优先级（Windows 用 PowerShell 的 PriorityClass）。
+     * 中/Normal 是默认值，不做任何事。失败静默。
+     */
+    public static boolean applyProcessPriority(long pid, String priority) {
+        String className = switch (priority == null ? "" : priority.strip().toLowerCase()) {
+            case "high" -> "High";
+            case "low" -> "BelowNormal";
+            default -> null;
+        };
+        if (className == null || pid <= 0 || !isWindows()) {
+            return false;
+        }
+        try {
+            Process p = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "(Get-Process -Id " + pid + ").PriorityClass = '" + className + "'")
+                    .redirectErrorStream(true)
+                    .start();
+            String output;
+            try (var in = p.getInputStream()) {
+                output = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+            }
+            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
+            boolean ok = finished && p.exitValue() == 0;
+            System.out.println("[launch] 进程优先级设为 " + className
+                    + (ok ? "" : "失败（忽略）") + (output.isEmpty() ? "" : " · " + output));
+            return ok;
+        } catch (Exception e) {
+            System.out.println("[launch] 进程优先级设置失败（忽略）：" + e.getMessage());
+            return false;
+        }
+    }
+
+    public static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase().contains("win");
     }
 
     /** 由用户名生成离线 UUID（与官方 NameUUIDFromString 等价的简化版：MD5 v3）。 */

@@ -5,6 +5,7 @@ import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.install.Installer;
+import com.yjx.launcher.launch.LaunchBuilder;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
 import com.yjx.launcher.mod.ResourceProject;
@@ -25,6 +26,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 /**
@@ -79,6 +82,17 @@ public final class LaunchController implements AutoCloseable {
     private volatile Supplier<String> clientIdSupplier = () -> null;
     /** 最大堆内存（MB）：设置面板可改，启动游戏时读取当前值。 */
     private volatile int memoryMb;
+    /**
+     * 启动参数来源（版本 id → 完整启动配置）。
+     * 设置面板把「JVM 参数 / GC 档位 / 窗口 / 显卡 / 优先级」都存进配置，
+     * 这里每次启动现读一次，所以改完设置下一次启动就生效；没接线时退回只带内存。
+     */
+    private volatile Function<String, LaunchBuilder.LaunchOptions> launchOptionsFactory;
+    /** 游戏进程拉起 / 退出回调（启动器最小化、隐藏用）。 */
+    private volatile Consumer<Process> onGameStarted = process -> {
+    };
+    private volatile IntConsumer onGameExited = code -> {
+    };
     private final ExecutorService worker;
     private final AtomicLong generation = new AtomicLong();
     private final AtomicLong lastProgressAt = new AtomicLong();
@@ -156,6 +170,39 @@ public final class LaunchController implements AutoCloseable {
         if (memoryMb > 0) {
             this.memoryMb = memoryMb;
         }
+    }
+
+    /** 接上设置面板的启动参数来源；传 null 表示退回「只带内存」的默认配置。 */
+    public void setLaunchOptionsFactory(Function<String, LaunchBuilder.LaunchOptions> factory) {
+        this.launchOptionsFactory = factory;
+    }
+
+    /** 游戏进程已拉起（JavaFX 线程回调）：启动器据此最小化 / 隐藏。 */
+    public void setOnGameStarted(Consumer<Process> action) {
+        this.onGameStarted = action == null ? process -> {
+        } : action;
+    }
+
+    /** 游戏进程已退出（JavaFX 线程回调，参数是退出码）：启动器据此重新显示。 */
+    public void setOnGameExited(IntConsumer action) {
+        this.onGameExited = action == null ? code -> {
+        } : action;
+    }
+
+    /** 当前版本对应的完整启动配置。 */
+    private LaunchBuilder.LaunchOptions launchOptions(String versionId) {
+        Function<String, LaunchBuilder.LaunchOptions> factory = launchOptionsFactory;
+        if (factory != null) {
+            try {
+                LaunchBuilder.LaunchOptions options = factory.apply(versionId);
+                if (options != null) {
+                    return options;
+                }
+            } catch (RuntimeException ignored) {
+                // 设置读不出来就用默认配置，别挡着启动
+            }
+        }
+        return LaunchBuilder.LaunchOptions.forMemory(null, memoryMb);
     }
 
     /** 是否有安装/启动任务正在跑；界面据此禁用切换目录、重复点击等入口。 */
@@ -358,25 +405,29 @@ public final class LaunchController implements AutoCloseable {
             try {
                 Files.createDirectories(dir);
                 AccountInfo account = resolveAccount(ui, onNotice, gen, svc);
+                LaunchBuilder.LaunchOptions options = launchOptions(versionId);
                 Process process;
                 if (svc.isInstalled(versionId)) {
                     // 快路径：已安装版本直接启动。
                     // 之前这里无脑走 svc.install()，每次都要遍历数千个 assets 与依赖算 SHA1 校验，
                     // 表现为「每次点启动都在下一堆东西」。
                     fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数…"));
-                    process = svc.launchInstalled(versionId, account, memoryMb);
+                    process = svc.launchInstalled(versionId, account, options);
                 } else {
                     Installer.Installed installed = svc.install(versionId, listener(ui, gen, stageText));
                     fxIf(gen, () -> ui.showIndeterminate("正在组装启动参数并启动游戏…"));
-                    process = svc.launch(installed, account, memoryMb);
+                    process = svc.launch(installed, account, options);
                 }
 
                 // 启动成功后保持「运行中」状态，直到进程真正退出。
                 // 之前这里直接 showFinished，会把状态刷回「点击启动」，导致用户以为没启动而重复点击。
                 gameStarted = true;
                 gameProcess = process;
-                fxIf(gen, () -> ui.showRunning("游戏运行中 (pid=" + process.pid()
-                        + ") · 窗口出现可能需要十几秒，请稍候"));
+                fxIf(gen, () -> {
+                    ui.showRunning("游戏运行中 (pid=" + process.pid()
+                            + ") · 窗口出现可能需要十几秒，请稍候");
+                    onGameStarted.accept(process);
+                });
                 watchGame(process, ui, gen);
             } catch (Throwable t) {
                 fail(ui, gen, "启动失败：" + describe(t));
@@ -450,7 +501,11 @@ public final class LaunchController implements AutoCloseable {
             }
             busy.set(false);
             gameProcess = null;
-            fxIf(gen, () -> ui.showFinished("游戏已退出（退出码 " + code + "）", true));
+            fxIf(gen, () -> {
+                // 先把启动器窗口放回来（隐藏模式），再刷新状态文字
+                onGameExited.accept(code);
+                ui.showFinished("游戏已退出（退出码 " + code + "）", true);
+            });
         }, "ylauncher-game-watch");
         watcher.setDaemon(true);
         watcher.start();

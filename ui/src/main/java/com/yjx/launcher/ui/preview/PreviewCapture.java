@@ -7,6 +7,7 @@ import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.auth.OfflineAccountHistory;
 import com.yjx.launcher.loader.LoaderType;
+import com.yjx.launcher.launch.LaunchBuilder;
 import com.yjx.launcher.ui.AppShell;
 import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.view.EasterEggDialog;
@@ -17,8 +18,9 @@ import com.yjx.launcher.ui.view.RenameDialog;
 import com.yjx.launcher.ui.background.BackgroundCropDialog;
 import com.yjx.launcher.ui.background.BackgroundStore;
 import com.yjx.launcher.ui.config.LauncherConfig;
+import com.yjx.launcher.ui.config.LaunchSettings;
 import com.yjx.launcher.ui.config.LauncherTheme;
-import com.yjx.launcher.ui.config.LauncherTheme;
+import com.yjx.launcher.ui.config.MemoryPlanner;
 import com.yjx.launcher.ui.config.UiTheme;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
@@ -92,6 +94,108 @@ public final class PreviewCapture {
     /** 无边框窗口 + 空指针彩蛋验证模式。 */
     public static boolean chromeEnabled() {
         return enabled() && "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.chrome"));
+    }
+
+    /**
+     * 扩充后的设置面板截图模式：{@code -Dylauncher.preview.settingsExt=true}。
+     *
+     * <p>只把控件填成一组有代表性的值（自动内存 / 调优 G1GC / 1280x720 自定义窗口 /
+     * 隐藏启动器 / 中优先级 / 勾选高性能显卡），<b>不提交</b>——预览不该改用户的配置文件。</p>
+     */
+    public static boolean settingsExtEnabled() {
+        return enabled() && ("true".equalsIgnoreCase(System.getProperty("ylauncher.preview.settingsExt"))
+                || "true".equalsIgnoreCase(System.getProperty("ylauncher.preview.settings")));
+    }
+
+    public static void runSettingsExtPreview(Stage stage, AppShell shell, Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            log("创建输出目录失败: " + e.getMessage());
+        }
+        LaunchSettings.Values original = LaunchSettings.load();
+        after(2600, () -> {
+            shell.openSettings();
+            after(700, () -> {
+                LaunchSettings.Values demo = new LaunchSettings.Values(
+                        LaunchSettings.RamMode.AUTO,
+                        4096,
+                        LaunchSettings.GcMode.G1_TUNED,
+                        LaunchBuilder.DEFAULT_JVM_ARGS,
+                        "",
+                        true,
+                        LaunchSettings.Priority.NORMAL,
+                        LaunchSettings.WindowType.CUSTOM,
+                        1280,
+                        720,
+                        LaunchSettings.Visibility.HIDE);
+                shell.settingsOverlay().setLaunchSettings(demo);
+                shell.settingsOverlay().setMemoryInfo(MemoryPlanner.totalMemoryMb(), 0);
+                log("设置面板演示值：自动内存=" + MemoryPlanner.suggestMb(MemoryPlanner.totalMemoryMb(), 0)
+                        + "MB · 调优 G1GC · 1280x720 · 隐藏启动器");
+                after(700, () -> {
+                    snapshot(stage, dir.resolve("preview-settings-ext.png"));
+                    log("设置面板截图完成");
+                    // 保存链路冒烟：提交一次（写配置）→ 读回来核对 → 再把原值写回去
+                    shell.settingsOverlay().applyLaunchSettingsForPreview(demo);
+                    LaunchSettings.Values saved = LaunchSettings.load();
+                    log("保存后读回：gcMode=" + saved.gcMode() + " window=" + saved.windowType()
+                            + " " + saved.windowWidth() + "x" + saved.windowHeight()
+                            + " visible=" + saved.launcherVisible()
+                            + " gpu=" + saved.highPerformanceGpu()
+                            + " ramMode=" + saved.ramMode());
+
+                    // 可见性冒烟：当前是「隐藏，退出后重新打开」，模拟游戏启动/退出各一次
+                    verifyLauncherVisibility(stage, shell);
+                    // 真正启动时会用到的那份配置（自动内存在这里现算）
+                    logPendingLaunchOptions(shell);
+
+                    shell.settingsOverlay().applyLaunchSettingsForPreview(original);
+                    log("已还原原配置：gcMode=" + LaunchSettings.load().gcMode()
+                            + " window=" + LaunchSettings.load().windowType());
+                    shell.closeSettings();
+                    finish();
+                });
+            });
+        });
+    }
+
+    /** 直接调用 AppShell 的「游戏启动 / 退出」可见性钩子，确认窗口真的藏起来又回来。 */
+    private static void verifyLauncherVisibility(Stage stage, AppShell shell) {
+        try {
+            var started = AppShell.class.getDeclaredMethod("onGameStarted", Process.class);
+            started.setAccessible(true);
+            var exited = AppShell.class.getDeclaredMethod("onGameExited", int.class);
+            exited.setAccessible(true);
+            log("启动前 stage.isShowing=" + stage.isShowing());
+            started.invoke(shell, (Object) null);
+            log("游戏启动后 stage.isShowing=" + stage.isShowing());
+            exited.invoke(shell, 0);
+            log("游戏退出后 stage.isShowing=" + stage.isShowing());
+        } catch (Exception e) {
+            log("可见性验证失败: " + e);
+        }
+    }
+
+    /** 读一份 AppShell.launchOptions(versionId)，确认设置真的进了启动配置。 */
+    private static void logPendingLaunchOptions(AppShell shell) {
+        try {
+            String versionId = shell.selectedVersion() == null
+                    ? "1.20.1" : shell.selectedVersion().id();
+            var method = AppShell.class.getDeclaredMethod("launchOptions", String.class);
+            method.setAccessible(true);
+            Object options = method.invoke(shell, versionId);
+            Class<?> type = options.getClass();
+            log("实际启动配置(version=" + versionId + "): -Xmx" + type.getMethod("maxMemoryMb").invoke(options)
+                    + "m · " + type.getMethod("width").invoke(options) + "x"
+                    + type.getMethod("height").invoke(options)
+                    + " · gcMode=" + type.getMethod("gcMode").invoke(options)
+                    + " · fullscreen=" + type.getMethod("fullscreen").invoke(options)
+                    + " · gpu=" + type.getMethod("highPerformanceGpu").invoke(options)
+                    + " · priority=" + type.getMethod("processPriority").invoke(options));
+        } catch (Exception e) {
+            log("启动配置读取失败: " + e);
+        }
     }
 
     public static void runChromePreview(Stage stage, AppShell shell, Path dir) {

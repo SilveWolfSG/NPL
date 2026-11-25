@@ -933,6 +933,102 @@
     -fx-border-color: -np-accent;
 }
 
+/* 设置面板里的下拉 / 单选 / 复选 / 多行文本：统一跟随 -np-* 变量 */
+.settings-combo {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 8;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 8;
+    -fx-padding: 2 4 2 4;
+}
+
+.settings-combo:focused {
+    -fx-border-color: -np-accent;
+}
+
+.settings-combo > .list-cell {
+    -fx-text-fill: -np-text;
+    -fx-background-color: transparent;
+    -fx-font-size: 12px;
+    -fx-padding: 4 6 4 6;
+}
+
+.settings-combo .arrow {
+    -fx-background-color: -np-text-muted;
+}
+
+.settings-radio,
+.settings-check {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 12px;
+}
+
+.settings-radio > .radio {
+    -fx-background-color: -np-card-2;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 20;
+    -fx-background-radius: 20;
+    -fx-padding: 2;
+}
+
+.settings-radio:selected > .radio {
+    -fx-background-color: -np-accent;
+    -fx-border-color: -np-accent;
+}
+
+.settings-radio:selected > .radio > .dot {
+    -fx-background-color: -np-on-accent;
+}
+
+.settings-check > .box {
+    -fx-background-color: -np-card-2;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 4;
+    -fx-background-radius: 4;
+}
+
+.settings-check:selected > .box {
+    -fx-background-color: -np-accent;
+    -fx-border-color: -np-accent;
+}
+
+.settings-check:selected > .box > .mark {
+    -fx-background-color: -np-on-accent;
+}
+
+.settings-textarea {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.settings-textarea .content {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 8;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 8;
+    -fx-padding: 6 8 6 8;
+}
+
+.settings-textarea:focused .content {
+    -fx-border-color: -np-accent;
+}
+
+.settings-textarea .text {
+    -fx-fill: -np-text;
+    -fx-font-family: "Consolas", "Cascadia Mono", monospace;
+    -fx-font-size: 11px;
+}
+
+.settings-textarea .scroll-pane,
+.settings-textarea .scroll-pane .viewport {
+    -fx-background-color: transparent;
+}
+
+/* 列内分节线：只占 1px，双列布局靠它压纵向空间 */
+.settings-divider {
+    -fx-background-color: -np-border;
+}
+
 /* ===== 版本设置页（整页覆盖右侧内容区） ===== */
 .version-settings-page {
     -fx-background-color: -np-bg;
@@ -1761,4 +1857,148 @@
 
 .separator:horizontal .line {
     -fx-border-color: -np-border transparent transparent transparent;
+}
+
+/* ===== 离线皮肤对话框 =====
+   左边皮肤放大预览 + 模型，右边皮肤库列表。配色只用 -np-* 变量，
+   浅色 / 深色主题都会跟着 UiTheme 广播自动变。 */
+.dialog-section-title {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+}
+
+/* 预览框：棋盘格底 + 细边，透明像素也能看出来是「图没铺满」而不是缺图 */
+.skin-preview-box {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 10;
+    -fx-border-color: -np-border-strong;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-padding: 6;
+}
+
+.skin-name {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 13.5px;
+    -fx-font-weight: bold;
+}
+
+.skin-meta {
+    -fx-text-fill: -np-text-dim;
+    -fx-font-size: 11.5px;
+}
+
+.skin-scroll {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.skin-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.skin-list {
+    -fx-spacing: 2;
+    -fx-padding: 2 2 2 0;
+}
+
+.skin-row {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 9;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 9;
+    -fx-border-width: 1;
+    -fx-padding: 8 12 8 10;
+    -fx-cursor: hand;
+}
+
+.skin-row:hover {
+    -fx-background-color: -np-card-3;
+    -fx-border-color: -np-border-strong;
+}
+
+/* 选中态：强调色描边 + 淡底（和离线账号历史、版本列表一致） */
+.skin-row-active {
+    -fx-background-color: -np-accent-soft;
+    -fx-border-color: -np-accent;
+}
+
+.skin-row-active:hover {
+    -fx-background-color: -np-accent-soft;
+    -fx-border-color: -np-accent;
+}
+
+.skin-row-name {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+}
+
+.skin-row-name-active {
+    -fx-text-fill: -np-accent-text;
+}
+
+.skin-row-meta {
+    -fx-text-fill: -np-text-dim;
+    -fx-font-size: 11.5px;
+}
+
+.skin-row-check {
+    -fx-text-fill: -np-accent;
+    -fx-font-size: 13px;
+}
+
+.skin-empty {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 9;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 9;
+    -fx-padding: 14 14 14 14;
+}
+
+.skin-delete {
+    -fx-background-color: transparent;
+    -fx-text-fill: -np-text-dim;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-padding: 2 9 2 9;
+    -fx-font-size: 11px;
+    -fx-cursor: hand;
+}
+
+.skin-delete:hover {
+    -fx-text-fill: -np-danger-text;
+    -fx-border-color: -np-danger;
+    -fx-background-color: -np-danger-soft;
+}
+
+.skin-delete:disabled {
+    -fx-opacity: 0.35;
+}
+
+.skin-route-row {
+    -fx-padding: 2 0 2 0;
+}
+
+.skin-route {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+}
+
+/* 「这次会怎么改」需要提醒时（例如还缺 CustomSkinLoader）走警示配色 */
+.skin-route-warn {
+    -fx-text-fill: -np-warn-text;
+    -fx-background-color: -np-warn-soft;
+    -fx-background-radius: 8;
+    -fx-padding: 7 11 7 11;
+    -fx-font-size: 12px;
+}
+
+.skin-status-ok {
+    -fx-text-fill: -np-success-text;
+    -fx-font-size: 12px;
 }

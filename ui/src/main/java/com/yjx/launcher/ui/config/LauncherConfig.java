@@ -52,7 +52,8 @@ public final class LauncherConfig {
 
     // ===== 通用 key/value 读写（保留未知键，避免相互覆盖）=====
 
-    private static Map<String, String> readAll() {
+    /** 配置键值全量读取（同包的其他配置类直接复用，保留未知键）。 */
+    static Map<String, String> readAll() {
         Map<String, String> map = new LinkedHashMap<>();
         Path config = configPath();
         if (!Files.isRegularFile(config)) {
@@ -76,7 +77,8 @@ public final class LauncherConfig {
         return map;
     }
 
-    private static void writeAll(Map<String, String> map) {
+    /** 全量写回（同包的其他配置类直接复用）。 */
+    static void writeAll(Map<String, String> map) {
         List<String> lines = new ArrayList<>();
         lines.add("# NullPointer 启动器配置（UTF-8）");
         for (Map.Entry<String, String> e : map.entrySet()) {

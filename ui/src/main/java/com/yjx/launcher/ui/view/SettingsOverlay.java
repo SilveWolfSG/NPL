@@ -1,14 +1,23 @@
 package com.yjx.launcher.ui.view;
 
+import com.yjx.launcher.launch.LaunchBuilder;
+import com.yjx.launcher.ui.config.LaunchSettings;
 import com.yjx.launcher.ui.config.LauncherTheme;
+import com.yjx.launcher.ui.config.MemoryPlanner;
 import javafx.event.EventHandler;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ColorPicker;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
@@ -29,10 +38,13 @@ import java.util.function.Consumer;
 /**
  * 设置面板：整窗浮层（不是独立窗口，方便截图与 ESC 关闭）。
  *
- * <p>包含四块：背景（更换 / 恢复默认，逻辑仍由 {@code BackgroundManager} 负责）、
- * 主题颜色（左栏底色，ColorPicker + 预设色块，浅色自动换深色文字）、
- * 游戏目录（只读展示 + 切换）、内存（-Xmx，写回 LaunchController 并持久化）。
- * 点击遮罩、按 ESC 或点「关闭」都会收起。</p>
+ * <p>双列布局：左列是「启动参数」（内存 / GC 档位 / JVM 参数 / 游戏参数 / 微软 client_id），
+ * 右列是「启动器行为」（窗口大小 / 可见性 / 进程优先级 / 高性能显卡 / 背景 / 主题 / 游戏目录）。
+ * 控件变多后单列会拖成一长条，双列在 1180x720 里基本能一眼看完。</p>
+ *
+ * <p>所有控件都<b>立刻</b>把当前快照交给 {@code onLaunchSettingsChanged}，
+ * 由外层写进配置并更新提示；下一次点启动就用新值，不需要重启启动器。
+ * 点击遮罩、按 ESC 或点「关闭」都会收起（收起前会把输入框里的文本也提交一次）。</p>
  */
 public final class SettingsOverlay extends StackPane {
 
@@ -41,6 +53,7 @@ public final class SettingsOverlay extends StackPane {
 
     private final Label gameDirValue = new Label();
     private final TextField memoryField = new TextField();
+    private final Label memorySummary = new Label();
     private final Label memoryHint = new Label("单位 MB（-Xmx），下次启动游戏生效");
     private final Button chooseGameDirButton = new Button("切换目录");
     private final Button changeBackground = new Button("更换背景");
@@ -61,9 +74,30 @@ public final class SettingsOverlay extends StackPane {
     private LauncherTheme.Mode themeMode = LauncherTheme.DEFAULT_MODE;
     private Color themeAccent = LauncherTheme.DEFAULT_COLOR;
 
+    // ===== 启动参数（PCL 那批设置） =====
+    private final RadioButton ramAuto = new RadioButton("自动配置");
+    private final RadioButton ramCustom = new RadioButton("自定义");
+    private final ComboBox<LaunchSettings.GcMode> gcModeBox = new ComboBox<>();
+    private final Label gcHint = new Label();
+    private final TextArea jvmArgsArea = new TextArea();
+    private final TextField gameArgsField = new TextField();
+    private final ComboBox<LaunchSettings.WindowType> windowTypeBox = new ComboBox<>();
+    private final TextField windowWidthField = new TextField();
+    private final TextField windowHeightField = new TextField();
+    private final Label windowHint = new Label();
+    private final ComboBox<LaunchSettings.Visibility> visibilityBox = new ComboBox<>();
+    private final ComboBox<LaunchSettings.Priority> priorityBox = new ComboBox<>();
+    private final CheckBox gpuCheck = new CheckBox("使用高性能显卡（Windows 图形设置）");
+
     private ScrollPane scroller;
     private Path currentGameDir;
     private boolean syncingTheme;
+    private boolean syncingSettings;
+    /** 自定义模式下的内存值；自动模式下输入框显示建议值，但这里保留手动值。 */
+    private int customMemoryMb = 4096;
+    private long totalMemoryMb = MemoryPlanner.totalMemoryMb();
+    private int modsCount;
+
     private Runnable onClose = () -> {
     };
     private Consumer<Path> onGameDirChosen = path -> {
@@ -81,6 +115,8 @@ public final class SettingsOverlay extends StackPane {
     private Runnable onResetTheme = () -> {
     };
     private Consumer<String> onMicrosoftClientIdSaved = id -> {
+    };
+    private Consumer<LaunchSettings.Values> onLaunchSettingsChanged = values -> {
     };
 
     private final EventHandler<KeyEvent> escHandler = event -> {
@@ -110,34 +146,248 @@ public final class SettingsOverlay extends StackPane {
     private Region buildCard() {
         Label title = new Label("设置");
         title.getStyleClass().add("settings-title");
+        Label subtitle = new Label("启动参数改动立即保存，下一次启动游戏生效");
+        subtitle.getStyleClass().add("settings-hint");
 
         Region titleSpacer = new Region();
         HBox.setHgrow(titleSpacer, Priority.ALWAYS);
         Button closeButton = new Button("关闭");
         closeButton.getStyleClass().add("ghost-button");
         closeButton.setOnAction(e -> close());
-        HBox titleRow = new HBox(12, title, titleSpacer, closeButton);
+        HBox titleRow = new HBox(12, title, subtitle, titleSpacer, closeButton);
         titleRow.setAlignment(Pos.CENTER_LEFT);
 
-        // ----- 背景 -----
-        Label backgroundTitle = new Label("背景");
-        backgroundTitle.getStyleClass().add("settings-section-title");
+        VBox leftColumn = new VBox(6,
+                buildMemorySection(),
+                divider(),
+                buildGcSection(),
+                divider(),
+                buildJvmSection(),
+                divider(),
+                buildGameArgsSection(),
+                divider(),
+                buildMicrosoftSection());
+        leftColumn.setPrefWidth(430);
+        leftColumn.setMinWidth(400);
+
+        VBox rightColumn = new VBox(6,
+                buildWindowSection(),
+                divider(),
+                buildLauncherBehaviorSection(),
+                divider(),
+                buildGpuSection(),
+                divider(),
+                buildBackgroundSection(),
+                divider(),
+                buildThemeSection(),
+                divider(),
+                buildGameDirSection());
+        rightColumn.setPrefWidth(430);
+        rightColumn.setMinWidth(400);
+
+        HBox columns = new HBox(22, leftColumn, rightColumn);
+        columns.setAlignment(Pos.TOP_LEFT);
+
+        VBox card = new VBox(10, titleRow, separator(), columns);
+        card.getStyleClass().add("settings-card");
+        card.setMaxWidth(946);
+
+        // 区块变多后卡片可能超过窗口高度，套一层滚动（窗口小时也能看到全部设置）
+        ScrollPane scroll = new ScrollPane(card);
+        scroll.getStyleClass().add("settings-scroll");
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        scroll.setMaxWidth(952);
+        scroll.setMaxHeight(680);
+        scroll.setPrefViewportWidth(940);
+        scroll.setPrefViewportHeight(650);
+        this.scroller = scroll;
+        return scroll;
+    }
+
+    private VBox buildMemorySection() {
+        Label title = sectionTitle("内存");
+
+        ToggleGroup ramGroup = new ToggleGroup();
+        ramAuto.setToggleGroup(ramGroup);
+        ramCustom.setToggleGroup(ramGroup);
+        ramAuto.getStyleClass().add("settings-radio");
+        ramCustom.getStyleClass().add("settings-radio");
+        ramAuto.setOnAction(e -> {
+            refreshMemoryDisplay();
+            emitSettings();
+        });
+        ramCustom.setOnAction(e -> {
+            refreshMemoryDisplay();
+            emitSettings();
+        });
+        HBox modeRow = row(14, ramAuto, ramCustom);
+
+        memoryField.getStyleClass().add("settings-field");
+        memoryField.setPrefWidth(96);
+        memoryField.setPromptText(MEMORY_MIN + " ~ " + MEMORY_MAX);
+        memoryField.setOnAction(e -> applyMemoryValue());
+        memoryField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                applyMemoryValue();
+            }
+        });
+
+        applyMemory.getStyleClass().add("ghost-button");
+        applyMemory.setOnAction(e -> applyMemoryValue());
+
+        HBox memoryRow = row(10, memoryField, fieldLabel("MB"), applyMemory);
+
+        memorySummary.getStyleClass().add("settings-value");
+        memoryHint.getStyleClass().add("settings-hint");
+        memoryHint.setWrapText(true);
+        memoryHint.setMaxWidth(410);
+
+        VBox section = new VBox(4, title, modeRow, memoryRow, memorySummary, memoryHint);
+        refreshMemoryDisplay();
+        return section;
+    }
+
+    private VBox buildGcSection() {
+        Label title = sectionTitle("GC 档位");
+
+        gcModeBox.getItems().setAll(LaunchSettings.GcMode.values());
+        gcModeBox.getStyleClass().add("settings-combo");
+        gcModeBox.setPrefWidth(268);
+        gcModeBox.setOnAction(e -> {
+            refreshGcHint();
+            emitSettings();
+        });
+
+        gcHint.getStyleClass().add("settings-hint");
+        gcHint.setWrapText(true);
+        gcHint.setMaxWidth(410);
+        refreshGcHint();
+
+        return new VBox(4, title, row(10, gcModeBox), gcHint);
+    }
+
+    private VBox buildJvmSection() {
+        Label title = sectionTitle("JVM 参数");
+
+        jvmArgsArea.getStyleClass().add("settings-textarea");
+        jvmArgsArea.setPrefRowCount(3);
+        jvmArgsArea.setWrapText(true);
+        jvmArgsArea.setPrefWidth(410);
+        jvmArgsArea.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                emitSettings();
+            }
+        });
+
+        Label hint = hint("注入在 -Xmx 之后；这里的 GC 参数会先被清掉再按档位重写。");
+        hint.setMaxWidth(410);
+        return new VBox(4, title, jvmArgsArea, hint);
+    }
+
+    private VBox buildGameArgsSection() {
+        Label title = sectionTitle("游戏参数");
+
+        gameArgsField.getStyleClass().add("settings-field");
+        gameArgsField.setPromptText("例如 --demo，或 ${game_directory}");
+        gameArgsField.setPrefWidth(410);
+        gameArgsField.setOnAction(e -> emitSettings());
+        gameArgsField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                emitSettings();
+            }
+        });
+
+        Label hint = hint("追加到游戏参数末尾，支持 ${game_directory} 等变量。");
+        hint.setMaxWidth(410);
+        return new VBox(4, title, gameArgsField, hint);
+    }
+
+    private VBox buildWindowSection() {
+        Label title = sectionTitle("窗口大小");
+
+        windowTypeBox.getItems().setAll(LaunchSettings.WindowType.values());
+        windowTypeBox.getStyleClass().add("settings-combo");
+        windowTypeBox.setPrefWidth(160);
+        windowTypeBox.setOnAction(e -> {
+            refreshWindowControls();
+            emitSettings();
+        });
+
+        windowWidthField.getStyleClass().add("settings-field");
+        windowWidthField.setPrefWidth(64);
+        windowWidthField.setOnAction(e -> emitSettings());
+        windowHeightField.getStyleClass().add("settings-field");
+        windowHeightField.setPrefWidth(64);
+        windowHeightField.setOnAction(e -> emitSettings());
+        windowWidthField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                emitSettings();
+            }
+        });
+        windowHeightField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                emitSettings();
+            }
+        });
+
+        HBox sizeRow = row(8, windowTypeBox, fieldLabel("宽"), windowWidthField,
+                fieldLabel("高"), windowHeightField);
+
+        windowHint.getStyleClass().add("settings-hint");
+        windowHint.setWrapText(true);
+        windowHint.setMaxWidth(410);
+        refreshWindowControls();
+
+        return new VBox(4, title, sizeRow, windowHint);
+    }
+
+    private VBox buildLauncherBehaviorSection() {
+        Label title = sectionTitle("启动器行为");
+
+        visibilityBox.getItems().setAll(LaunchSettings.Visibility.values());
+        visibilityBox.getStyleClass().add("settings-combo");
+        visibilityBox.setPrefWidth(190);
+        visibilityBox.setOnAction(e -> emitSettings());
+
+        priorityBox.getItems().setAll(LaunchSettings.Priority.values());
+        priorityBox.getStyleClass().add("settings-combo");
+        priorityBox.setPrefWidth(130);
+        priorityBox.setOnAction(e -> emitSettings());
+
+        HBox row = row(10,
+                fieldLabel("可见性"), visibilityBox,
+                fieldLabel("优先级"), priorityBox);
+
+        Label hint = hint("隐藏时游戏退出后自动重新打开；「中」是系统默认优先级。");
+        return new VBox(4, title, row, hint);
+    }
+
+    private VBox buildGpuSection() {
+        Label title = sectionTitle("显卡");
+
+        gpuCheck.getStyleClass().add("settings-check");
+        gpuCheck.setOnAction(e -> emitSettings());
+
+        Label hint = hint("启动前写入 HKCU\\...\\DirectX\\UserGpuPreferences，失败静默。");
+        return new VBox(4, title, gpuCheck, hint);
+    }
+
+    private VBox buildBackgroundSection() {
+        Label title = sectionTitle("背景");
 
         changeBackground.getStyleClass().add("ghost-button");
         changeBackground.setOnAction(e -> onChangeBackground.run());
         resetBackground.getStyleClass().add("ghost-button");
         resetBackground.setOnAction(e -> onResetBackground.run());
-        HBox backgroundRow = new HBox(10, changeBackground, resetBackground);
-        backgroundRow.setAlignment(Pos.CENTER_LEFT);
+        HBox backgroundRow = row(10, changeBackground, resetBackground);
 
-        Label backgroundHint = new Label("选一张图会按窗口比例铺满；恢复默认回到内置背景图");
-        backgroundHint.getStyleClass().add("settings-hint");
-        backgroundHint.setWrapText(true);
-        backgroundHint.setMaxWidth(460);
+        return new VBox(4, title, backgroundRow);
+    }
 
-        // ----- 主题（基础主题 + 强调色） -----
-        Label themeTitle = new Label("主题");
-        themeTitle.getStyleClass().add("settings-section-title");
+    private VBox buildThemeSection() {
+        Label title = sectionTitle("主题");
 
         lightModeButton.getStyleClass().add("mode-button");
         darkModeButton.getStyleClass().add("mode-button");
@@ -156,8 +406,7 @@ public final class SettingsOverlay extends StackPane {
 
         Label accentLabel = new Label("强调色");
         accentLabel.getStyleClass().add("settings-value");
-        HBox themeRow = new HBox(10, modeButtons, accentLabel, themePicker, resetThemeButton);
-        themeRow.setAlignment(Pos.CENTER_LEFT);
+        HBox themeRow = row(10, modeButtons, accentLabel, themePicker, resetThemeButton);
 
         for (String hex : LauncherTheme.ACCENT_PRESET_HEX) {
             Button swatch = new Button();
@@ -173,99 +422,99 @@ public final class SettingsOverlay extends StackPane {
 
         themeHint.getStyleClass().add("settings-hint");
         themeHint.setWrapText(true);
-        themeHint.setMaxWidth(460);
+        themeHint.setMaxWidth(410);
 
-        // ----- 游戏目录 -----
-        Label gameDirTitle = new Label("游戏目录");
-        gameDirTitle.getStyleClass().add("settings-section-title");
+        return new VBox(4, title, themeRow, themePresets, themeHint);
+    }
+
+    private VBox buildGameDirSection() {
+        Label title = sectionTitle("游戏目录");
 
         gameDirValue.getStyleClass().add("settings-value");
         gameDirValue.setWrapText(true);
-        gameDirValue.setMaxWidth(460);
+        gameDirValue.setMaxWidth(310);
 
         chooseGameDirButton.getStyleClass().add("ghost-button");
         chooseGameDirButton.setOnAction(e -> pickGameDir());
-        HBox gameDirRow = new HBox(10, gameDirValue, chooseGameDirButton);
-        gameDirRow.setAlignment(Pos.CENTER_LEFT);
+        HBox gameDirRow = row(10, gameDirValue, chooseGameDirButton);
         HBox.setHgrow(gameDirValue, Priority.ALWAYS);
 
-        Label gameDirHint = new Label("切换后立刻重建启动服务，已安装版本与下载中心都会重新加载");
-        gameDirHint.getStyleClass().add("settings-hint");
-        gameDirHint.setWrapText(true);
-        gameDirHint.setMaxWidth(460);
+        return new VBox(4, title, gameDirRow);
+    }
 
-        // ----- 内存 -----
-        Label memoryTitle = new Label("内存");
-        memoryTitle.getStyleClass().add("settings-section-title");
-
-        memoryField.getStyleClass().add("settings-field");
-        memoryField.setPrefWidth(120);
-        memoryField.setPromptText(MEMORY_MIN + " ~ " + MEMORY_MAX);
-        memoryField.setOnAction(e -> applyMemoryValue());
-
-        applyMemory.getStyleClass().add("ghost-button");
-        applyMemory.setOnAction(e -> applyMemoryValue());
-
-        HBox memoryRow = new HBox(10, memoryField, applyMemory);
-        memoryRow.setAlignment(Pos.CENTER_LEFT);
-
-        memoryHint.getStyleClass().add("settings-hint");
-        memoryHint.setWrapText(true);
-        memoryHint.setMaxWidth(460);
-
-        // ----- 微软登录（client_id） -----
-        Label microsoftTitle = new Label("微软登录");
-        microsoftTitle.getStyleClass().add("settings-section-title");
+    private VBox buildMicrosoftSection() {
+        Label title = sectionTitle("微软登录");
 
         clientIdField.getStyleClass().add("settings-field");
         clientIdField.setPromptText("Azure 应用（客户端）ID");
-        clientIdField.setPrefWidth(360);
+        clientIdField.setPrefWidth(390);
         clientIdField.setOnAction(e -> saveClientIdAction());
+        clientIdField.focusedProperty().addListener((obs, was, focused) -> {
+            // 失焦只提交启动参数，client_id 仍然走「保存」按钮（避免半截 ID 被存下来）
+            if (!focused) {
+                emitSettings();
+            }
+        });
 
         saveClientId.getStyleClass().add("ghost-button");
         saveClientId.setOnAction(e -> saveClientIdAction());
 
-        HBox clientIdRow = new HBox(10, clientIdField, saveClientId);
-        clientIdRow.setAlignment(Pos.CENTER_LEFT);
+        HBox clientIdRow = row(10, clientIdField, saveClientId);
         HBox.setHgrow(clientIdField, Priority.ALWAYS);
 
         clientIdHint.getStyleClass().add("settings-hint");
         clientIdHint.setWrapText(true);
-        clientIdHint.setMaxWidth(460);
+        clientIdHint.setMaxWidth(410);
 
-        VBox card = new VBox(14,
-                titleRow,
-                separator(),
-                backgroundTitle, backgroundRow, backgroundHint,
-                separator(),
-                themeTitle, themeRow, themePresets, themeHint,
-                separator(),
-                gameDirTitle, gameDirRow, gameDirHint,
-                separator(),
-                memoryTitle, memoryRow, memoryHint,
-                separator(),
-                microsoftTitle, clientIdRow, clientIdHint);
-        card.getStyleClass().add("settings-card");
-        card.setMaxWidth(560);
+        return new VBox(4, title, clientIdRow, clientIdHint);
+    }
 
-        // 区块变多后卡片会超过窗口高度，套一层滚动（窗口小时也能看到「微软登录」）
-        ScrollPane scroll = new ScrollPane(card);
-        scroll.getStyleClass().add("settings-scroll");
-        scroll.setFitToWidth(true);
-        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
-        scroll.setMaxWidth(566);
-        scroll.setMaxHeight(664);
-        scroll.setPrefViewportWidth(540);
-        scroll.setPrefViewportHeight(600);
-        this.scroller = scroll;
-        return scroll;
+    private static Label sectionTitle(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("settings-section-title");
+        return label;
+    }
+
+    private static Label hint(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("settings-hint");
+        label.setWrapText(true);
+        return label;
+    }
+
+    /**
+     * 行内小标题（「宽 / 高 / 可见性」这类）。
+     *
+     * <p>必须显式加样式类：窗口根节点背景是透明的，modena 的默认 Label 取
+     * {@code -fx-text-background-color} 会算成白色，在白卡片上等于看不见。</p>
+     */
+    private static Label fieldLabel(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("settings-value");
+        label.setMinWidth(Region.USE_PREF_SIZE);
+        return label;
+    }
+
+    private static HBox row(double spacing, Node... children) {
+        HBox box = new HBox(spacing, children);
+        box.setAlignment(Pos.CENTER_LEFT);
+        return box;
     }
 
     private static Separator separator() {
         Separator separator = new Separator();
         separator.getStyleClass().add("soft-divider");
         return separator;
+    }
+
+    /** 列内分节线：1px 细线，比 {@link #separator()} 省一半高度（双列需要压缩纵向空间）。 */
+    private static Region divider() {
+        Region line = new Region();
+        line.getStyleClass().add("settings-divider");
+        line.setMinHeight(1);
+        line.setPrefHeight(1);
+        line.setMaxHeight(1);
+        return line;
     }
 
     // ===== 对外接线 =====
@@ -316,12 +565,18 @@ public final class SettingsOverlay extends StackPane {
         } : action;
     }
 
+    /** 启动参数（内存/GC/JVM/窗口/可见性/优先级/显卡）有任何改动时回调。 */
+    public void setOnLaunchSettingsChanged(Consumer<LaunchSettings.Values> action) {
+        this.onLaunchSettingsChanged = action == null ? values -> {
+        } : action;
+    }
+
     /** 把已保存的 client_id 填进输入框（启动时同步）。 */
     public void setMicrosoftClientId(String clientId) {
         clientIdField.setText(clientId == null ? "" : clientId);
     }
 
-    /** 滚到卡片底部（预览截图 / 外部定位「微软登录」区块用）。 */
+    /** 滚到卡片底部（预览截图 / 外部定位用）。 */
     public void scrollToBottom() {
         if (scroller != null) {
             scroller.setVvalue(1.0);
@@ -418,12 +673,96 @@ public final class SettingsOverlay extends StackPane {
     }
 
     public void setMemoryMb(int mb) {
-        memoryField.setText(String.valueOf(mb));
+        if (mb > 0) {
+            customMemoryMb = mb;
+        }
+        refreshMemoryDisplay();
+    }
+
+    /** 由外层告知「本机物理内存 + 当前版本的 mod 数」，用于自动内存的推荐值与文案。 */
+    public void setMemoryInfo(long totalMb, int mods) {
+        if (totalMb > 0) {
+            totalMemoryMb = totalMb;
+        }
+        modsCount = Math.max(0, mods);
+        refreshMemoryDisplay();
     }
 
     /** 安装/启动进行中禁用「切换目录」。 */
     public void setGameDirSwitchEnabled(boolean enabled) {
         chooseGameDirButton.setDisable(!enabled);
+    }
+
+    // ===== 启动参数：同步 / 读取 / 提交 =====
+
+    /** 把配置里的启动参数同步到控件（不触发回调）。 */
+    public void setLaunchSettings(LaunchSettings.Values values) {
+        if (values == null) {
+            return;
+        }
+        syncingSettings = true;
+        try {
+            customMemoryMb = values.memoryMb() > 0 ? values.memoryMb() : customMemoryMb;
+            ramAuto.setSelected(values.ramMode() == LaunchSettings.RamMode.AUTO);
+            ramCustom.setSelected(values.ramMode() != LaunchSettings.RamMode.AUTO);
+            gcModeBox.setValue(values.gcMode());
+            jvmArgsArea.setText(values.jvmArgs() == null ? "" : values.jvmArgs());
+            gameArgsField.setText(values.gameArgs() == null ? "" : values.gameArgs());
+            windowTypeBox.setValue(values.windowType());
+            windowWidthField.setText(String.valueOf(values.windowWidth()));
+            windowHeightField.setText(String.valueOf(values.windowHeight()));
+            visibilityBox.setValue(values.launcherVisible());
+            priorityBox.setValue(values.processPriority());
+            gpuCheck.setSelected(values.highPerformanceGpu());
+        } finally {
+            syncingSettings = false;
+        }
+        refreshMemoryDisplay();
+        refreshWindowControls();
+        refreshGcHint();
+    }
+
+    /** 当前控件对应的启动参数快照。 */
+    public LaunchSettings.Values launchSettings() {
+        boolean auto = ramAuto.isSelected();
+        int width = parseInt(windowWidthField.getText(), LaunchSettings.DEFAULT_WINDOW_WIDTH);
+        int height = parseInt(windowHeightField.getText(), LaunchSettings.DEFAULT_WINDOW_HEIGHT);
+        return new LaunchSettings.Values(
+                auto ? LaunchSettings.RamMode.AUTO : LaunchSettings.RamMode.CUSTOM,
+                // 自定义值一直随快照走；自动模式实际分配多少由 effectiveMemoryMb 现算
+                customMemoryMb,
+                gcModeBox.getValue() == null ? LaunchSettings.GcMode.G1_TUNED : gcModeBox.getValue(),
+                jvmArgsArea.getText() == null ? "" : jvmArgsArea.getText().strip(),
+                gameArgsField.getText() == null ? "" : gameArgsField.getText().strip(),
+                gpuCheck.isSelected(),
+                priorityBox.getValue() == null ? LaunchSettings.Priority.NORMAL : priorityBox.getValue(),
+                windowTypeBox.getValue() == null ? LaunchSettings.WindowType.DEFAULT : windowTypeBox.getValue(),
+                LaunchSettings.clampSize(width),
+                LaunchSettings.clampSize(height),
+                visibilityBox.getValue() == null ? LaunchSettings.Visibility.KEEP : visibilityBox.getValue());
+    }
+
+    /** 把当前控件状态提交给外层（预览脚本 / 关闭面板时都会调用）。 */
+    public void emitSettings() {
+        if (syncingSettings) {
+            return;
+        }
+        LaunchSettings.Values values = launchSettings();
+        if (values.memoryMb() > 0) {
+            customMemoryMb = values.memoryMb();
+        }
+        onLaunchSettingsChanged.accept(values);
+    }
+
+    /** 预览脚本用：直接改档位/文本再提交。 */
+    public void applyLaunchSettingsForPreview(LaunchSettings.Values values) {
+        setLaunchSettings(values);
+        emitSettings();
+    }
+
+    /** 自动内存的推荐值（MB）。 */
+    public int autoMemoryMb() {
+        return MemoryPlanner.suggestMb(totalMemoryMb, modsCount);
     }
 
     // ===== 开关 =====
@@ -442,12 +781,17 @@ public final class SettingsOverlay extends StackPane {
         memoryHint.setText("单位 MB（-Xmx），下次启动游戏生效");
         themeHint.setText("浅色 / 深色两套基础主题，强调色自定义，切换后立刻生效");
         clientIdHint.setText("在 Azure 门户注册公共客户端应用后，把「应用程序(客户端) ID」填这里");
+        refreshMemoryDisplay();
+        refreshGcHint();
+        refreshWindowControls();
     }
 
     public void close() {
         if (!isVisible()) {
             return;
         }
+        // 文本类控件没有实时改值的事件，收起前统一提交一次
+        emitSettings();
         if (getScene() != null) {
             getScene().removeEventFilter(KeyEvent.KEY_PRESSED, escHandler);
         }
@@ -477,8 +821,69 @@ public final class SettingsOverlay extends StackPane {
             memoryHint.setText("请输入 " + MEMORY_MIN + " ~ " + MEMORY_MAX + " 之间的整数");
             return;
         }
-        onMemoryChanged.accept(mb);
+        if (ramAuto.isSelected()) {
+            // 自动模式下「应用」没有意义，先把模式切回自定义
+            ramCustom.setSelected(true);
+        }
+        customMemoryMb = mb;
         memoryHint.setText("已设为 " + mb + " MB（下次启动游戏生效）");
+        onMemoryChanged.accept(mb);
+        refreshMemoryDisplay();
+        emitSettings();
+    }
+
+    private void refreshMemoryDisplay() {
+        boolean auto = ramAuto.isSelected();
+        memoryField.setDisable(auto);
+        if (auto) {
+            memoryField.setText(String.valueOf(autoMemoryMb()));
+            memorySummary.setText("本机 " + MemoryPlanner.gb(totalMemoryMb)
+                    + " · 已分配 " + MemoryPlanner.gb(autoMemoryMb())
+                    + "（自动" + (modsCount > 0 ? " · " + modsCount + " 个 Mod" : " · 原版") + "）");
+            memoryHint.setText("按「物理内存 - 1.5 GB」分段分配；自定义可手动填");
+        } else {
+            if (!memoryField.isFocused()) {
+                memoryField.setText(String.valueOf(customMemoryMb));
+            }
+            memorySummary.setText("本机 " + MemoryPlanner.gb(totalMemoryMb)
+                    + " · 已分配 " + MemoryPlanner.gb(customMemoryMb));
+            memoryHint.setText("单位 MB（-Xmx），下次启动游戏生效");
+        }
+    }
+
+    private void refreshGcHint() {
+        LaunchSettings.GcMode mode = gcModeBox.getValue() == null
+                ? LaunchSettings.GcMode.G1_TUNED : gcModeBox.getValue();
+        StringBuilder text = new StringBuilder(mode.detail());
+        if (mode.value() != LaunchBuilder.GC_MODE_NONE) {
+            text.append("；注入前清掉 JVM 参数里的 GC 参数");
+        }
+        gcHint.setText(text.toString());
+    }
+
+    private void refreshWindowControls() {
+        LaunchSettings.WindowType type = windowTypeBox.getValue() == null
+                ? LaunchSettings.WindowType.DEFAULT : windowTypeBox.getValue();
+        boolean custom = type == LaunchSettings.WindowType.CUSTOM;
+        windowWidthField.setDisable(!custom);
+        windowHeightField.setDisable(!custom);
+        windowHint.setText(switch (type) {
+            case FULLSCREEN -> "追加 --fullscreen，分辨率沿用 854x480。";
+            case CUSTOM -> "命令行用 --width/--height，最小 "
+                    + LaunchSettings.MIN_WINDOW_SIZE + "。";
+            default -> "默认 854x480，对应 --width/--height。";
+        });
+    }
+
+    private static int parseInt(String text, int fallback) {
+        if (text == null || text.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(text.strip());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     private void pickGameDir() {
