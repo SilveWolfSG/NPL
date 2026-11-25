@@ -436,26 +436,45 @@ public final class AppShell extends StackPane {
     }
 
     public void showDownload() {
-        // 显式切页：下载进度抽屉收起，下载中心抽屉从右滑入（顶替其他抽屉）
+        // 再点一次收起（toggle）
+        if (downloadDrawer.isOpen()) {
+            downloadDrawer.close();
+            return;
+        }
         hideDownloadPane();
+        // 从别的抽屉切过来 = 顶替，用果冻弹入；首次打开用普通滑入
+        boolean replacing = versionDrawer.isOpen() || settingsDrawer.isOpen();
         hideRightDrawersImmediately();
         downloadCenter.onShown();
-        downloadDrawer.open("下载中心");
+        if (replacing) {
+            downloadDrawer.openWithJelly("下载中心");
+        } else {
+            downloadDrawer.open("下载中心");
+        }
         updateBottomBar();
         if (!launchBar.isBusy()) {
             launchBar.setStatus("下载中心 · 先选 Minecraft 版本，再决定加载器");
         }
     }
 
-    /** 打开版本设置页（壁纸那块从右滑入的抽屉）。 */
+    /** 打开版本设置页（壁纸那块从右滑入的抽屉；再点一次收起）。 */
     public void openVersionSettings() {
+        if (settingsDrawer.isOpen()) {
+            settingsDrawer.close();
+            return;
+        }
         if (selected == null) {
             account.setHint("还没有选择版本");
             return;
         }
         versionSettings.show(selected);
+        boolean replacing = versionDrawer.isOpen() || downloadDrawer.isOpen();
         hideRightDrawersImmediately();
-        settingsDrawer.open("版本设置");
+        if (replacing) {
+            settingsDrawer.openWithJelly("版本设置");
+        } else {
+            settingsDrawer.open("版本设置");
+        }
         updateBottomBar();
     }
 
@@ -465,9 +484,14 @@ public final class AppShell extends StackPane {
             versionDrawer.close();
             return;
         }
+        boolean replacing = downloadDrawer.isOpen() || settingsDrawer.isOpen();
         hideRightDrawersImmediately();
         versionDrawer.setContent(buildVersionPickerPane());
-        versionDrawer.open("版本选择");
+        if (replacing) {
+            versionDrawer.openWithJelly("版本选择");
+        } else {
+            versionDrawer.open("版本选择");
+        }
     }
 
     /** 关闭所有右侧抽屉（各自播滑出动画）。 */

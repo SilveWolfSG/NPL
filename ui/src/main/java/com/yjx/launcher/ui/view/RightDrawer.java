@@ -92,6 +92,34 @@ public final class RightDrawer extends StackPane {
         anim.play();
     }
 
+    /**
+     * 打开（顶替切换专用）：从右侧滑入，带一点回弹的「果冻」感——
+     * 先冲过头一点（-12px），再弹回 0，最后完全静止。
+     */
+    public void openWithJelly(String titleText) {
+        if (titleText != null) {
+            title.setText(titleText);
+        }
+        stopAnim();
+        closing = false;
+        setVisible(true);
+        double width = getWidth() > 0 ? getWidth() : 900;
+        setTranslateX(width);
+
+        TranslateTransition slide = new TranslateTransition(Duration.millis(260), this);
+        slide.setToX(-12);
+        slide.setInterpolator(javafx.animation.Interpolator.EASE_OUT);
+        slide.setOnFinished(e -> {
+            TranslateTransition back = new TranslateTransition(Duration.millis(130), this);
+            back.setToX(0);
+            back.setInterpolator(javafx.animation.Interpolator.EASE_BOTH);
+            anim = back;
+            back.play();
+        });
+        anim = slide;
+        slide.play();
+    }
+
     /** 关闭：滑回右侧。 */
     public void close() {
         if (!isVisible() || closing) {
