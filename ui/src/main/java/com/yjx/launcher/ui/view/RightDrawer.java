@@ -111,6 +111,14 @@ public final class RightDrawer extends StackPane {
         anim.play();
     }
 
+    /** 立即隐藏（切换抽屉时用，不播滑出动画，避免两个动画交错）。 */
+    public void hideImmediately() {
+        stopAnim();
+        closing = false;
+        setVisible(false);
+        setTranslateX(0);
+    }
+
     private void stopAnim() {
         if (anim != null) {
             anim.stop();

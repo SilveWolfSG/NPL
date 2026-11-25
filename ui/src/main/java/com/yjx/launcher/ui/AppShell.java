@@ -436,9 +436,9 @@ public final class AppShell extends StackPane {
     }
 
     public void showDownload() {
-        // 显式切页：下载进度抽屉收起，下载中心抽屉从右滑入
+        // 显式切页：下载进度抽屉收起，下载中心抽屉从右滑入（顶替其他抽屉）
         hideDownloadPane();
-        closeRightDrawers();
+        hideRightDrawersImmediately();
         downloadCenter.onShown();
         downloadDrawer.open("下载中心");
         updateBottomBar();
@@ -454,14 +454,18 @@ public final class AppShell extends StackPane {
             return;
         }
         versionSettings.show(selected);
-        closeRightDrawers();
+        hideRightDrawersImmediately();
         settingsDrawer.open("版本设置");
         updateBottomBar();
     }
 
-    /** 打开「版本选择」抽屉：已安装版本列表，点一行选中并收起。 */
+    /** 打开「版本选择」抽屉：已安装版本列表，点一行选中并收起；再点一次则收起。 */
     private void openVersionPicker() {
-        closeRightDrawers();
+        if (versionDrawer.isOpen()) {
+            versionDrawer.close();
+            return;
+        }
+        hideRightDrawersImmediately();
         versionDrawer.setContent(buildVersionPickerPane());
         versionDrawer.open("版本选择");
     }
@@ -477,6 +481,13 @@ public final class AppShell extends StackPane {
         if (settingsDrawer.isOpen()) {
             settingsDrawer.close();
         }
+    }
+
+    /** 切换抽屉时立即顶替：把开着的抽屉直接隐藏，不播滑出（避免和新抽屉的滑入交错）。 */
+    private void hideRightDrawersImmediately() {
+        versionDrawer.hideImmediately();
+        downloadDrawer.hideImmediately();
+        settingsDrawer.hideImmediately();
     }
 
     /** 版本选择抽屉内容：已安装版本列表。 */
