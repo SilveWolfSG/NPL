@@ -246,8 +246,12 @@ public final class AppShell extends StackPane {
         // 抽屉里的「取消」= 取消安装/下载（core 的 Installer/Downloader 才能真正中断）；
         // 游戏运行中的终止仍走 AccountPane 的「终止游戏」→ controller.terminate()。
         downloadProgress.setOnCancel(this::cancelCurrentTask);
-        // 抽屉两级：右侧滑出详情页（展开）↔ 底部常驻摘要条（收起）
+        // 收起 = 只是看一眼（保留上次记录）；「返回主界面」= 结束任务，清空记录
         downloadProgress.setOnCollapse(this::collapseDownload);
+        downloadProgress.setOnReturnHome(() -> {
+            downloadProgress.clear();
+            collapseDownload();
+        });
         // 底部状态条已从场景移除；这两个回调是它当年的入口，统一走同一个展开逻辑
         launchBar.setOnExpandDetail(this::expandDownload);
         launchBar.setOnIdleClick(() -> {

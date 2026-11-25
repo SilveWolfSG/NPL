@@ -39,6 +39,9 @@ public final class DownloadProgressPane extends VBox {
     };
     private Runnable onCollapse = () -> {
     };
+    /** 完成后点「返回主界面」：结束这次任务并清空记录（收起只是看一眼，不清空）。 */
+    private Runnable onReturnHome = () -> {
+    };
     /** 任务是否已结束（结束后底部按钮变成「返回主界面」）。 */
     private boolean finished;
     /**
@@ -79,7 +82,8 @@ public final class DownloadProgressPane extends VBox {
         cancelButton.getStyleClass().add("terminate-button");
         cancelButton.setOnAction(e -> {
             if (finished) {
-                onCollapse.run();
+                // 「返回主界面」= 结束这次下载任务，清空记录
+                onReturnHome.run();
             } else {
                 onCancel.run();
             }
@@ -134,9 +138,37 @@ public final class DownloadProgressPane extends VBox {
         } : action;
     }
 
+    /** 完成后点「返回主界面」：结束这次任务并清空记录。 */
+    public void setOnReturnHome(Runnable action) {
+        this.onReturnHome = action == null ? () -> {
+        } : action;
+    }
+
     /** 当前是否有可显示的任务状态（进行中的进度，或刚刚留下的完成/失败结果）。 */
     public boolean hasContent() {
         return hasContent;
+    }
+
+    /** 清掉上一次的下载记录（「返回主界面」用；胶囊收起不调这里，保留记录）。 */
+    public void clear() {
+        finished = false;
+        hasContent = false;
+        title.setText("下载中");
+        progress.setProgress(0);
+        percent.setText("0%");
+        stage.setText("");
+        current.setText("");
+        count.setText("");
+        setInfoRowsVisible(true);
+        result.setText("");
+        result.setVisible(false);
+        result.setManaged(false);
+        result.getStyleClass().removeAll("download-result-ok", "download-result-fail");
+        collapseButton.setVisible(true);
+        collapseButton.setManaged(true);
+        cancelButton.setText("取消");
+        cancelButton.setVisible(true);
+        cancelButton.setManaged(true);
     }
 
     /** 任务开始：重置并把页面切到「进行中」状态。 */
@@ -223,6 +255,8 @@ public final class DownloadProgressPane extends VBox {
         stage.setText("");
         current.setText("");
         count.setText("");
+        // 完成态只留结果，三行详情没值就不显示（避免「当前步骤 / 正在下载 / 文件进度」空行）
+        setInfoRowsVisible(false);
         result.setText(success
                 ? "✓ " + (text == null || text.isBlank() ? "安装完成" : text)
                 : "✗ " + (text == null || text.isBlank() ? "已取消" : text));
