@@ -51,6 +51,13 @@ public final class ModScanner {
     private static final Pattern DISPLAY_NAME = Pattern.compile("displayName\\s*=\\s*\"([^\"]+)\"");
     private static final Pattern TOML_VERSION = Pattern.compile("version\\s*=\\s*\"([^\"]+)\"");
 
+    /** 进程内扫描缓存：目录 mtime + 文件数变化时才重扫（新装/删 mod 会触发）。 */
+    private static final java.util.Map<String, CacheEntry> CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CacheEntry(long dirMtime, int fileCount, List<ModInfo> mods) {
+    }
+
     private ModScanner() {
     }
 
@@ -72,10 +79,51 @@ public final class ModScanner {
         return out;
     }
 
+    /**
+     * 带缓存的扫描：同一会话里重复打开 Mod 管理不再读 zip。
+     *
+     * <p>缓存键是「目录 mtime + 文件数」：装新 mod、删 mod、改扩展名都会让目录 mtime 变，
+     * 自动重扫；只有内容被原地覆盖（文件名不变）时才可能命中旧缓存，这种情况极少见。</p>
+     */
+    public static List<ModInfo> scanCached(Path modsDir) {
+        if (modsDir == null || !Files.isDirectory(modsDir)) {
+            return List.of();
+        }
+        try {
+            String key = modsDir.toAbsolutePath().normalize().toString();
+            long mtime = Files.getLastModifiedTime(modsDir).toMillis();
+            int count = countModFiles(modsDir);
+            CacheEntry cached = CACHE.get(key);
+            if (cached != null && cached.dirMtime() == mtime && cached.fileCount() == count) {
+                return cached.mods();
+            }
+            List<ModInfo> mods = scan(modsDir);
+            CACHE.put(key, new CacheEntry(mtime, count, mods));
+            return mods;
+        } catch (IOException e) {
+            return scan(modsDir);
+        }
+    }
+
+    /** 手动失效缓存（禁用/启用/删除后调用，保证下次重扫）。 */
+    public static void invalidateCache(Path modsDir) {
+        if (modsDir != null) {
+            CACHE.remove(modsDir.toAbsolutePath().normalize().toString());
+        }
+    }
+
+    private static int countModFiles(Path modsDir) throws IOException {
+        try (Stream<Path> files = Files.list(modsDir)) {
+            return (int) files.filter(Files::isRegularFile)
+                    .filter(path -> isModFile(path.getFileName().toString()))
+                    .count();
+        }
+    }
+
     /** 已启用的 mod id 集合（依赖已装检测用；禁用和坏文件不算）。 */
     public static Set<String> enabledModIds(Path modsDir) {
         Set<String> ids = new LinkedHashSet<>();
-        for (ModInfo info : scan(modsDir)) {
+        for (ModInfo info : scanCached(modsDir)) {
             if (info.enabled() && info.modId() != null && !info.modId().isBlank()) {
                 ids.add(info.modId());
             }
@@ -93,7 +141,9 @@ public final class ModScanner {
             return jar;
         }
         Path target = jar.resolveSibling(name + DISABLED_SUFFIX);
-        return Files.move(jar, target);
+        Path result = Files.move(jar, target);
+        invalidateCache(jar.getParent());
+        return result;
     }
 
     /** 启用：{@code a.jar.disabled → a.jar}。已启用时原样返回。 */
@@ -106,7 +156,9 @@ public final class ModScanner {
             return file;
         }
         Path target = file.resolveSibling(name.substring(0, name.length() - DISABLED_SUFFIX.length()));
-        return Files.move(file, target);
+        Path result = Files.move(file, target);
+        invalidateCache(file.getParent());
+        return result;
     }
 
     /** 删除 mod 文件（jar 或 jar.disabled）。 */
@@ -115,6 +167,7 @@ public final class ModScanner {
             throw new IOException("文件不存在：" + file);
         }
         Files.delete(file);
+        invalidateCache(file.getParent());
     }
 
     private static boolean isModFile(String fileName) {

@@ -130,6 +130,21 @@ public final class AppShell extends StackPane {
             String id = selected == null ? "" : selected.id();
             account.setHint("版本设置已保存：" + id + "（独立设置，只影响这个版本）");
         });
+        versionSettings.setOnVersionRenamed((oldId, newId) -> {
+            if (selected != null && selected.id().equals(oldId)) {
+                selected = null;
+                pendingSelectId = newId;
+            }
+            reloadInstalled();
+            account.setHint("版本已重命名为「" + newId + "」");
+        });
+        versionSettings.setOnVersionDeleted(id -> {
+            if (selected != null && selected.id().equals(id)) {
+                selected = null;
+            }
+            reloadInstalled();
+            account.setHint("已删除版本「" + id + "」");
+        });
 
         // ===== 底部状态条（只服务下载中心） =====
         launchBar.setOnTerminate(controller::terminate);

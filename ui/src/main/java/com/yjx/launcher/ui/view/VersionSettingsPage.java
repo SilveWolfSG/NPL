@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -67,7 +68,9 @@ public final class VersionSettingsPage extends VBox {
     private final Button versionFolderButton = new Button("打开版本文件夹");
     private final Button savesFolderButton = new Button("打开存档文件夹");
     private final Button modsFolderButton = new Button("打开 Mod 文件夹");
-    private final Button repairButton = new Button("重新下载 / 补全文件（暂未实现）");
+    // 版本管理（重命名 / 删除）
+    private final VBox versionActionBox = new VBox(8);
+    private final Label versionActionHint = new Label();
 
     // ===== 版本级启动参数控件 =====
     private final CheckBox overrideCheck = new CheckBox("此版本使用独立设置（取消勾选则跟随全局）");
@@ -94,6 +97,12 @@ public final class VersionSettingsPage extends VBox {
     private Runnable onBack = () -> {
     };
     private Consumer<LaunchSettings.Values> onOptionsChanged = values -> {
+    };
+    /** 版本重命名（oldId, newId）；外层负责把 selectedVersion 一并改掉。 */
+    private java.util.function.BiConsumer<String, String> onVersionRenamed = (oldId, newId) -> {
+    };
+    /** 版本删除（id）；外层负责清理选中状态。 */
+    private Consumer<String> onVersionDeleted = id -> {
     };
     private LauncherService.InstalledVersion version;
     private Path versionDir;
@@ -192,18 +201,179 @@ public final class VersionSettingsPage extends VBox {
 
         VBox shortcutsCard = card("快捷方式", folderRow, folderHint);
 
-        repairButton.setDisable(true);
-        repairButton.setMaxWidth(Double.MAX_VALUE);
-        repairButton.setTooltip(new Tooltip("下一轮接入：调用 install 重新校验并补全缺失文件"));
-        Label advancedHint = new Label("会重新校验版本文件并补全缺失项，计划下一轮接入");
-        advancedHint.getStyleClass().add("settings-hint");
-        advancedHint.setWrapText(true);
-        advancedHint.setMaxWidth(460);
-        VBox advancedCard = card("高级管理", repairButton, advancedHint);
+        Button rename = new Button("重命名版本");
+        rename.getStyleClass().add("ghost-button");
+        rename.setOnAction(e -> startRename());
 
-        VBox pane = new VBox(14, overviewCard, shortcutsCard, advancedCard);
+        Button delete = new Button("删除版本");
+        delete.getStyleClass().add("ghost-button");
+        delete.setOnAction(e -> startDelete());
+
+        HBox manageRow = new HBox(10, rename, delete);
+        manageRow.setAlignment(Pos.CENTER_LEFT);
+
+        versionActionHint.getStyleClass().add("settings-hint");
+        versionActionHint.setWrapText(true);
+        versionActionHint.setMaxWidth(520);
+
+        versionActionBox.setSpacing(8);
+        versionActionBox.setVisible(false);
+        versionActionBox.setManaged(false);
+
+        Label manageHint = new Label("重命名会同时改 versions 下的目录名；删除会连存档和 Mod 一起删。");
+        manageHint.getStyleClass().add("settings-hint");
+        manageHint.setWrapText(true);
+        manageHint.setMaxWidth(520);
+
+        VBox manageCard = card("版本管理", manageRow, versionActionHint, versionActionBox, manageHint);
+
+        VBox pane = new VBox(14, overviewCard, shortcutsCard, manageCard);
         pane.getStyleClass().add("page-cards");
         return pane;
+    }
+
+    // ===== 版本管理：重命名 / 删除 =====
+
+    private void startRename() {
+        if (version == null) {
+            return;
+        }
+        versionActionHint.setText("");
+        TextField field = new TextField(version.id());
+        field.getStyleClass().add("settings-field");
+        field.setPrefWidth(320);
+
+        Label label = new Label("新版本名（同时改 versions 下的目录名）：");
+        label.getStyleClass().add("settings-value");
+
+        Label error = new Label();
+        error.getStyleClass().add("dialog-error");
+        error.setWrapText(true);
+
+        Button ok = new Button("确定");
+        ok.getStyleClass().add("ghost-button");
+        Button cancel = new Button("取消");
+        cancel.getStyleClass().add("ghost-button");
+
+        ok.setOnAction(e -> doRename(field.getText() == null ? "" : field.getText().strip(), error));
+        cancel.setOnAction(e -> hideActionBox());
+        field.setOnAction(e -> doRename(field.getText() == null ? "" : field.getText().strip(), error));
+
+        versionActionBox.getChildren().setAll(label, field, new HBox(10, ok, cancel), error);
+        showActionBox();
+        field.requestFocus();
+        field.selectAll();
+    }
+
+    private void doRename(String newId, Label error) {
+        if (version == null) {
+            return;
+        }
+        String oldId = version.id();
+        if (newId.equals(oldId)) {
+            error.setText("名字没有变化");
+            return;
+        }
+        if (newId.isEmpty()) {
+            error.setText("名字不能为空");
+            return;
+        }
+        if (newId.matches(".*[<>:\"/\\\\|?*].*")) {
+            error.setText("名字不能包含 < > : \" / \\ | ? * 这些字符");
+            return;
+        }
+        Path versionsDir = controller.gameDir().resolve("versions");
+        Path target = versionsDir.resolve(newId);
+        if (Files.exists(target)) {
+            error.setText("已经有一个叫「" + newId + "」的版本了");
+            return;
+        }
+        try {
+            Files.move(versionDir, target);
+            versionDir = target;
+            hideActionBox();
+            versionActionHint.setText("已重命名为「" + newId + "」，点「‹ 返回」回到主界面即可看到新名字。");
+            onVersionRenamed.accept(oldId, newId);
+        } catch (Exception e) {
+            error.setText("重命名失败：" + e.getMessage());
+        }
+    }
+
+    private void startDelete() {
+        if (version == null) {
+            return;
+        }
+        versionActionHint.setText("");
+        Label warn = new Label("将永久删除版本「" + version.id() + "」的整个目录：\n"
+                + "存档、Mod、配置数据全部在里面，删除后无法恢复。\n"
+                + "如果只是暂时不玩，建议先去「打开版本文件夹」备份一下。");
+        warn.getStyleClass().add("dialog-warn");
+        warn.setWrapText(true);
+        warn.setMaxWidth(520);
+
+        Button confirm = new Button("请先看警告（3 秒）");
+        confirm.setDisable(true);
+        Button cancel = new Button("算了");
+        cancel.getStyleClass().add("ghost-button");
+        cancel.setOnAction(e -> hideActionBox());
+        confirm.setOnAction(e -> doDelete());
+
+        // 强制等待 3 秒，防止没看警告就点
+        javafx.animation.PauseTransition wait = new javafx.animation.PauseTransition(
+                javafx.util.Duration.seconds(3));
+        wait.setOnFinished(e -> {
+            confirm.setText("确认删除");
+            confirm.setDisable(false);
+        });
+        wait.play();
+
+        HBox buttons = new HBox(10, cancel, confirm);
+        buttons.setAlignment(Pos.CENTER_LEFT);
+        versionActionBox.getChildren().setAll(warn, buttons);
+        showActionBox();
+    }
+
+    private void doDelete() {
+        if (version == null) {
+            return;
+        }
+        String id = version.id();
+        try {
+            deleteRecursively(versionDir);
+            hideActionBox();
+            versionActionHint.setText("已删除版本「" + id + "」，点「‹ 返回」回到主界面。");
+            onVersionDeleted.accept(id);
+        } catch (Exception e) {
+            versionActionHint.setText("删除失败：" + e.getMessage());
+        }
+    }
+
+    private void showActionBox() {
+        versionActionBox.setVisible(true);
+        versionActionBox.setManaged(true);
+    }
+
+    private void hideActionBox() {
+        versionActionBox.getChildren().clear();
+        versionActionBox.setVisible(false);
+        versionActionBox.setManaged(false);
+    }
+
+    private static void deleteRecursively(Path dir) throws IOException {
+        if (dir == null || !Files.exists(dir)) {
+            return;
+        }
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.delete(path);
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+        } catch (java.io.UncheckedIOException e) {
+            throw e.getCause();
+        }
     }
 
     // ===== 构建：版本级启动参数 =====
@@ -354,12 +524,12 @@ public final class VersionSettingsPage extends VBox {
     }
 
     private void refreshMods() {
-        // 452 个 jar 的整合包要读几百次 zip，必须放后台，否则整页卡住
+        // 缓存命中时（同一会话重复打开）秒开；目录 mtime/文件数变化才重扫
         Path dir = modsDir();
         modsHint.setText("正在扫描 mods 目录…");
         modRows.getChildren().clear();
         Thread thread = new Thread(() -> {
-            List<ModScanner.ModInfo> scanned = ModScanner.scan(dir);
+            List<ModScanner.ModInfo> scanned = ModScanner.scanCached(dir);
             javafx.application.Platform.runLater(() -> {
                 if (version != null) {
                     renderMods(scanned);
@@ -674,6 +844,18 @@ public final class VersionSettingsPage extends VBox {
     /** 版本级设置变化（AppShell 用来更新左栏提示）。 */
     public void setOnOptionsChanged(Consumer<LaunchSettings.Values> action) {
         this.onOptionsChanged = action == null ? values -> {
+        } : action;
+    }
+
+    /** 版本重命名完成（外层把 selectedVersion 改到新 id 并刷新列表）。 */
+    public void setOnVersionRenamed(java.util.function.BiConsumer<String, String> action) {
+        this.onVersionRenamed = action == null ? (oldId, newId) -> {
+        } : action;
+    }
+
+    /** 版本删除完成（外层清理选中状态并刷新列表）。 */
+    public void setOnVersionDeleted(Consumer<String> action) {
+        this.onVersionDeleted = action == null ? id -> {
         } : action;
     }
 
