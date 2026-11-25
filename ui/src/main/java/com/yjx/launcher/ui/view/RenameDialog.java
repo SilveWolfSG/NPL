@@ -28,7 +28,7 @@ import java.util.function.Consumer;
  * 非法时给中文提示（实时校验，边打字边提示）。</p>
  *
  * <p>离线 UUID 是按用户名算的（{@code AccountInfo.offline(name)}），改名等于换了一个
- * 玩家身份、原来的存档进度不会继承。所以必须先勾选「我已知晓…」才能保存。</p>
+ * 玩家身份，原有的角色数据（物品栏/位置/成就）会重新开始——但世界存档文件本身不会丢。所以必须先勾选「我已知晓…」才能保存。</p>
  */
 public final class RenameDialog {
 
@@ -40,7 +40,7 @@ public final class RenameDialog {
     private final Stage stage = new Stage();
     private final TextField field = new TextField();
     private final Label errorLabel = new Label(" ");
-    private final CheckBox acknowledge = new CheckBox("我已知晓：改名后是另一个玩家身份");
+    private final CheckBox acknowledge = new CheckBox("我已知晓：角色数据会重新开始（存档本身不受影响）");
     private final Button saveButton = new Button("保存");
     private final String currentName;
     private final Consumer<String> onConfirm;
@@ -131,7 +131,7 @@ public final class RenameDialog {
         rule.setWrapText(true);
         rule.setMaxWidth(Double.MAX_VALUE);
 
-        Label warn = new Label("修改离线用户名会变成另一个玩家身份，原存档进度不会继承。");
+        Label warn = new Label("改名后游戏会把你当作另一个玩家。世界存档文件不会丢失，但这个身份下的物品栏、位置、成就等角色数据会重新开始；用原来的名字启动仍可继续旧进度。");
         warn.getStyleClass().add("dialog-warn");
         warn.setWrapText(true);
         warn.setMaxWidth(420);
@@ -187,7 +187,7 @@ public final class RenameDialog {
             return;
         }
         if (!acknowledge.isSelected()) {
-            errorLabel.setText("请先勾选「我已知晓：改名后是另一个玩家身份」");
+            errorLabel.setText("请先勾选「我已知晓：角色数据会重新开始」");
             return;
         }
         String name = field.getText().strip();
@@ -232,6 +232,6 @@ public final class RenameDialog {
     }
 
     public String warnText() {
-        return "修改离线用户名会变成另一个玩家身份，原存档进度不会继承。";
+        return "改名后游戏会把你当作另一个玩家。世界存档文件不会丢失，但这个身份下的物品栏、位置、成就等角色数据会重新开始；用原来的名字启动仍可继续旧进度。";
     }
 }
