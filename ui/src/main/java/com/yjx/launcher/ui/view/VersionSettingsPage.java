@@ -117,10 +117,7 @@ public final class VersionSettingsPage extends VBox {
 
         backButton.getStyleClass().add("back-button");
         backButton.setOnAction(e -> onBack.run());
-        title.getStyleClass().add("page-title");
-        HBox header = new HBox(14, backButton, title);
-        header.setAlignment(Pos.CENTER_LEFT);
-        header.getStyleClass().add("page-header");
+        // 标题/返回由外层 RightDrawer 提供（这里不再画 header，避免重复）
 
         // ===== 左侧导航 =====
         overviewNav.getStyleClass().addAll("page-nav-button", "page-nav-button-active");
@@ -173,7 +170,7 @@ public final class VersionSettingsPage extends VBox {
         body.getStyleClass().add("page-body");
         VBox.setVgrow(body, Priority.ALWAYS);
 
-        getChildren().addAll(header, body);
+        getChildren().addAll(body);
     }
 
     // ===== 构建：概览 =====

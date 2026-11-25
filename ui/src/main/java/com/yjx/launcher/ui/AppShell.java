@@ -70,6 +70,9 @@ public final class AppShell extends StackPane {
             new com.yjx.launcher.ui.view.RightDrawer();
     private final com.yjx.launcher.ui.view.RightDrawer settingsDrawer =
             new com.yjx.launcher.ui.view.RightDrawer();
+    /** 启动器全局设置（内存/GC/JVM/主题/目录）的抽屉。 */
+    private final com.yjx.launcher.ui.view.RightDrawer appSettingsDrawer =
+            new com.yjx.launcher.ui.view.RightDrawer();
     /** 下载详情覆盖层：从右往左拉出，盖住右侧内容区（背景图所在整块），底部状态条保持常驻。 */
     private final StackPane downloadPane = new StackPane();
     /** 拉出下载抽屉的悬浮按钮（右侧内容区右边缘垂直居中，展开后跟着抽屉走到左边缘）。 */
@@ -133,7 +136,8 @@ public final class AppShell extends StackPane {
         // 三个功能各自一个全屏抽屉，盖住壁纸那块、从右滑入（不是全屏、不是突然出现）
         downloadDrawer.setContent(downloadCenter, "下载中心");
         settingsDrawer.setContent(versionSettings, "版本设置");
-        pages.getChildren().addAll(downloadDrawer, settingsDrawer, versionDrawer);
+        appSettingsDrawer.setContent(settings, "设置");
+        pages.getChildren().addAll(downloadDrawer, settingsDrawer, versionDrawer, appSettingsDrawer);
 
         // 下载详情是独立的覆盖层（不是 pages 里的页面）：从右往左拉出，盖住右侧内容区。
         // 底部状态条已移除，右侧边缘的胶囊是唯一入口。
@@ -171,7 +175,7 @@ public final class AppShell extends StackPane {
         layout.setCenter(rightArea);
         // 底部状态条移除：不再显示 launchBar（对象保留，任务/进度仍经它桥接到抽屉）
 
-        getChildren().addAll(layout, settings, deleteOverlay);
+        getChildren().addAll(layout, deleteOverlay);
 
         downloadCenter.setBusyModel(busyAll);
         account.bindBusyAll(busyAll);
@@ -189,6 +193,8 @@ public final class AppShell extends StackPane {
         account.setOnOpenDownload(this::showDownload);
         account.setOnOpenVersionSettings(this::openVersionSettings);
         account.setOnOpenVersionPicker(this::openVersionPicker);
+        // 设置内容的 ESC / 关闭 → 收起抽屉
+        settings.setOnClose(() -> appSettingsDrawer.close());
 
         // ===== 右侧页面 =====
         downloadCenter.setOnBack(this::showHome);
@@ -505,6 +511,9 @@ public final class AppShell extends StackPane {
         if (settingsDrawer.isOpen()) {
             settingsDrawer.close();
         }
+        if (appSettingsDrawer.isOpen()) {
+            appSettingsDrawer.close();
+        }
     }
 
     /** 切换抽屉时立即顶替：把开着的抽屉直接隐藏，不播滑出（避免和新抽屉的滑入交错）。 */
@@ -512,6 +521,7 @@ public final class AppShell extends StackPane {
         versionDrawer.hideImmediately();
         downloadDrawer.hideImmediately();
         settingsDrawer.hideImmediately();
+        appSettingsDrawer.hideImmediately();
     }
 
     /** 版本选择抽屉内容：已安装版本列表。 */
@@ -942,6 +952,10 @@ public final class AppShell extends StackPane {
     // ===== 设置面板 =====
 
     public void openSettings() {
+        if (appSettingsDrawer.isOpen()) {
+            appSettingsDrawer.close();
+            return;
+        }
         launchSettings = LaunchSettings.load();
         settings.setLaunchSettings(launchSettings);
         settings.setGameDir(controller.gameDir().toString());
@@ -950,10 +964,17 @@ public final class AppShell extends StackPane {
         settings.setMemoryMb(launchSettings.memoryMb());
         settings.setGameDirSwitchEnabled(!busyAll.get());
         settings.open();
+        boolean replacing = versionDrawer.isOpen() || downloadDrawer.isOpen() || settingsDrawer.isOpen();
+        hideRightDrawersImmediately();
+        if (replacing) {
+            appSettingsDrawer.openWithJelly("设置");
+        } else {
+            appSettingsDrawer.open("设置");
+        }
     }
 
     public void closeSettings() {
-        settings.close();
+        appSettingsDrawer.close();
     }
 
     private void applyMemory(int memoryMb) {

@@ -106,11 +106,11 @@ public final class RightDrawer extends StackPane {
         double width = getWidth() > 0 ? getWidth() : 900;
         setTranslateX(width);
 
-        TranslateTransition slide = new TranslateTransition(Duration.millis(260), this);
-        slide.setToX(-12);
+        TranslateTransition slide = new TranslateTransition(Duration.millis(300), this);
+        slide.setToX(-28);
         slide.setInterpolator(javafx.animation.Interpolator.EASE_OUT);
         slide.setOnFinished(e -> {
-            TranslateTransition back = new TranslateTransition(Duration.millis(130), this);
+            TranslateTransition back = new TranslateTransition(Duration.millis(170), this);
             back.setToX(0);
             back.setInterpolator(javafx.animation.Interpolator.EASE_BOTH);
             anim = back;

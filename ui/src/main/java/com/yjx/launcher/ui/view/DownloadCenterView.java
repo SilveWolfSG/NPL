@@ -55,7 +55,7 @@ public final class DownloadCenterView extends BorderPane {
         });
         mod = new ModDownloadPane(controller, launchBar);
 
-        setTop(buildHeader());
+        // 顶部标题/返回由外层 RightDrawer 提供，这里不再重复
         setLeft(buildNav());
         setCenter(vanilla);
         applyNavState();
@@ -153,23 +153,6 @@ public final class DownloadCenterView extends BorderPane {
     }
 
     // ===== 顶部 / 左侧 =====
-
-    private HBox buildHeader() {
-        Button back = new Button("‹ 返回主界面");
-        back.getStyleClass().add("back-button");
-        back.setOnAction(e -> onBack.run());
-
-        Label title = new Label("下载中心");
-        title.getStyleClass().add("section-title");
-
-        Region spacer = new Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
-
-        HBox header = new HBox(14, back, title, spacer, resourceHint);
-        header.setAlignment(Pos.CENTER_LEFT);
-        header.getStyleClass().add("download-header");
-        return header;
-    }
 
     private VBox buildNav() {
         VBox nav = new VBox(6);

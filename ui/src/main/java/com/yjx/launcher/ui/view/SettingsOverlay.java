@@ -125,35 +125,19 @@ public final class SettingsOverlay extends StackPane {
 
     public SettingsOverlay() {
         getStyleClass().add("settings-overlay");
-        setVisible(false);
-        setManaged(false);
-
-        Region backdrop = new Region();
-        backdrop.getStyleClass().add("settings-backdrop");
-        backdrop.setOnMouseClicked(e -> close());
+        // 现在是右侧抽屉的内容：常驻可见，显隐/动画由外层 RightDrawer 控制
+        setVisible(true);
+        setManaged(true);
 
         Region card = buildCard();
-        StackPane.setAlignment(card, Pos.CENTER);
-
-        getChildren().addAll(backdrop, card);
+        StackPane.setAlignment(card, Pos.TOP_CENTER);
+        getChildren().addAll(card);
     }
 
     // ===== 构建 =====
 
     private Region buildCard() {
-        Label title = new Label("设置");
-        title.getStyleClass().add("settings-title");
-        Label subtitle = new Label("启动参数改动立即保存，下一次启动游戏生效");
-        subtitle.getStyleClass().add("settings-hint");
-
-        Region titleSpacer = new Region();
-        HBox.setHgrow(titleSpacer, Priority.ALWAYS);
-        Button closeButton = new Button("关闭");
-        closeButton.getStyleClass().add("ghost-button");
-        closeButton.setOnAction(e -> close());
-        HBox titleRow = new HBox(12, title, subtitle, titleSpacer, closeButton);
-        titleRow.setAlignment(Pos.CENTER_LEFT);
-
+        // 标题/关闭由外层 RightDrawer 的 header 提供，这里不再重复
         // 分类：启动参数 / 外观与行为。设置项变多后一页塞不下，按 PCL 那样分两页
         javafx.scene.control.ToggleButton paramTab = new javafx.scene.control.ToggleButton("启动参数");
         javafx.scene.control.ToggleButton appearanceTab = new javafx.scene.control.ToggleButton("外观与行为");
@@ -197,7 +181,7 @@ public final class SettingsOverlay extends StackPane {
         appearancePage.setVisible(false);
         appearancePage.setManaged(false);
 
-        VBox card = new VBox(10, titleRow, tabs, separator(), pageStack);
+        VBox card = new VBox(10, tabs, separator(), pageStack);
         card.getStyleClass().add("settings-card");
         card.setMaxWidth(946);
 
@@ -777,16 +761,12 @@ public final class SettingsOverlay extends StackPane {
     }
 
     public void close() {
-        if (!isVisible()) {
-            return;
-        }
         // 文本类控件没有实时改值的事件，收起前统一提交一次
         emitSettings();
         if (getScene() != null) {
             getScene().removeEventFilter(KeyEvent.KEY_PRESSED, escHandler);
         }
-        setVisible(false);
-        setManaged(false);
+        // 内容常驻在右侧抽屉里，显隐/滑出由外层 RightDrawer 负责
         onClose.run();
     }
 
