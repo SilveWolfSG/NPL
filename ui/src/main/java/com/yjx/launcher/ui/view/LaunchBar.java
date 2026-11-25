@@ -246,9 +246,26 @@ public final class LaunchBar extends VBox implements LaunchController.LaunchUi {
 
     // ===== LaunchController.LaunchUi：均在 JavaFX 线程被调用 =====
 
+    /**
+     * 不确定进度：除了更新文字，<b>还必须把 busy 置起来</b>。
+     *
+     * <p>有些任务（例如 Mod 单文件下载，见 {@code LaunchController.downloadResource}）
+     * 只调 showIndeterminate、不走 {@link #begin(String)}；以前这里不动 busy，
+     * 外层 {@code AppShell.updateBusy()} 的 busyAll 就一直是 false，
+     * 用户此时点「启动游戏」会先把左栏切到「正在启动…」，但 controller 的
+     * CAS 又失败，AccountPane 永远收不到 showFinished —— 左栏永久卡死。
+     * 所以这里把 busy 置起来。</p>
+     *
+     * <p><b>但这里不触发 onTaskStarted</b>：启动游戏流程内部也大量调用
+     * showIndeterminate（"正在组装启动参数…"），如果补发「任务开始」，
+     * 点「启动游戏」时右侧下载抽屉会自己弹出来。抽屉的自动展开只由
+     * {@link #begin(String)}（安装/下载流程）驱动；这里的进度只更新已展开的抽屉。</p>
+     */
     @Override
     public void showIndeterminate(String text) {
         showDrawer();
+        running.set(false);
+        busy.set(true);
         progress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
         percent.setText("…");
         status.setText(text);

@@ -28,6 +28,10 @@ import com.yjx.launcher.ui.view.DownloadProgressPane;
 import com.yjx.launcher.ui.view.VersionSettingsPage;
 import com.yjx.launcher.ui.view.DeleteVersionOverlay;
 import javafx.application.Platform;
+import javafx.animation.Animation;
+import javafx.animation.FadeTransition;
+import javafx.animation.ParallelTransition;
+import javafx.animation.TranslateTransition;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.scene.Node;
@@ -36,6 +40,7 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.util.Duration;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -58,6 +63,12 @@ public final class AppShell extends StackPane {
     private final LaunchBar launchBar = new LaunchBar();
     private final DownloadCenterView downloadCenter;
     private final DownloadProgressPane downloadProgress = new DownloadProgressPane();
+    /** 下载详情覆盖层：从右往左拉出，盖住右侧内容区（背景图所在整块），底部状态条保持常驻。 */
+    private final StackPane downloadPane = new StackPane();
+    /** 拉出下载抽屉的悬浮按钮（右侧内容区右边缘垂直居中，展开后跟着抽屉走到左边缘）。 */
+    private final javafx.scene.control.Button expandButton = new javafx.scene.control.Button("‹");
+    /** 抽屉外的压暗层（点它收回抽屉）。 */
+    private final javafx.scene.layout.Region dim = new javafx.scene.layout.Region();
     private final VersionSettingsPage versionSettings;
     private final SettingsOverlay settings = new SettingsOverlay();
     /** 删除版本确认遮罩层（叠在主窗口上，不是独立窗口）。 */
@@ -68,6 +79,17 @@ public final class AppShell extends StackPane {
     private final StackPane pages = new StackPane();
     private final BorderPane layout = new BorderPane();
     private final BooleanProperty busyAll = new SimpleBooleanProperty(false);
+    /** 当前抽屉动画（展开/收起共用）：新动画播放前先停掉旧的，连点不会两个动画并发改同一批节点。 */
+    private Animation drawerAnim;
+    /** 当前动画是否在往「收起」方向跑：onFinished 里据此判断是否还该隐藏抽屉。 */
+    private boolean drawerCollapsing;
+    /**
+     * 拉出抽屉前的页面快照（null = 主页）。
+     *
+     * <p>收起时恢复这一页，而不是无条件 showHome()：用户在下载中心 / 版本设置页
+     * 点「收起」应该回到原来的页面，而不是被强切回空主页。</p>
+     */
+    private Node pageBeforeDrawer;
 
     private Color themeColor = LauncherTheme.DEFAULT_COLOR;
     private LauncherTheme.Mode themeMode = LauncherTheme.DEFAULT_MODE;
@@ -101,13 +123,43 @@ public final class AppShell extends StackPane {
 
         downloadCenter = new DownloadCenterView(controller, launchBar);
         versionSettings = new VersionSettingsPage(controller);
-        pages.getChildren().addAll(downloadCenter, versionSettings, downloadProgress);
+        pages.getChildren().addAll(downloadCenter, versionSettings);
+
+        // 下载详情是独立的覆盖层（不是 pages 里的页面）：从右往左拉出，盖住右侧内容区。
+        // 底部状态条已移除，右侧边缘的胶囊是唯一入口。
+        downloadPane.getStyleClass().add("download-pane");
+        downloadPane.getChildren().add(downloadProgress);
+        downloadPane.setVisible(false);
+        downloadPane.setMaxHeight(Double.MAX_VALUE);
+        javafx.scene.layout.StackPane.setAlignment(downloadPane, javafx.geometry.Pos.TOP_RIGHT);
+
+        // 抽屉外压暗层：点它收回抽屉
+        dim.getStyleClass().add("drawer-dim");
+        dim.setVisible(false);
+        dim.setOpacity(0);
+        dim.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        dim.setOnMouseClicked(e -> collapseDownload());
+
+        // 拉出抽屉的悬浮按钮：右侧边缘垂直居中；抽屉展开后跟着走到抽屉左边缘
+        expandButton.getStyleClass().add("expand-drawer-button");
+        expandButton.setFocusTraversable(false);
+        // 点胶囊永远拉出抽屉：没下载任务时抽屉内容区常驻一行「目前还没有下载内容」（见 expandDownload）
+        // 点胶囊切换抽屉：收起动画还没播完时再点是「重新展开」，不是又收一次
+        expandButton.setOnAction(e -> {
+            if (downloadPane.isVisible() && !drawerCollapsing) {
+                collapseDownload();
+            } else {
+                expandDownload();
+            }
+        });
         // 背景图只作为右侧区域的底层，左栏是独立纯色，不再被图"盖住一截"
-        rightArea.getChildren().addAll(background, pages);
+        rightArea.getChildren().addAll(background, pages, dim, downloadPane, expandButton);
+        javafx.scene.layout.StackPane.setAlignment(expandButton, javafx.geometry.Pos.CENTER_RIGHT);
+        javafx.scene.layout.StackPane.setMargin(expandButton, new javafx.geometry.Insets(0, 14, 0, 0));
 
         layout.setLeft(account);
         layout.setCenter(rightArea);
-        layout.setBottom(launchBar);
+        // 底部状态条移除：不再显示 launchBar（对象保留，任务/进度仍经它桥接到抽屉）
 
         getChildren().addAll(layout, settings, deleteOverlay);
 
@@ -168,14 +220,13 @@ public final class AppShell extends StackPane {
             @Override
             public void onTaskStarted(String text) {
                 downloadProgress.begin(text);
-                showPage(downloadProgress);
+                expandDownload();
             }
 
             @Override
             public void onProgress(double fraction, String text) {
-                if (!downloadProgress.isVisible()) {
-                    return;
-                }
+                // 不再用「抽屉是否可见」丢弃回调：抽屉收起时任务照样在跑，
+                // 进度/完成必须先记进 downloadProgress，展开时才看得到真实状态。
                 if (fraction < 0) {
                     downloadProgress.updateIndeterminate(text);
                 } else {
@@ -185,23 +236,26 @@ public final class AppShell extends StackPane {
 
             @Override
             public void onFinished(String text, boolean success) {
-                if (!downloadProgress.isVisible()) {
-                    return;
-                }
+                // 同上：即使抽屉收起着也要执行 finish()，否则结果丢失，
+                // 再展开时 busy 已 false，会被「目前还没有下载内容」覆盖掉。
                 // 不自动跳走：下载常常一两秒就完事，自动切页会让用户完全没看到结果。
                 // 结果页停留，用户点「返回主界面」或「收起」再走。
                 downloadProgress.finish(text, success);
             }
         });
-        downloadProgress.setOnCancel(() -> controller.terminate());
-        // 抽屉两级：右侧详情页（展开）↔ 底部摘要条（收起）
-        downloadProgress.setOnCollapse(this::showHome);
-        launchBar.setOnExpandDetail(() -> {
-            if (launchBar.isBusy() && !downloadProgress.isVisible()) {
-                showPage(downloadProgress);
+        // 抽屉里的「取消」= 取消安装/下载（core 的 Installer/Downloader 才能真正中断）；
+        // 游戏运行中的终止仍走 AccountPane 的「终止游戏」→ controller.terminate()。
+        downloadProgress.setOnCancel(this::cancelCurrentTask);
+        // 抽屉两级：右侧滑出详情页（展开）↔ 底部常驻摘要条（收起）
+        downloadProgress.setOnCollapse(this::collapseDownload);
+        // 底部状态条已从场景移除；这两个回调是它当年的入口，统一走同一个展开逻辑
+        launchBar.setOnExpandDetail(this::expandDownload);
+        launchBar.setOnIdleClick(() -> {
+            // 没内容时不打开下载区域，只写一句提示
+            if (!launchBar.isBusy()) {
+                launchBar.setStatus("目前还没有下载内容");
             }
         });
-        launchBar.setOnIdleClick(this::showDownload);
         launchBar.setOnIdle(() -> {
             if (downloadCenter.isVisible()) {
                 reloadInstalled();
@@ -269,12 +323,24 @@ public final class AppShell extends StackPane {
             account.setHint("还没有选择要启动的版本");
             return;
         }
-        if (busyAll.get()) {
-            account.setHint("正在安装/启动，请稍候");
+        if (busyAll.get() || controller.isBusy()) {
+            account.setHint("正在安装/下载/启动，请稍候");
             return;
         }
         account.beginLaunch(version.displayName());
         controller.launch(version.id(), account, account::setHint);
+    }
+
+    /**
+     * 下载详情抽屉的「取消」：中断正在进行的安装 / 下载。
+     *
+     * <p>不能只调 {@code terminate()}——安装阶段那只是登记「进程出来再杀」，
+     * 下载照跑。这里直接走 {@link LaunchController#cancelInstall()}，
+     * 由 core 的 Installer / Downloader 在下一个分块停下。</p>
+     */
+    private void cancelCurrentTask() {
+        account.setHint("正在取消…");
+        controller.cancelInstall();
     }
 
     /** 终止当前运行中的游戏（预览脚本 / 外部入口）。 */
@@ -335,12 +401,22 @@ public final class AppShell extends StackPane {
 
     // ===== 页面切换 =====
 
+    /**
+     * 回主界面（右侧不铺任何页面）。
+     *
+     * <p><b>这里不再隐藏下载抽屉</b>：安装完成时外层是「先 showHome 再刷新列表」，
+     * 以前的 hideDownloadPane 会把刚画好的「✓ 安装完成」结果页立刻藏掉，
+     * 用户只看到抽屉闪一下。抽屉的隐藏交给显式入口（{@link #collapseDownload()}
+     * / 返回主界面按钮 / 点压暗层）。</p>
+     */
     public void showHome() {
-        showPage(null);
+        showPageAndRemember(null);
         updateBottomBar();
     }
 
     public void showDownload() {
+        // 显式切页：抽屉收起（不是任务完成自动跳转）
+        hideDownloadPane();
         showPage(downloadCenter);
         downloadCenter.onShown();
         updateBottomBar();
@@ -356,7 +432,7 @@ public final class AppShell extends StackPane {
             return;
         }
         versionSettings.show(selected);
-        showPage(versionSettings);
+        showPageAndRemember(versionSettings);
         updateBottomBar();
     }
 
@@ -368,6 +444,157 @@ public final class AppShell extends StackPane {
         }
     }
 
+    /**
+     * 切页，并在抽屉开着时把这一页记为「收起后要回到的页面」。
+     *
+     * <p>抽屉开着时右侧页面被压暗层盖住，用户点不到；能在这种时候切页的只有
+     * 程序行为（例如安装完成跳主页）。把这类切页同步进快照，收起后的落点才和
+     * 抽屉背后的页面一致。</p>
+     */
+    private void showPageAndRemember(Node page) {
+        showPage(page);
+        if (downloadPane.isVisible()) {
+            pageBeforeDrawer = page;
+        }
+    }
+
+    /** 当前右侧显示的是哪一页（null = 主页）。 */
+    private Node currentPage() {
+        for (Node child : pages.getChildren()) {
+            if (child.isVisible()) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    /** 抽屉宽度：右侧内容区的一半多一点，不占满整块。 */
+    private double drawerWidth() {
+        double w = rightArea.getWidth();
+        if (w <= 0) {
+            w = getWidth() * 0.6;
+        }
+        return Math.max(460, w * 0.55);
+    }
+
+    /**
+     * 展开下载详情：从右往左拉出抽屉，胶囊跟着走到抽屉左边缘。
+     *
+     * <p>收起动画还没播完就再点展开时，会停掉旧动画从当前位置拉回来，
+     * 不会再出现「两个动画并发改同一批节点」。</p>
+     */
+    private void expandDownload() {
+        if (downloadPane.isVisible() && !drawerCollapsing) {
+            return;
+        }
+        double drawer = drawerWidth();
+        if (!downloadPane.isVisible()) {
+            // 记住进抽屉前的页面：收起时恢复它（不再强制回主页）
+            pageBeforeDrawer = currentPage();
+            downloadPane.setVisible(true);
+            downloadPane.setTranslateX(drawer);
+            downloadPane.setOpacity(0);
+            dim.setVisible(true);
+            dim.setOpacity(0);
+            expandButton.setTranslateX(0);
+        } else {
+            // 正在收起：保证压暗层回来，再往展开方向拉
+            dim.setVisible(true);
+        }
+        // 只有「没有可显示的状态」时才写空闲提示；任务进行中 / 已完成时展开
+        // 必须看到真实进度或结果，不能被它覆盖。任务进行中但没有可见进度时
+        //（Mod 单文件下载只走 showIndeterminate），给一句中性提示而不是空白。
+        if (!downloadProgress.hasContent()) {
+            downloadProgress.showIdle(launchBar.isBusy()
+                    ? "正在处理任务…"
+                    : "目前还没有下载内容");
+        }
+        downloadPane.setMinWidth(drawer);
+        downloadPane.setPrefWidth(drawer);
+        downloadPane.setMaxWidth(drawer);
+
+        stopDrawerAnim();
+        drawerCollapsing = false;
+
+        TranslateTransition slide = new TranslateTransition(Duration.millis(300), downloadPane);
+        slide.setToX(0);
+        FadeTransition fade = new FadeTransition(Duration.millis(200), downloadPane);
+        fade.setToValue(1);
+        FadeTransition dimFade = new FadeTransition(Duration.millis(220), dim);
+        dimFade.setToValue(1);
+        // 胶囊跟着走到抽屉左边缘
+        TranslateTransition pill = new TranslateTransition(Duration.millis(300), expandButton);
+        pill.setToX(-(drawer - 28));
+        drawerAnim = new ParallelTransition(slide, fade, dimFade, pill);
+        drawerAnim.play();
+    }
+
+    /**
+     * 收起下载详情：抽屉滑回右边，胶囊回到右边缘；任务本身不受影响。
+     *
+     * <p>收尾只隐藏抽屉、恢复进抽屉前的页面，不再无条件 showHome()——
+     * 否则在下载中心 / 版本设置页点「收起」会被强切回空主页。</p>
+     */
+    private void collapseDownload() {
+        if (!downloadPane.isVisible()) {
+            hideDownloadPane();
+            return;
+        }
+        stopDrawerAnim();
+        drawerCollapsing = true;
+        double drawer = drawerWidth();
+        TranslateTransition slide = new TranslateTransition(Duration.millis(240), downloadPane);
+        slide.setToX(drawer);
+        FadeTransition fade = new FadeTransition(Duration.millis(180), downloadPane);
+        fade.setToValue(0);
+        FadeTransition dimFade = new FadeTransition(Duration.millis(220), dim);
+        dimFade.setToValue(0);
+        TranslateTransition pill = new TranslateTransition(Duration.millis(240), expandButton);
+        pill.setToX(0);
+        ParallelTransition anim = new ParallelTransition(slide, fade, dimFade, pill);
+        drawerAnim = anim;
+        anim.setOnFinished(e -> {
+            // 动画期间被新的展开覆盖（或已被强制隐藏）：不能再执行 hide
+            if (drawerAnim != anim || !drawerCollapsing || !downloadPane.isVisible()) {
+                return;
+            }
+            drawerAnim = null;
+            drawerCollapsing = false;
+            hideDownloadPane();
+            restorePageAfterDrawer();
+        });
+        anim.play();
+    }
+
+    /** 收起抽屉后回到进抽屉前的页面（进抽屉时就在主页就回主页）。 */
+    private void restorePageAfterDrawer() {
+        Node page = pageBeforeDrawer;
+        pageBeforeDrawer = null;
+        showPage(page);
+    }
+
+    /** 立即隐藏下载覆盖层（显式切页时用，不播退出动画）。 */
+    private void hideDownloadPane() {
+        stopDrawerAnim();
+        drawerCollapsing = false;
+        downloadPane.setVisible(false);
+        downloadPane.setTranslateX(0);
+        downloadPane.setOpacity(1);
+        dim.setVisible(false);
+        dim.setOpacity(0);
+        expandButton.setTranslateX(0);
+        expandButton.setVisible(true);
+    }
+
+    /** 停掉正在播放的抽屉动画（不触发 onFinished 收尾）。 */
+    private void stopDrawerAnim() {
+        Animation anim = drawerAnim;
+        drawerAnim = null;
+        if (anim != null) {
+            anim.stop();
+        }
+    }
+
     /** 底部状态条只在下载中心、或真有下载任务时出现。 */
     private void updateBottomBar() {
         // 抽屉的显隐由 LaunchBar 自己按任务状态管理（有任务才出现，完成 2 秒后收起），
@@ -375,6 +602,16 @@ public final class AppShell extends StackPane {
     }
 
     private void updateBusy() {
+        // busyAll 是左栏 / 下载中心所有入口的统一忙碌源：
+        // account 自己的启动流程 + LaunchBar 的安装/下载。
+        // 以前只算这两者时，Mod 单文件下载只调 LaunchBar.showIndeterminate（不动 busy），
+        // busyAll 一直是 false，用户在下载期间点启动会把左栏永久卡在「正在启动…」。
+        // 现在 LaunchBar.showIndeterminate 会把 busy 置起来，这条链路就通了。
+        //
+        // 注意：这里故意不把 controller.isBusy() 算进来——controller 的 busy 在
+        // worker 的 finally 里复位，晚于 UI 的 showFinished，若在这里读它可能读到
+        // 瞬时 true，之后又没有属性变化来重算，会把入口永久锁死。
+        // 那个 CAS 窗口由 launchSelected() 里的 controller.isBusy() 直接兜底。
         boolean busy = account.isBusy() || launchBar.isBusy();
         busyAll.set(busy);
         settings.setGameDirSwitchEnabled(!busy);

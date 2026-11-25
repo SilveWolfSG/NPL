@@ -54,6 +54,28 @@ public final class LaunchController implements AutoCloseable {
     /** 进度更新的最小间隔。 */
     private static final long PROGRESS_INTERVAL_NANOS = 100_000_000L;
 
+    /**
+     * ui 为 null 时的兜底实现：只吞掉界面回调，不影响后台流程。
+     * 与 onGameStarted / onGameExited / onNotice 的归一处理保持一致。
+     */
+    private static final LaunchUi NOOP_UI = new LaunchUi() {
+        @Override
+        public void showIndeterminate(String text) {
+        }
+
+        @Override
+        public void showProgress(double fraction, String text) {
+        }
+
+        @Override
+        public void showRunning(String text) {
+        }
+
+        @Override
+        public void showFinished(String text, boolean success) {
+        }
+    };
+
     /** 界面回调：实现者（LaunchBar）保证在 JavaFX Application Thread 上被调用。 */
     public interface LaunchUi {
 
@@ -308,7 +330,9 @@ public final class LaunchController implements AutoCloseable {
     // ===== 安装 / 启动 =====
 
     /** 只安装不启动（下载中心用）。成功后回调新版本 id。 */
-    public void install(String versionId, LaunchUi ui, Consumer<String> onInstalled) {
+    public void install(String versionId, LaunchUi rawUi, Consumer<String> onInstalled) {
+        // ui 兜底：以前这里直接 ui.showFinished，ui 为 null 时后台流程走完才 NPE
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
         if (!busy.compareAndSet(false, true)) {
             return;
         }
@@ -347,7 +371,8 @@ public final class LaunchController implements AutoCloseable {
      * Forge / NeoForge 目前 core 会抛「自动安装尚未实现」，这里统一转成状态栏文字。
      */
     public void installLoader(LoaderType type, String mcVersion, String loaderVersion,
-                              LaunchUi ui, Consumer<String> onInstalled) {
+                              LaunchUi rawUi, Consumer<String> onInstalled) {
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
         if (!busy.compareAndSet(false, true)) {
             return;
         }
@@ -411,7 +436,9 @@ public final class LaunchController implements AutoCloseable {
      * 同 {@link #launch(String, LaunchUi)}，额外把「账号相关提示」交给 onNotice
      * （例如正版令牌失效回退离线时，左栏状态文字要能看到原因）。
      */
-    public void launch(String versionId, LaunchUi ui, Consumer<String> onNotice) {
+    public void launch(String versionId, LaunchUi rawUi, Consumer<String> onNotice) {
+        // ui 兜底：以前没判空，ui 传 null 时异常要到后台回调里才炸
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
         if (!busy.compareAndSet(false, true)) {
             // 上一次启动（或取消）还没收尾：明确告诉用户，别让「再点一次」看起来没反应
             fxIf(generation.get(), () -> ui.showIndeterminate("上一次启动还没结束，请稍候…"));
@@ -459,9 +486,18 @@ public final class LaunchController implements AutoCloseable {
                 }
                 watchGame(process, ui, gen);
             } catch (Throwable t) {
-                fail(ui, gen, "启动失败：" + describe(t));
+                if (isCancelled(t)) {
+                    // 安装/下载阶段被用户取消：显示「已取消」，别当成启动故障
+                    terminateRequested = false;
+                    fxIf(gen, () -> ui.showFinished("已取消启动", false));
+                } else {
+                    fail(ui, gen, "启动失败：" + describe(t));
+                }
             } finally {
                 if (!gameStarted) {
+                    // 没进运行态就收尾：清掉「进程出来就杀」的残留登记，
+                    // 否则下一次启动会把刚拉起的游戏直接杀掉
+                    terminateRequested = false;
                     busy.set(false);
                 }
             }
@@ -541,16 +577,42 @@ public final class LaunchController implements AutoCloseable {
     }
 
     /**
+     * 取消当前安装 / 下载（下载详情抽屉的「取消」按钮接线到这里）。
+     *
+     * <p>以前 UI 的取消只走 {@link #terminate()}：安装阶段 terminate 仅登记
+     * terminateRequested，下载照跑，等于「取消 = 装完再杀」。这里把 core 的
+     * 取消链路真正接上：</p>
+     * <ul>
+     *   <li>{@code LauncherService.cancelInstall()} → {@code Installer.cancel()} →
+     *       {@code Downloader.cancel()}，安装线程会在下一个分块 / 阶段抛
+     *       {@link InterruptedException}，由各异步任务的 catch 转成「已取消」；</li>
+     *   <li>{@code ResourceSearcher.cancelDownload()} 中断在途的 Mod 单文件下载。</li>
+     * </ul>
+     */
+    public void cancelInstall() {
+        try {
+            service.cancelInstall();
+        } finally {
+            resourceSearcher.cancelDownload();
+        }
+    }
+
+    /**
      * 终止当前运行中的游戏：先温和 destroy，3 秒内没退就强杀。
      * 可以在 JavaFX 线程直接调用（耗时部分丢到独立线程）。
      *
-     * <p>启动阶段（进程还没拿到）调用时先登记取消请求，进程一出来立刻杀掉——
-     * 以前这里直接 return，表现为「点了取消没反应、再点开始进度条也不动」。</p>
+     * <p>启动阶段（进程还没拿到）调用时先登记取消请求，进程一出来立刻杀掉，
+     * 同时中断正在进行的安装 / 下载（否则下载会一直跑完）；否则
+     * 「点了取消没反应、再点开始进度条也不动」。</p>
      */
     public void terminate() {
         Process p = gameProcess;
         if (p == null || !p.isAlive()) {
             terminateRequested = true;
+            // 进程还没出来：多半卡在安装/下载阶段，必须让安装器真正停下
+            if (busy.get()) {
+                cancelInstall();
+            }
             return;
         }
         terminateRequested = false;
@@ -770,8 +832,9 @@ public final class LaunchController implements AutoCloseable {
      * @return false 表示当前有安装/启动任务在跑，没开始下载
      */
     public boolean downloadResource(ResourceSearcher.ResourceVersion version, Path targetDir,
-                                    String versionId, LaunchUi ui,
+                                    String versionId, LaunchUi rawUi,
                                     Consumer<Path> onDone, Consumer<String> onError) {
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
         if (!busy.compareAndSet(false, true)) {
             return false;
         }
@@ -792,10 +855,18 @@ public final class LaunchController implements AutoCloseable {
                     }
                 });
             } catch (Throwable t) {
-                fail(ui, gen, "下载失败：" + describe(t));
-                if (onError != null) {
-                    String message = describe(t);
-                    fxIf(gen, () -> onError.accept(message));
+                if (isCancelled(t)) {
+                    // 用户点了取消：按钮回落到「重试」，状态文字给「已取消」而不是报错
+                    fxIf(gen, () -> ui.showFinished("已取消下载", false));
+                    if (onError != null) {
+                        fxIf(gen, () -> onError.accept("已取消"));
+                    }
+                } else {
+                    fail(ui, gen, "下载失败：" + describe(t));
+                    if (onError != null) {
+                        String message = describe(t);
+                        fxIf(gen, () -> onError.accept(message));
+                    }
                 }
             } finally {
                 busy.set(false);

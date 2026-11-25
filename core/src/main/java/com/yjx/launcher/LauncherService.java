@@ -76,6 +76,10 @@ public final class LauncherService implements AutoCloseable {
     /** 拉取官方版本清单并附带本地是否已安装标记。 */
     public List<VersionEntry> listVersions() throws IOException {
         VersionManifest manifest = source.fetchManifest();
+        // 空响应时 gson 返回 null：不判空的话下面 manifest.latest 直接 NPE
+        if (manifest == null) {
+            throw new IOException("版本清单解析失败（空响应）: " + MojangSource.MANIFEST_URL);
+        }
         String latestRelease = manifest.latest == null ? null : manifest.latest.release;
         String latestSnapshot = manifest.latest == null ? null : manifest.latest.snapshot;
 
@@ -197,9 +201,15 @@ public final class LauncherService implements AutoCloseable {
 
         Path jsonPath = paths.versionJson(newId);
         Files.createDirectories(jsonPath.getParent());
+        // 加载器 profile 必须先落盘（installLocal 是从本地读 JSON 的），
+        // 但下载失败/取消时要把这个刚写的 JSON 删掉：否则版本目录存在 → isInstalled 为 true，
+        // 界面显示「已安装」，而加载器依赖/客户端 jar 其实没下完。
         Files.writeString(jsonPath, source.gson().toJson(child), java.nio.charset.StandardCharsets.UTF_8);
 
         try (Installer installer = new Installer(paths)) {
+            // 登记当前安装器，否则加载器安装阶段的「取消」通知不到它
+            // （installLoader 内部另建的 Installer 不经过 install()）
+            activeInstaller = installer;
             installer.installLocal(newId, new Installer.Listener() {
                 @Override
                 public void onStage(String stage, String detail) {
@@ -211,8 +221,24 @@ public final class LauncherService implements AutoCloseable {
                     cb.onProgress(done, total, current);
                 }
             });
+        } catch (Exception | Error e) {
+            // 只删自己刚写的 JSON，不动下载好的 libraries/assets（下次可续传）
+            deleteVersionJsonQuietly(newId);
+            throw e;
+        } finally {
+            activeInstaller = null;
         }
         return newId;
+    }
+
+    /** 安装失败后清掉版本 JSON，让 isInstalled 回到 false；已下载的 libraries/assets 保留供续传。 */
+    private void deleteVersionJsonQuietly(String versionId) {
+        try {
+            Files.deleteIfExists(paths.versionJson(versionId));
+        } catch (IOException e) {
+            System.err.println("[install] 清理失败版本的 JSON 失败: "
+                    + paths.versionJson(versionId) + " (" + e.getMessage() + ")");
+        }
     }
 
     /** 已安装版本详情（含加载器归属），供 UI 折叠分组与打标签。 */
@@ -478,6 +504,10 @@ public final class LauncherService implements AutoCloseable {
             return -1;
         }
         VersionJson json = source.gson().fromJson(Files.readString(jsonPath), VersionJson.class);
+        // 照抄 launchInstalled 的判空：gson 遇到空/坏文件返回 null，不判空下一行就 NPE
+        if (json == null) {
+            throw new IOException("版本 JSON 解析失败: " + jsonPath);
+        }
         return json.javaVersion == null ? -1 : json.javaVersion.majorVersion;
     }
 

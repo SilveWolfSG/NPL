@@ -380,6 +380,45 @@
 }
 
 /* ===== 下载详情页（右侧内容区） ===== */
+/* 右侧边缘、垂直居中的「拉出下载抽屉」悬浮按钮 */
+.expand-drawer-button {
+    -fx-background-color: rgba(18, 20, 26, 0.55);
+    -fx-text-fill: #E8EAF0;
+    -fx-font-size: 22px;
+    -fx-font-weight: bold;
+    -fx-min-width: 28px;
+    -fx-min-height: 72px;
+    -fx-max-width: 28px;
+    -fx-max-height: 72px;
+    -fx-padding: 0 0 0 4px;
+    -fx-background-radius: 14px;
+    -fx-border-radius: 14px;
+    -fx-cursor: hand;
+}
+
+.expand-drawer-button:hover {
+    -fx-background-color: rgba(18, 20, 26, 0.85);
+}
+
+/* 抽屉外压暗层 */
+.drawer-dim {
+    -fx-background-color: rgba(0, 0, 0, 0.45);
+}
+
+/* 没下载内容时的提示气泡 */
+.drawer-toast {
+    -fx-background-color: rgba(18, 20, 26, 0.88);
+    -fx-text-fill: #F2F3F6;
+    -fx-font-size: 14px;
+    -fx-padding: 10 18 10 18;
+    -fx-background-radius: 10px;
+    -fx-border-radius: 10px;
+}
+
+.download-pane {
+    -fx-background-color: -np-bg;
+}
+
 .download-progress-page {
     -fx-background-color: -np-bg;
 }

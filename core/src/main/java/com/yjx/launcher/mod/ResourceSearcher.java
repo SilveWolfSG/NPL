@@ -435,11 +435,26 @@ public final class ResourceSearcher {
 
     // ===== 下载 =====
 
+    /** 当前在跑的下载器（取消用）。 */
+    private volatile Downloader activeDownloader;
+
+    /**
+     * 取消当前资源下载：在途任务读到下一个分块会抛 {@link InterruptedException}。
+     * 没有在跑的任务时是空操作。
+     */
+    public void cancelDownload() {
+        Downloader dl = activeDownloader;
+        if (dl != null) {
+            dl.cancel();
+        }
+    }
+
     /**
      * 下载某个版本到目标目录（mods / shaderpacks / resourcepacks 由调用方决定）。
      *
      * <p>先按 API 给的地址下，失败再走 MCIM 镜像换源重试一次（CF 的
-     * edge.forgecdn.net 与 Modrinth 的 cdn.modrinth.com 都有对应镜像）。</p>
+     * edge.forgecdn.net 与 Modrinth 的 cdn.modrinth.com 都有对应镜像）。
+     * 用户取消（InterruptedException）不换源重试，直接中止。</p>
      */
     public Path download(ResourceVersion version, Path targetDir,
                          Downloader.ProgressListener listener) throws Exception {
@@ -464,6 +479,9 @@ public final class ResourceSearcher {
             fetchOne(primary, version, target, listener);
             return target;
         } catch (Exception first) {
+            if (isCancelled(first)) {
+                throw first;
+            }
             String mirror = mirrorOf(primary);
             if (mirror == null || mirror.equals(primary)) {
                 throw first;
@@ -476,9 +494,28 @@ public final class ResourceSearcher {
     private void fetchOne(String url, ResourceVersion version, Path target,
                           Downloader.ProgressListener listener) throws Exception {
         try (Downloader dl = new Downloader(http, 2)) {
+            activeDownloader = dl;
             dl.downloadAll(List.of(new Downloader.Task(
                     version.fileName(), url, target, version.sha1(), version.size())), listener);
+        } finally {
+            activeDownloader = null;
         }
+    }
+
+    /** 异常链里是否是「用户取消」（下载器抛 InterruptedException / 消息带「已取消」）。 */
+    private static boolean isCancelled(Throwable t) {
+        Throwable current = t;
+        while (current != null) {
+            if (current instanceof InterruptedException) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null && message.contains("已取消")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     /** 把 CDN 域名换到 MCIM 镜像（PCL 的 DlSourceModGet 同款）。 */

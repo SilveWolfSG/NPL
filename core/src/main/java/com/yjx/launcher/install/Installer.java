@@ -111,6 +111,10 @@ public final class Installer implements AutoCloseable {
 
         cb.onStage("manifest", "拉取版本清单");
         VersionManifest manifest = source.fetchManifest();
+        // 空响应时 gson 返回 null：不判空的话下一行 manifest.find 直接 NPE
+        if (manifest == null) {
+            throw new IOException("版本清单解析失败（空响应）: " + MojangSource.MANIFEST_URL);
+        }
         VersionManifest.Entry entry = manifest.find(versionId);
         if (entry == null) {
             throw new IOException("版本清单里找不到: " + versionId);
@@ -118,11 +122,15 @@ public final class Installer implements AutoCloseable {
 
         cb.onStage("version", "获取版本 JSON: " + entry.id);
         VersionJson json = source.fetchVersion(entry);
+        // 必须判空：否则 gson().toJson(null) 会把字符串 "null" 写进版本 JSON 落盘，
+        // 后续 json.downloads / json.libraries 访问才会 NPE，排查时看到的是一个内容为 null 的文件
+        if (json == null) {
+            throw new IOException("版本 JSON 解析失败（空响应）: " + entry.id + " @ " + entry.url);
+        }
 
-        Path versionJsonPath = paths.versionJson(versionId);
-        Files.createDirectories(versionJsonPath.getParent());
-        Files.writeString(versionJsonPath, source.gson().toJson(json), StandardCharsets.UTF_8);
-
+        // 版本 JSON 的落盘推迟到 doInstall 全部下载成功之后（见 doInstall 尾部）：
+        // 先写 JSON 再下载的话，下载失败/取消会留下「目录里有 JSON 但文件不全」的版本，
+        // isInstalled 仍为 true，界面显示「已安装」。
         return doInstall(versionId, json, cb);
     }
 
@@ -158,10 +166,8 @@ public final class Installer implements AutoCloseable {
             cb.onStage("merge", "合并 " + parentId + " 的依赖");
             json = VersionMerger.merge(json, parent);
             jarOwnerId = parentId;
-
-            // 保存合并后的完整 JSON，后续安装/启动无需再合并
-            Path mergedPath = paths.versionJson(versionId);
-            Files.writeString(mergedPath, source.gson().toJson(json), StandardCharsets.UTF_8);
+            // 合并后的完整 JSON 在 doInstall 尾部（下载全部成功之后）才落盘，
+            // 这样失败时本地留下的仍是未合并的原始 profile，启动时可再就地合并
         }
 
         FeatureSet features = FeatureSet.defaults();
@@ -208,6 +214,11 @@ public final class Installer implements AutoCloseable {
                         json.assetIndex.sha1, json.assetIndex.size)), cb::onProgress);
             }
             AssetIndex index = source.fetchAssetIndex(json.assetIndex.url);
+            // 空响应 → null，不判空的话下一行 index.objects 直接 NPE
+            if (index == null) {
+                throw new IOException("资源索引解析失败（空响应）: " + json.assetIndex.id
+                        + " @ " + json.assetIndex.url);
+            }
             if (index.objects != null) {
                 List<Downloader.Task> assetTasks = new ArrayList<>(index.objects.size());
                 for (Map.Entry<String, AssetIndex.AssetObject> e : index.objects.entrySet()) {
@@ -239,6 +250,15 @@ public final class Installer implements AutoCloseable {
 
         List<Path> classpath = new ArrayList<>(resolved.classpath());
         classpath.add(clientJar);
+
+        // 所有下载（libraries / client jar / natives / assets / log4j）都成功之后才落盘版本 JSON。
+        // 先写 JSON 再下载的话，下载失败或被用户取消时版本目录里已经躺着完整 JSON，
+        // isInstalled 判为 true，用户看到「装不完整但显示已安装」。
+        // 这里顺带覆盖了加载器版本：写的是合并后的完整 JSON，后续安装/启动无需再合并。
+        checkCancelled();
+        Path versionJsonPath = paths.versionJson(versionId);
+        Files.createDirectories(versionJsonPath.getParent());
+        Files.writeString(versionJsonPath, source.gson().toJson(json), StandardCharsets.UTF_8);
 
         cb.onStage("done", "安装完成");
         return new Installed(versionId, json, clientJar, classpath, nativesDir, assetCount, downloaded);

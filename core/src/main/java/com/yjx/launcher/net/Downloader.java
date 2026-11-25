@@ -169,6 +169,14 @@ public final class Downloader implements AutoCloseable {
 
         HttpResponse<InputStream> resp = http.raw().send(req, HttpResponse.BodyHandlers.ofInputStream());
         if (resp.statusCode() / 100 != 2) {
+            // ofInputStream 的 body 是一条活着的连接：非 2xx 分支也必须关掉，
+            // 否则每个 404/403 资源 ×3 次重试都会漏一条连接，最终把连接池耗光
+            // （表现为后续请求无限挂起）。close 失败不影响抛给调用方的错误。
+            try (InputStream body = resp.body()) {
+                // 不读响应体：错误页内容没用，关掉让连接释放即可
+            } catch (IOException ignored) {
+                // 关闭失败就算了，不能让清理异常盖掉真正的 HTTP 错误
+            }
             throw new IOException("HTTP " + resp.statusCode() + " for " + t.url());
         }
         // 分块拷贝（而不是 in.transferTo）：每个分块检查一次取消，

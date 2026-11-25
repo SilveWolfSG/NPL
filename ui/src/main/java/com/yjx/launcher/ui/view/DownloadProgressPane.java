@@ -30,6 +30,10 @@ public final class DownloadProgressPane extends VBox {
     private final ProgressBar progress = new ProgressBar(0);
     private final Button cancelButton = new Button("取消");
     private final Button collapseButton = new Button("收起 ▴");
+    /** 三行详情（当前步骤 / 正在下载 / 文件进度），空闲态整组隐藏。 */
+    private final HBox stageRow;
+    private final HBox currentRow;
+    private final HBox countRow;
 
     private Runnable onCancel = () -> {
     };
@@ -37,6 +41,13 @@ public final class DownloadProgressPane extends VBox {
     };
     /** 任务是否已结束（结束后底部按钮变成「返回主界面」）。 */
     private boolean finished;
+    /**
+     * 自上次 {@link #showIdle(String)} 以来是否写过任务内容（进度或结果）。
+     *
+     * <p>抽屉收起时进度/完成回调仍会更新这里；再展开时据此判断
+     * 「真没内容」才写空闲提示，任务进行中/已完成时不能被空闲提示覆盖。</p>
+     */
+    private boolean hasContent;
 
     public DownloadProgressPane() {
         getStyleClass().add("download-progress-page");
@@ -86,10 +97,12 @@ public final class DownloadProgressPane extends VBox {
         Region bottomSpacer = new Region();
         VBox.setVgrow(bottomSpacer, Priority.ALWAYS);
 
+        stageRow = infoRow("当前步骤", stage);
+        currentRow = infoRow("正在下载", current);
+        countRow = infoRow("文件进度", count);
+
         getChildren().addAll(titleRow, progressRow, result,
-                infoRow("当前步骤", stage),
-                infoRow("正在下载", current),
-                infoRow("文件进度", count),
+                stageRow, currentRow, countRow,
                 bottomSpacer, cancelButton);
 
         // 点空白处收起（只认容器自己，不干扰按钮）
@@ -121,14 +134,23 @@ public final class DownloadProgressPane extends VBox {
         } : action;
     }
 
+    /** 当前是否有可显示的任务状态（进行中的进度，或刚刚留下的完成/失败结果）。 */
+    public boolean hasContent() {
+        return hasContent;
+    }
+
     /** 任务开始：重置并把页面切到「进行中」状态。 */
     public void begin(String text) {
         finished = false;
+        hasContent = true;
         result.setVisible(false);
         result.setManaged(false);
         collapseButton.setVisible(true);
         collapseButton.setManaged(true);
+        cancelButton.setVisible(true);
+        cancelButton.setManaged(true);
         cancelButton.setText("取消");
+        setInfoRowsVisible(true);
         title.setText(text == null || text.isBlank() ? "下载中" : text);
         stage.setText("准备中…");
         current.setText("");
@@ -137,14 +159,51 @@ public final class DownloadProgressPane extends VBox {
         percent.setText("…");
     }
 
+    /**
+     * 空闲态：没有下载任务时（例如点右侧胶囊拉出抽屉），只显示一行提示，
+     * 进度条、百分比、详情行全部清空，取消按钮藏起来（没任务可取消）。
+     * 之后任务开始会由 {@link #begin(String)} 重新切回进度视图。
+     */
+    public void showIdle(String text) {
+        finished = false;
+        hasContent = false;
+        title.setText(text == null || text.isBlank() ? "目前还没有下载内容" : text);
+        progress.setProgress(0);
+        percent.setText("0%");
+        stage.setText("");
+        current.setText("");
+        count.setText("");
+        setInfoRowsVisible(false);
+        result.setText("");
+        result.setVisible(false);
+        result.setManaged(false);
+        result.getStyleClass().removeAll("download-result-ok", "download-result-fail");
+        // 空闲时「收起」可用（收回抽屉），「取消」没意义
+        collapseButton.setVisible(true);
+        collapseButton.setManaged(true);
+        cancelButton.setVisible(false);
+        cancelButton.setManaged(false);
+        cancelButton.setText("取消");
+    }
+
+    /** 三行详情整组显隐（空闲态藏掉，避免出现只有标题没有内容的三行空行）。 */
+    private void setInfoRowsVisible(boolean visible) {
+        for (HBox row : new HBox[]{stageRow, currentRow, countRow}) {
+            row.setVisible(visible);
+            row.setManaged(visible);
+        }
+    }
+
     /** 进度更新：text 形如「阶段 已/总 · 当前文件」，拆成三行。 */
     public void update(double fraction, String text) {
+        hasContent = true;
         progress.setProgress(fraction);
         percent.setText(Math.round(fraction * 100) + "%");
         splitText(text);
     }
 
     public void updateIndeterminate(String text) {
+        hasContent = true;
         progress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
         percent.setText("…");
         splitText(text);
@@ -156,6 +215,9 @@ public final class DownloadProgressPane extends VBox {
      */
     public void finish(String text, boolean success) {
         finished = true;
+        hasContent = true;
+        cancelButton.setVisible(true);
+        cancelButton.setManaged(true);
         progress.setProgress(success ? 1.0 : 0.0);
         percent.setText(success ? "100%" : "0%");
         stage.setText("");
