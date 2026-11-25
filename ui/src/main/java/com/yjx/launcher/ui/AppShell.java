@@ -890,11 +890,11 @@ public final class AppShell extends StackPane {
         startMicrosoftLogin();
     }
 
-    /** 左栏「正版登录」：设备码流（内置公共 client_id，设置里可换成自己的 Azure 应用）。 */
+    /** 左栏「正版登录」：设备码流（设置里填自己注册的 Azure client_id）。 */
     private void startMicrosoftLogin() {
         String clientId = controller.clientId();
         if (clientId == null || clientId.isBlank()) {
-            account.setHint("缺少 client_id：请在设置里填写，或使用内置公共 ID");
+            account.setHint("正版登录需要 client_id：设置 → 微软正版登录 填写（Azure 免费注册，不用绑卡）");
             return;
         }
         if (loginDialog != null && loginDialog.isShowing()) {

@@ -463,16 +463,17 @@ public final class SettingsOverlay extends StackPane {
         return new VBox(4, title, gameDirRow, historyTitle, gameDirHistoryList);
     }
 
-    /** 微软正版登录：client_id（留空用内置公共 ID）。 */
+    /** 微软正版登录：client_id（需自己注册 Azure 应用，免费不用绑卡）。 */
     private VBox buildClientIdSection() {
         Label title = sectionTitle("微软正版登录");
         clientIdField.getStyleClass().add("settings-field");
-        clientIdField.setPromptText("留空 = 内置公共 ID（00000000402b5328）");
+        clientIdField.setPromptText("填写 Azure 应用的 client_id（免费注册，不用绑卡）");
         clientIdField.setMaxWidth(Double.MAX_VALUE);
         clientIdField.textProperty().addListener((obs, old, value) ->
                 onMicrosoftClientIdChanged.accept(value == null ? "" : value.strip()));
-        Label hint = new Label("点左栏「正版登录」走设备码流程：弹出验证码，去 microsoft.com/link 授权即可。"
-                + "自己注册 Azure 应用后可填自己的 client_id；留空用内置公共 ID（小范围自用，公开发布请换自己的）。");
+        Label hint = new Label("注册步骤：portal.azure.com → 应用注册 → 新建注册 → "
+                + "受支持的账户类型选「个人 Microsoft 账户」→ 添加平台「移动和桌面应用程序」→ "
+                + "复制「应用程序(客户端) ID」填进来。之后点左栏「正版登录」走设备码流程。");
         hint.getStyleClass().add("settings-hint");
         hint.setWrapText(true);
         hint.setMaxWidth(410);

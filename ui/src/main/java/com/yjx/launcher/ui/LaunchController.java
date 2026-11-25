@@ -877,17 +877,18 @@ public final class LaunchController implements AutoCloseable {
     // ===== 微软正版登录（UI 接线） =====
 
     /**
-     * 内置的公共 client_id（Minecraft 官方启动器应用，公开 ID，HMCL 等启动器也在用）。
-     * 只给自己 / 小范围用；将来公开发布请换成自己注册的 Azure 应用，避免被微软风控。
+     * 内置公共 client_id：旧的 Minecraft 官方启动器 ID（00000000402b5328 等）
+     * 2026-11 实测已被微软清理（AADSTS700016 应用不存在），不要再用。
+     * 正版登录需要在设置里填自己注册的 Azure 应用 client_id（免费注册，不用绑卡）。
      */
-    public static final String DEFAULT_CLIENT_ID = "00000000402b5328";
+    public static final String DEFAULT_CLIENT_ID = null;
 
     /** client_id 来源：设置面板保存后立刻生效，不用重启。 */
     public void setClientIdSupplier(Supplier<String> supplier) {
         this.clientIdSupplier = supplier == null ? () -> null : supplier;
     }
 
-    /** 当前 client_id（去空白）：没配置时回退到内置公共 ID。 */
+    /** 当前 client_id（去空白）；没配置返回 null。 */
     public String clientId() {
         Supplier<String> supplier = clientIdSupplier;
         String value = supplier == null ? null : supplier.get();
