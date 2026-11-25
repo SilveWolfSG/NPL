@@ -303,34 +303,12 @@ public final class VersionSettingsPage extends VBox {
         if (version == null) {
             return;
         }
-        versionActionHint.setText("");
-        Label warn = new Label("将永久删除版本「" + version.id() + "」的整个目录：\n"
-                + "存档、Mod、配置数据全部在里面，删除后无法恢复。\n"
-                + "如果只是暂时不玩，建议先去「打开版本文件夹」备份一下。");
-        warn.getStyleClass().add("dialog-warn");
-        warn.setWrapText(true);
-        warn.setMaxWidth(520);
-
-        Button confirm = new Button("请先看警告（3 秒）");
-        confirm.setDisable(true);
-        Button cancel = new Button("算了");
-        cancel.getStyleClass().add("ghost-button");
-        cancel.setOnAction(e -> hideActionBox());
-        confirm.setOnAction(e -> doDelete());
-
-        // 强制等待 3 秒，防止没看警告就点
-        javafx.animation.PauseTransition wait = new javafx.animation.PauseTransition(
-                javafx.util.Duration.seconds(3));
-        wait.setOnFinished(e -> {
-            confirm.setText("确认删除");
-            confirm.setDisable(false);
-        });
-        wait.play();
-
-        HBox buttons = new HBox(10, cancel, confirm);
-        buttons.setAlignment(Pos.CENTER_LEFT);
-        versionActionBox.getChildren().setAll(warn, buttons);
-        showActionBox();
+        DeleteVersionDialog dialog = new DeleteVersionDialog(
+                getScene() == null ? null : getScene().getWindow(), version.id());
+        if (!dialog.showAndWait()) {
+            return;
+        }
+        doDelete();
     }
 
     private void doDelete() {

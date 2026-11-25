@@ -1469,6 +1469,31 @@
     -fx-background-color: transparent;
 }
 
+/* 弹窗遮罩：盖住整个启动器窗口，把背景压暗 */
+.dialog-backdrop {
+    -fx-background-color: rgba(0, 0, 0, 0.45);
+}
+
+/* 危险操作按钮：可用时红色，倒计时禁用时灰色（颜色本身就是提示） */
+.danger-button {
+    -fx-background-color: -np-danger;
+    -fx-text-fill: white;
+    -fx-background-radius: 8;
+    -fx-padding: 8 18 8 18;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+
+.danger-button:hover {
+    -fx-background-color: derive(-np-danger, -10%);
+}
+
+.danger-button:disabled {
+    -fx-background-color: -np-card-3;
+    -fx-text-fill: -np-text-dim;
+    -fx-opacity: 1;
+}
+
 .dialog-title {
     -fx-text-fill: -np-text;
     -fx-font-size: 17px;
