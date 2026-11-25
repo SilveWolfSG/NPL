@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -278,21 +279,122 @@ public final class ModDetailDialog {
             statusLabel.setText("当前筛选条件下没有可用的文件（试试把版本/加载器放宽）");
             return;
         }
-        int shown = 0;
+
+        // 没筛选版本时一个 mod 可能返回上百个文件，按 MC 大版本折叠（1.20 / 1.21 …）
+        Map<String, List<ResourceSearcher.ResourceVersion>> groups = new LinkedHashMap<>();
         for (ResourceSearcher.ResourceVersion version : versions) {
             if (version.fileName() == null || version.fileName().isBlank()) {
                 continue;
             }
-            rowsBox.getChildren().add(buildRow(version));
-            shown++;
-            if (shown >= 40) {
+            groups.computeIfAbsent(majorVersionOf(version), key -> new ArrayList<>()).add(version);
+        }
+        List<Map.Entry<String, List<ResourceSearcher.ResourceVersion>>> ordered =
+                new ArrayList<>(groups.entrySet());
+        ordered.sort((a, b) -> compareMajorVersions(b.getKey(), a.getKey()));
+
+        boolean first = true;
+        for (Map.Entry<String, List<ResourceSearcher.ResourceVersion>> entry : ordered) {
+            rowsBox.getChildren().add(buildVersionGroup(entry.getKey(), entry.getValue(), first));
+            first = false;
+        }
+        statusLabel.setText(ordered.size() <= 1
+                ? "共 " + versions.size() + " 个可用文件"
+                : "共 " + versions.size() + " 个可用文件 · " + ordered.size() + " 个大版本（点标题展开）");
+    }
+
+    /** 一个大版本分组：标题可点折叠，默认只展开最新那一组。 */
+    private VBox buildVersionGroup(String majorVersion, List<ResourceSearcher.ResourceVersion> versions,
+                                   boolean expanded) {
+        Label arrow = new Label(expanded ? "▾" : "›");
+        arrow.getStyleClass().add("group-arrow");
+        Label title = new Label(majorVersion);
+        title.getStyleClass().add("group-title");
+        Label count = new Label(versions.size() + " 个文件");
+        count.getStyleClass().add("group-count");
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox header = new HBox(10, arrow, title, count, spacer);
+        header.setAlignment(Pos.CENTER_LEFT);
+        header.getStyleClass().add("group-header");
+
+        VBox content = new VBox(8);
+        content.getStyleClass().add("group-content");
+        int shown = 0;
+        for (ResourceSearcher.ResourceVersion version : versions) {
+            if (shown >= MAX_FILES_PER_GROUP) {
+                Label more = new Label("…还有 " + (versions.size() - shown) + " 个文件未显示，可缩小版本筛选");
+                more.getStyleClass().add("section-hint");
+                content.getChildren().add(more);
                 break;
             }
+            content.getChildren().add(buildRow(version));
+            shown++;
         }
-        statusLabel.setText(shown == 0
-                ? "当前筛选条件下没有可用的文件"
-                : "共 " + versions.size() + " 个可用文件"
-                + (versions.size() > shown ? "（显示前 " + shown + " 个）" : ""));
+        content.setVisible(expanded);
+        content.setManaged(expanded);
+
+        Runnable toggle = () -> {
+            boolean open = !content.isVisible();
+            content.setVisible(open);
+            content.setManaged(open);
+            arrow.setText(open ? "▾" : "›");
+        };
+        header.setOnMouseClicked(e -> toggle.run());
+
+        VBox group = new VBox(8, header, content);
+        group.getStyleClass().add("group");
+        return group;
+    }
+
+    /** 大版本键：1.20.1 → 1.20；快照 / 没标注版本的归到「其他版本」。 */
+    private static String majorVersionOf(ResourceSearcher.ResourceVersion version) {
+        if (version.gameVersions() != null) {
+            for (String value : version.gameVersions()) {
+                if (value == null) {
+                    continue;
+                }
+                var matcher = MAJOR_VERSION.matcher(value.strip());
+                if (matcher.matches()) {
+                    return matcher.group(1);
+                }
+            }
+        }
+        return "其他版本";
+    }
+
+    private static final java.util.regex.Pattern MAJOR_VERSION =
+            java.util.regex.Pattern.compile("^(\\d+\\.\\d+)(\\.\\d+)?$");
+
+    private static final int MAX_FILES_PER_GROUP = 30;
+
+    /** 大版本倒序（新的在上），「其他版本」永远垫底。 */
+    private static int compareMajorVersions(String a, String b) {
+        boolean aOther = "其他版本".equals(a);
+        boolean bOther = "其他版本".equals(b);
+        if (aOther != bOther) {
+            return aOther ? -1 : 1;
+        }
+        if (aOther) {
+            return 0;
+        }
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int length = Math.min(pa.length, pb.length);
+        for (int i = 0; i < length; i++) {
+            int cmp = Integer.compare(parseIntSafe(pa[i]), parseIntSafe(pb[i]));
+            if (cmp != 0) {
+                return cmp;
+            }
+        }
+        return Integer.compare(pa.length, pb.length);
+    }
+
+    private static int parseIntSafe(String text) {
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private void failed(String message) {

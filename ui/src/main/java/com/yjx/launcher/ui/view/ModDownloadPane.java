@@ -401,8 +401,11 @@ public final class ModDownloadPane extends BorderPane {
         Set<String> versions = new LinkedHashSet<>();
         versions.add(ALL);
         for (LauncherService.InstalledVersion version : installed) {
-            if (version.mcVersion() != null && !version.mcVersion().isBlank()) {
-                versions.add(version.mcVersion());
+            String mc = version.mcVersion();
+            // 整合包实例的目录名会被 parseInstalled 当成 mcVersion（如 "Zombie Invade 100 Days"），
+            // 那不是真的 MC 版本号，混进筛选项既筛不出结果也没意义。
+            if (mc != null && looksLikeMcVersion(mc)) {
+                versions.add(mc.strip());
             }
         }
         versions.addAll(COMMON_VERSIONS);
@@ -415,6 +418,16 @@ public final class ModDownloadPane extends BorderPane {
             versionBox.setValue(current);
         }
         defaultVersion = versionBox.getValue() == null ? ALL : versionBox.getValue();
+    }
+
+    /** 像 MC 版本号：1.20.1 / 1.20.1-pre1 / 23w31a / a1.2.6。 */
+    private static final java.util.regex.Pattern MC_VERSION_FORMAT =
+            java.util.regex.Pattern.compile(
+                    "^(\\d+\\.\\d+(\\.\\d+)?(-(pre|rc)\\d+)?|[ab]\\d+\\.\\d+(\\.\\d+)?|\\d+w\\d+[a-z])$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static boolean looksLikeMcVersion(String value) {
+        return value != null && MC_VERSION_FORMAT.matcher(value.strip()).matches();
     }
 
     private void updateInstallHint(LauncherService.InstalledVersion version) {
