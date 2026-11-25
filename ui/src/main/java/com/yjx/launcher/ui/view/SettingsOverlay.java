@@ -442,6 +442,7 @@ public final class SettingsOverlay extends StackPane {
         HBox.setHgrow(gameDirValue, Priority.ALWAYS);
 
         // 已添加进启动器的游戏目录：选中即切换（「切换目录」按钮把新目录添加进来）
+        gameDirHistoryBox.getStyleClass().add("settings-combo");
         gameDirHistoryBox.setPromptText("添加或选择游戏目录…");
         gameDirHistoryBox.setMaxWidth(Double.MAX_VALUE);
         gameDirHistoryBox.setConverter(new javafx.util.StringConverter<>() {
