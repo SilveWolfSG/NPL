@@ -57,7 +57,7 @@ public final class SettingsOverlay extends StackPane {
     private final TextField memoryField = new TextField();
     private final Label memorySummary = new Label();
     private final Label memoryHint = new Label("单位 MB（-Xmx），下次启动游戏生效");
-    private final Button chooseGameDirButton = new Button("切换目录");
+    private final Button chooseGameDirButton = new Button("添加目录");
     private final Button changeBackground = new Button("更换背景");
     private final Button resetBackground = new Button("恢复默认背景");
     private final Button applyMemory = new Button("应用");
