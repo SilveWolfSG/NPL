@@ -236,6 +236,8 @@ public final class AppShell extends StackPane {
             showDownload();
             downloadCenter.showMod();
         });
+        // Mod 管理里点「更新」→ 查 Modrinth 最新版并下载替换
+        versionSettings.setOnUpdateMod(this::updateModFromVersionSettings);
         // 「补全文件」→ 复用现有安装流程（按 SHA1 校验、补下缺失/损坏的文件），
         // 进度由 LaunchBar 桥接到右侧下载抽屉
         versionSettings.setOnRepairFiles(this::repairVersionFiles);
@@ -452,6 +454,42 @@ public final class AppShell extends StackPane {
         }, "npl-export-launch-script");
         writer.setDaemon(true);
         writer.start();
+    }
+
+    /**
+     * Mod 管理里点「更新」：后台查 Modrinth 最新版并下载到 mods，成功后删除旧 jar 并刷新列表。
+     */
+    private void updateModFromVersionSettings(com.yjx.launcher.mod.ModScanner.ModInfo info) {
+        if (selected == null) {
+            return;
+        }
+        String versionId = selected.id();
+        String mcVersion = selected.mcVersion();
+        com.yjx.launcher.loader.LoaderType loader = selected.loaderType();
+        java.util.Set<com.yjx.launcher.loader.LoaderType> loaders =
+                loader == null ? java.util.Set.of() : java.util.Set.of(loader);
+        Path modsDir = controller.modsDir(versionId);
+        Thread thread = new Thread(() -> {
+            try {
+                Path newFile = controller.updateMod(info.modId(), mcVersion, loaders, modsDir);
+                if (newFile != null && !newFile.equals(info.path())) {
+                    Files.deleteIfExists(info.path());
+                }
+                Platform.runLater(() -> {
+                    versionSettings.refreshMods();
+                    account.setHint("Mod 已更新：" + info.displayName() + "（重启游戏后生效）");
+                });
+            } catch (Throwable e) {
+                String message = e.getMessage();
+                if (message == null || message.isBlank()) {
+                    message = e.getClass().getSimpleName();
+                }
+                String reason = message;
+                Platform.runLater(() -> account.setHint("更新失败：" + reason));
+            }
+        }, "npl-update-mod");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     /**

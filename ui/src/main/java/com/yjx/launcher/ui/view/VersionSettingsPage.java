@@ -141,6 +141,9 @@ public final class VersionSettingsPage extends VBox {
     /** 「下载新 Mod」入口（外层切到下载中心的 Mod 页签）。 */
     private Runnable onOpenModDownload = () -> {
     };
+    /** 「更新」某个 Mod（外层查 Modrinth 最新版并下载替换）。 */
+    private Consumer<ModScanner.ModInfo> onUpdateMod = info -> {
+    };
     /** 「导出启动脚本」：外层生成命令行 → 写 launch.bat → 回填提示。 */
     private Runnable onExportLaunchScript = () -> {
     };
@@ -716,7 +719,8 @@ public final class VersionSettingsPage extends VBox {
         return version == null ? null : controller.modsDir(version.id());
     }
 
-    private void refreshMods() {
+    /** 重新扫描 mods 目录并重绘列表（「更新」完成后外层也会调它）。 */
+    public void refreshMods() {
         // 缓存命中时（同一会话重复打开）秒开；目录 mtime/文件数变化才重扫
         Path dir = modsDir();
         modsHint.setText("正在扫描 mods 目录…");
@@ -781,6 +785,15 @@ public final class VersionSettingsPage extends VBox {
         status.setMinWidth(Region.USE_PREF_SIZE);
         modRowStatus.put(modCacheKey(info), status);
 
+        Button update = new Button("更新");
+        update.getStyleClass().add("ghost-button");
+        update.setMinWidth(Region.USE_PREF_SIZE);
+        update.setOnAction(e -> {
+            update.setDisable(true);
+            update.setText("更新中…");
+            onUpdateMod.accept(info);
+        });
+
         Button toggle = new Button(info.enabled() ? "禁用" : "启用");
         toggle.getStyleClass().add("ghost-button");
         toggle.setMinWidth(Region.USE_PREF_SIZE);
@@ -791,7 +804,7 @@ public final class VersionSettingsPage extends VBox {
         delete.setMinWidth(Region.USE_PREF_SIZE);
         delete.setOnAction(e -> deleteMod(info, delete));
 
-        HBox row = new HBox(10, text, status, toggle, delete);
+        HBox row = new HBox(10, text, status, update, toggle, delete);
         row.setAlignment(Pos.CENTER_LEFT);
         row.getStyleClass().add("mod-detail-row");
         return row;
@@ -1256,6 +1269,12 @@ public final class VersionSettingsPage extends VBox {
     /** 「下载新 Mod」：切到下载中心的 Mod 页签。 */
     public void setOnOpenModDownload(Runnable action) {
         this.onOpenModDownload = action == null ? () -> {
+        } : action;
+    }
+
+    /** 「更新」按钮：外层负责查 Modrinth 最新版并下载替换。 */
+    public void setOnUpdateMod(Consumer<ModScanner.ModInfo> action) {
+        this.onUpdateMod = action == null ? info -> {
         } : action;
     }
 

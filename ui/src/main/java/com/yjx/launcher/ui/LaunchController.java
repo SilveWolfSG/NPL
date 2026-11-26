@@ -316,6 +316,28 @@ public final class LaunchController implements AutoCloseable {
     }
 
     /**
+     * 更新单个 Mod：查 Modrinth 最新版本并下载到 mods 目录，返回新文件路径。
+     * 失败抛异常（外层显示原因）。
+     */
+    public Path updateMod(String modId, String mcVersion, Set<LoaderType> loaders, Path modsDir)
+            throws Exception {
+        LauncherService svc = service;
+        if (svc == null) {
+            throw new IOException("服务未就绪");
+        }
+        List<com.yjx.launcher.mod.ModrinthClient.ModVersion> versions =
+                svc.modrinth().versions(modId, mcVersion, loaders);
+        if (versions == null || versions.isEmpty()) {
+            throw new IOException("Modrinth 上没有找到可用的新版本");
+        }
+        com.yjx.launcher.mod.ModrinthClient.ModFile file = versions.get(0).primaryFile();
+        if (file == null) {
+            throw new IOException("最新版本没有可下载文件");
+        }
+        return svc.modrinth().download(file, modsDir, null);
+    }
+
+    /**
      * 切换游戏目录：重建 {@link LauncherService}（所有 root 相关的行为随之改变），
      * 并递增 generation 让切换前发出的异步加载回调失效。必须在 JavaFX 线程调用。
      */
