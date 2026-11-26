@@ -39,6 +39,14 @@ public final class LauncherConfig {
     /** 离线用户名（没配置时回退 {@code user.name}）。 */
     private static final String KEY_OFFLINE_USERNAME = "offlineUsername";
     private static final String KEY_MICROSOFT_CLIENT_ID = "microsoftClientId";
+    /** 原版下载源模式：auto / official / custom（见 core 的 DownloadSource）。 */
+    private static final String KEY_MOJANG_SOURCE_MODE = "mojangSourceMode";
+    /** 原版自定义镜像根（仅 custom 模式用）。 */
+    private static final String KEY_MOJANG_SOURCE_BASE = "mojangSourceBase";
+    /** Mod 下载源模式：auto / official / custom。 */
+    private static final String KEY_MOD_SOURCE_MODE = "modSourceMode";
+    /** Mod 自定义镜像根（仅 custom 模式用）。 */
+    private static final String KEY_MOD_SOURCE_BASE = "modSourceBase";
     private static final String SYSTEM_PROPERTY = "ylauncher.gameDir";
 
     private LauncherConfig() {
@@ -352,6 +360,52 @@ public final class LauncherConfig {
     /** 记录 client_id；传 null / 空串表示清除。 */
     public static void saveMicrosoftClientId(String clientId) {
         put(KEY_MICROSOFT_CLIENT_ID, clientId == null ? null : clientId.strip());
+    }
+
+    // ===== 下载源（原版 / Mod 各自一套）=====
+
+    /** 原版下载源模式键（auto / official / custom）；没配置返回 {@code "auto"}。 */
+    public static String mojangSourceModeKey() {
+        String value = readAll().get(KEY_MOJANG_SOURCE_MODE);
+        return (value == null || value.isBlank()) ? "auto" : value.strip();
+    }
+
+    /** 记录原版下载源模式；传 null / 空串表示回到默认（auto）。 */
+    public static void saveMojangSourceMode(String key) {
+        put(KEY_MOJANG_SOURCE_MODE, key == null ? null : key.strip());
+    }
+
+    /** 原版自定义镜像根；没配置返回空串。 */
+    public static String mojangSourceBase() {
+        String value = readAll().get(KEY_MOJANG_SOURCE_BASE);
+        return (value == null) ? "" : value.strip();
+    }
+
+    /** 记录原版自定义镜像根；传 null / 空串表示清掉。 */
+    public static void saveMojangSourceBase(String base) {
+        put(KEY_MOJANG_SOURCE_BASE, base == null ? null : base.strip());
+    }
+
+    /** Mod 下载源模式键（auto / official / custom）；没配置返回 {@code "auto"}。 */
+    public static String modSourceModeKey() {
+        String value = readAll().get(KEY_MOD_SOURCE_MODE);
+        return (value == null || value.isBlank()) ? "auto" : value.strip();
+    }
+
+    /** 记录 Mod 下载源模式；传 null / 空串表示回到默认（auto）。 */
+    public static void saveModSourceMode(String key) {
+        put(KEY_MOD_SOURCE_MODE, key == null ? null : key.strip());
+    }
+
+    /** Mod 自定义镜像根；没配置返回空串。 */
+    public static String modSourceBase() {
+        String value = readAll().get(KEY_MOD_SOURCE_BASE);
+        return (value == null) ? "" : value.strip();
+    }
+
+    /** 记录 Mod 自定义镜像根；传 null / 空串表示清掉。 */
+    public static void saveModSourceBase(String base) {
+        put(KEY_MOD_SOURCE_BASE, base == null ? null : base.strip());
     }
 
     /**

@@ -6,6 +6,7 @@ import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.auth.OfflineAccountHistory;
 import com.yjx.launcher.launch.LaunchBuilder;
+import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.ui.auth.LoginDialog;
 import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.background.BackgroundManager;
@@ -315,6 +316,11 @@ public final class AppShell extends StackPane {
         settings.setOnGameDirChosen(this::switchGameDir);
         settings.setOnMemoryChanged(this::applyMemory);
         settings.setOnLaunchSettingsChanged(this::applyLaunchSettings);
+        // 下载源：启动时把配置读进 core 的静态设置（原版 / Mod 各一套），
+        // 之后设置页一改就立刻覆盖，不用重启启动器
+        pushDownloadSources(downloadSourceValues());
+        settings.setOnDownloadSourceChanged(this::applyDownloadSources);
+        settings.setDownloadSources(downloadSourceValues());
         settings.setLaunchSettings(launchSettings);
         settings.setMemoryInfo(MemoryPlanner.totalMemoryMb(), 0);
         // 启动参数每次启动现读配置，改完不用重启启动器
@@ -1099,6 +1105,7 @@ public final class AppShell extends StackPane {
         settings.setMemoryMb(launchSettings.memoryMb());
         settings.setGameDirSwitchEnabled(!busyAll.get());
         settings.setMicrosoftClientId(LauncherConfig.microsoftClientId());
+        settings.setDownloadSources(downloadSourceValues());
         settings.open();
         openDrawer(appSettingsDrawer, "设置");
     }
@@ -1133,6 +1140,46 @@ public final class AppShell extends StackPane {
                 + (values.fullscreen() ? " · 全屏" : " · " + values.effectiveWidth()
                 + "x" + values.effectiveHeight())
                 + "（下次启动生效）");
+    }
+
+    // ===== 下载源（原版 / Mod 各一套）=====
+
+    /** 读配置生成下载源快照（启动时应用 + 设置页回填共用）。 */
+    private static SettingsOverlay.DownloadSourceValues downloadSourceValues() {
+        return new SettingsOverlay.DownloadSourceValues(
+                DownloadSource.Mode.ofKey(LauncherConfig.mojangSourceModeKey()),
+                LauncherConfig.mojangSourceBase(),
+                DownloadSource.Mode.ofKey(LauncherConfig.modSourceModeKey()),
+                LauncherConfig.modSourceBase());
+    }
+
+    /** 把快照应用到 core 的静态下载源（只改内存状态，不写配置）。 */
+    private static void pushDownloadSources(SettingsOverlay.DownloadSourceValues values) {
+        if (values == null) {
+            return;
+        }
+        DownloadSource.setMojangMode(values.mojangMode());
+        DownloadSource.setMojangCustomBase(values.mojangBase());
+        DownloadSource.setModMode(values.modMode());
+        DownloadSource.setModCustomBase(values.modBase());
+    }
+
+    /** 设置页改了下载源：立刻生效 + 存配置（镜像失败回退官方的逻辑在 core 的 Downloader 里）。 */
+    private void applyDownloadSources(SettingsOverlay.DownloadSourceValues values) {
+        if (values == null) {
+            return;
+        }
+        pushDownloadSources(values);
+        DownloadSource.Mode mojang = values.mojangMode() == null
+                ? DownloadSource.Mode.AUTO : values.mojangMode();
+        DownloadSource.Mode mod = values.modMode() == null
+                ? DownloadSource.Mode.AUTO : values.modMode();
+        LauncherConfig.saveMojangSourceMode(mojang.key());
+        LauncherConfig.saveMojangSourceBase(values.mojangBase());
+        LauncherConfig.saveModSourceMode(mod.key());
+        LauncherConfig.saveModSourceBase(values.modBase());
+        account.setHint("下载源已更新：原版 " + mojang.displayName()
+                + " · Mod " + mod.displayName() + "（下次下载生效）");
     }
 
     /** 当前版本实际会用的启动配置（版本级设置优先，自动内存在这里按物理内存 + Mod 数现算）。 */

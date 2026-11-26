@@ -6,6 +6,7 @@ import com.yjx.launcher.env.RuleEngine;
 import com.yjx.launcher.env.SystemEnvironment;
 import com.yjx.launcher.model.Library;
 import com.yjx.launcher.model.VersionJson;
+import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.net.Downloader;
 
 import java.nio.file.Path;
@@ -59,11 +60,11 @@ public final class LibraryResolver {
                         : null;
                 if (art != null) {
                     Path dest = paths.library(art.path);
-                    downloads.add(new Downloader.Task("natives " + lib.name, art.url, dest, art.sha1, art.size));
+                    downloads.add(libraryTask("natives " + lib.name, art, dest));
                     List<String> excludes = lib.extract != null && lib.extract.exclude != null
                             ? lib.extract.exclude : List.of("META-INF/");
                     natives.add(new NativeExtract(
-                            new Downloader.Task("natives " + lib.name, art.url, dest, art.sha1, art.size),
+                            libraryTask("natives " + lib.name, art, dest),
                             excludes));
                 }
                 continue;
@@ -79,12 +80,24 @@ public final class LibraryResolver {
             }
             Path dest = paths.library(art.path);
             if (art.url != null && !art.url.isBlank()) {
-                downloads.add(new Downloader.Task(lib.name, art.url, dest, art.sha1, art.size));
+                downloads.add(libraryTask(lib.name, art, dest));
             }
             classpath.add(dest);
         }
 
         return new Resolved(downloads, classpath, natives);
+    }
+
+    /**
+     * 依赖下载任务：{@code libraries.minecraft.net} 等原版域名按下载源重写
+     * （自动模式走 BMCLAPI 的 /maven 前缀），镜像失败回退官方；Fabric 的
+     * {@code maven.fabricmc.net} 不在重写规则里，原样保留、没有回退。
+     */
+    private static Downloader.Task libraryTask(String label, Library.Artifact art, Path dest) {
+        return new Downloader.Task(label,
+                DownloadSource.rewriteForMojang(art.url),
+                dest, art.sha1, art.size,
+                DownloadSource.fallbackForMojang(art.url));
     }
 
     /**

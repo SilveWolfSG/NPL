@@ -1,6 +1,7 @@
 package com.yjx.launcher.mod;
 
 import com.yjx.launcher.loader.LoaderType;
+import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.net.Downloader;
 import com.yjx.launcher.net.Http;
 
@@ -94,8 +95,6 @@ public final class ResourceSearcher {
 
     /** 单次搜索的等待上限：Http 自己已经有 45s 硬超时，这里兜一层防止 join 无限挂。 */
     private static final long JOIN_TIMEOUT_SECONDS = 180;
-
-    private static final String DOWNLOAD_MIRROR = "https://mod.mcimirror.top";
 
     private final Http http;
     private final ModrinthClient modrinth;
@@ -452,8 +451,9 @@ public final class ResourceSearcher {
     /**
      * 下载某个版本到目标目录（mods / shaderpacks / resourcepacks 由调用方决定）。
      *
-     * <p>先按 API 给的地址下，失败再走 MCIM 镜像换源重试一次（CF 的
-     * edge.forgecdn.net 与 Modrinth 的 cdn.modrinth.com 都有对应镜像）。
+     * <p>按下载源配置依次尝试（{@link DownloadSource#modCandidates(String)}）：自动模式
+     * 先镜像（MCIM）、失败回退官方 CDN；仅官方模式只有官方地址；自定义用用户镜像根。
+     * 「仅官方」时这里刻意不碰镜像，和改造前「先官方再镜像」的顺序不同。
      * 用户取消（InterruptedException）不换源重试，直接中止。</p>
      */
     public Path download(ResourceVersion version, Path targetDir,
@@ -475,20 +475,23 @@ public final class ResourceSearcher {
             throw new IOException("该版本没有可用的下载地址：" + version.fileName());
         }
 
-        try {
-            fetchOne(primary, version, target, listener);
-            return target;
-        } catch (Exception first) {
-            if (isCancelled(first)) {
-                throw first;
-            }
-            String mirror = mirrorOf(primary);
-            if (mirror == null || mirror.equals(primary)) {
-                throw first;
-            }
-            fetchOne(mirror, version, target, listener);
-            return target;
+        List<String> candidates = DownloadSource.modCandidates(primary);
+        if (candidates.isEmpty()) {
+            throw new IOException("没有可用的下载地址：" + version.fileName());
         }
+        Exception last = null;
+        for (String url : candidates) {
+            try {
+                fetchOne(url, version, target, listener);
+                return target;
+            } catch (Exception e) {
+                if (isCancelled(e)) {
+                    throw e;
+                }
+                last = e;
+            }
+        }
+        throw last;
     }
 
     private void fetchOne(String url, ResourceVersion version, Path target,
@@ -518,19 +521,14 @@ public final class ResourceSearcher {
         return false;
     }
 
-    /** 把 CDN 域名换到 MCIM 镜像（PCL 的 DlSourceModGet 同款）。 */
+    /**
+     * 把 CDN 域名换到 MCIM 镜像（PCL 的 DlSourceModGet 同款）。
+     *
+     * <p>镜像地址现在由 {@link DownloadSource} 统一决定：自动 / 自定义模式返回镜像 URL，
+     * 「仅官方」或域名不在规则里返回 {@code null}。保留这个方法是为了不破坏旧调用点。</p>
+     */
     static String mirrorOf(String url) {
-        if (url == null) {
-            return null;
-        }
-        String out = url;
-        for (String host : List.of("edge.forgecdn.net", "mediafilez.forgecdn.net",
-                "media.forgecdn.net", "cdn.modrinth.com")) {
-            if (out.contains(host)) {
-                return out.replace(host, DOWNLOAD_MIRROR.replace("https://", ""));
-            }
-        }
-        return null;
+        return DownloadSource.modMirrorUrl(url);
     }
 
     /** 防目录穿越：只留文件名部分。 */

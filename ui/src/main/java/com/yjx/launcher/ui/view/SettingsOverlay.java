@@ -1,6 +1,7 @@
 package com.yjx.launcher.ui.view;
 
 import com.yjx.launcher.launch.LaunchBuilder;
+import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.ui.config.LaunchSettings;
 import com.yjx.launcher.ui.config.LauncherTheme;
 import com.yjx.launcher.ui.config.MemoryPlanner;
@@ -48,6 +49,18 @@ import java.util.function.Consumer;
  */
 public final class SettingsOverlay extends StackPane {
 
+    /**
+     * 下载源设置快照：原版 / Mod 各一套（模式 + 自定义镜像根）。
+     *
+     * <p>只是控件到外层的传值结构，真正的静态状态在 core 的
+     * {@link com.yjx.launcher.net.DownloadSource} 里。</p>
+     */
+    public record DownloadSourceValues(DownloadSource.Mode mojangMode,
+                                       String mojangBase,
+                                       DownloadSource.Mode modMode,
+                                       String modBase) {
+    }
+
     public static final int MEMORY_MIN = 512;
     public static final int MEMORY_MAX = 32768;
 
@@ -90,6 +103,14 @@ public final class SettingsOverlay extends StackPane {
     private final ComboBox<LaunchSettings.Priority> priorityBox = new ComboBox<>();
     private final CheckBox gpuCheck = new CheckBox("使用高性能显卡（Windows 图形设置）");
 
+    // ===== 下载源（原版 / Mod 各自一套：模式 + 自定义镜像根）=====
+    private final ComboBox<DownloadSource.Mode> mojangSourceBox = new ComboBox<>();
+    private final TextField mojangSourceBaseField = new TextField();
+    private final ComboBox<DownloadSource.Mode> modSourceBox = new ComboBox<>();
+    private final TextField modSourceBaseField = new TextField();
+    private final Label downloadSourceHint = new Label();
+    private boolean syncingDownloadSource;
+
     private ScrollPane scroller;
     private Path currentGameDir;
     private boolean syncingTheme;
@@ -118,6 +139,8 @@ public final class SettingsOverlay extends StackPane {
     private Runnable onResetTheme = () -> {
     };
     private Consumer<LaunchSettings.Values> onLaunchSettingsChanged = values -> {
+    };
+    private Consumer<DownloadSourceValues> onDownloadSourceChanged = values -> {
     };
 
     private final EventHandler<KeyEvent> escHandler = event -> {
@@ -161,7 +184,9 @@ public final class SettingsOverlay extends StackPane {
                 divider(),
                 buildGameDirSection(),
                 divider(),
-                buildClientIdSection());
+                buildClientIdSection(),
+                divider(),
+                buildDownloadSourceSection());
         VBox appearancePage = new VBox(6,
                 buildWindowSection(),
                 divider(),
@@ -480,6 +505,123 @@ public final class SettingsOverlay extends StackPane {
         return new VBox(4, title, clientIdField, hint);
     }
 
+    /**
+     * 下载源：原版（Mojang）与 Mod（Modrinth / CurseForge CDN）分开配置。
+     *
+     * <p>两套都是「自动（镜像优先）/ 仅官方 / 自定义」，自定义才启用下面的
+     * 镜像根输入框。自动模式的回退（镜像挂了走官方）在 core 的 DownloadSource
+     * + Downloader 里做，这里只负责把选择交给外层。</p>
+     */
+    private VBox buildDownloadSourceSection() {
+        Label title = sectionTitle("下载源");
+
+        mojangSourceBox.getItems().setAll(DownloadSource.Mode.values());
+        mojangSourceBox.getStyleClass().add("settings-combo");
+        mojangSourceBox.setPrefWidth(150);
+        mojangSourceBox.setOnAction(e -> {
+            refreshDownloadSourceControls();
+            emitDownloadSources();
+        });
+
+        mojangSourceBaseField.getStyleClass().add("settings-field");
+        mojangSourceBaseField.setPromptText("自定义镜像根，如 https://bmclapi2.bangbang93.com");
+        mojangSourceBaseField.setPrefWidth(410);
+        mojangSourceBaseField.setOnAction(e -> emitDownloadSources());
+        mojangSourceBaseField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                emitDownloadSources();
+            }
+        });
+
+        modSourceBox.getItems().setAll(DownloadSource.Mode.values());
+        modSourceBox.getStyleClass().add("settings-combo");
+        modSourceBox.setPrefWidth(150);
+        modSourceBox.setOnAction(e -> {
+            refreshDownloadSourceControls();
+            emitDownloadSources();
+        });
+
+        modSourceBaseField.getStyleClass().add("settings-field");
+        modSourceBaseField.setPromptText("自定义镜像根，如 https://mod.mcimirror.top");
+        modSourceBaseField.setPrefWidth(410);
+        modSourceBaseField.setOnAction(e -> emitDownloadSources());
+        modSourceBaseField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                emitDownloadSources();
+            }
+        });
+
+        // 默认值只是给「还没读到配置」的第一帧用；真正的值由 setDownloadSources 回填
+        mojangSourceBox.setValue(DownloadSource.Mode.AUTO);
+        modSourceBox.setValue(DownloadSource.Mode.AUTO);
+
+        downloadSourceHint.getStyleClass().add("settings-hint");
+        downloadSourceHint.setWrapText(true);
+        downloadSourceHint.setMaxWidth(410);
+
+        VBox section = new VBox(4, title,
+                row(10, fieldLabel("原版资源"), mojangSourceBox),
+                mojangSourceBaseField,
+                row(10, fieldLabel("Mod 资源"), modSourceBox),
+                modSourceBaseField,
+                downloadSourceHint);
+        refreshDownloadSourceControls();
+        return section;
+    }
+
+    /** 只有自定义模式才让输入框可用（自动 / 仅官方时置灰，避免误以为填了就生效）。 */
+    private void refreshDownloadSourceControls() {
+        boolean mojangCustom = mojangSourceBox.getValue() == DownloadSource.Mode.CUSTOM;
+        boolean modCustom = modSourceBox.getValue() == DownloadSource.Mode.CUSTOM;
+        mojangSourceBaseField.setDisable(!mojangCustom);
+        modSourceBaseField.setDisable(!modCustom);
+        downloadSourceHint.setText("自动：镜像优先，失败自动回退官方；仅官方：不经过任何镜像；"
+                + "自定义：填镜像根地址（原版按 BMCLAPI 路径规则，Mod 按 Modrinth CDN 路径规则），"
+                + "留空则用默认镜像。改完立刻生效，不用重启。");
+    }
+
+    /** 同步下载源设置到控件（不触发回调）。 */
+    public void setDownloadSources(DownloadSourceValues values) {
+        if (values == null) {
+            return;
+        }
+        syncingDownloadSource = true;
+        try {
+            mojangSourceBox.setValue(values.mojangMode() == null
+                    ? DownloadSource.Mode.AUTO : values.mojangMode());
+            mojangSourceBaseField.setText(values.mojangBase() == null ? "" : values.mojangBase());
+            modSourceBox.setValue(values.modMode() == null
+                    ? DownloadSource.Mode.AUTO : values.modMode());
+            modSourceBaseField.setText(values.modBase() == null ? "" : values.modBase());
+        } finally {
+            syncingDownloadSource = false;
+        }
+        refreshDownloadSourceControls();
+    }
+
+    /** 当前控件对应的下载源设置。 */
+    public DownloadSourceValues downloadSourceValues() {
+        return new DownloadSourceValues(
+                mojangSourceBox.getValue() == null ? DownloadSource.Mode.AUTO : mojangSourceBox.getValue(),
+                mojangSourceBaseField.getText() == null ? "" : mojangSourceBaseField.getText().strip(),
+                modSourceBox.getValue() == null ? DownloadSource.Mode.AUTO : modSourceBox.getValue(),
+                modSourceBaseField.getText() == null ? "" : modSourceBaseField.getText().strip());
+    }
+
+    /** 下载源有改动时回调（外层写配置 + 立刻应用到 core）。 */
+    public void setOnDownloadSourceChanged(Consumer<DownloadSourceValues> action) {
+        this.onDownloadSourceChanged = action == null ? values -> {
+        } : action;
+    }
+
+    private void emitDownloadSources() {
+        if (syncingDownloadSource) {
+            return;
+        }
+        refreshDownloadSourceControls();
+        onDownloadSourceChanged.accept(downloadSourceValues());
+    }
+
     /** 回填 client_id（打开设置时）。 */
     public void setMicrosoftClientId(String id) {
         clientIdField.setText(id == null ? "" : id);
@@ -792,11 +934,13 @@ public final class SettingsOverlay extends StackPane {
         refreshMemoryDisplay();
         refreshGcHint();
         refreshWindowControls();
+        refreshDownloadSourceControls();
     }
 
     public void close() {
         // 文本类控件没有实时改值的事件，收起前统一提交一次
         emitSettings();
+        emitDownloadSources();
         if (getScene() != null) {
             getScene().removeEventFilter(KeyEvent.KEY_PRESSED, escHandler);
         }

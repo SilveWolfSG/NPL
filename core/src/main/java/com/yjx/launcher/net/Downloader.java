@@ -24,10 +24,28 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class Downloader implements AutoCloseable {
 
-    /** 单个下载项。sha1/size 可为 null（不校验）。 */
-    public record Task(String label, String url, Path target, String sha1, long size) {
+    /**
+     * 单个下载项。sha1/size 可为 null（不校验）。
+     *
+     * <p>{@code fallbackUrl} 是「镜像优先」时的官方回退地址：首选 URL 三次重试都失败后，
+     * 换它再下两次（见 {@link #fetch(Task)}）。为 null 表示没有回退（仅官方 / 非镜像资源）。</p>
+     */
+    public record Task(String label, String url, Path target, String sha1, long size,
+                       String fallbackUrl) {
+
+        /** 兼容旧写法：没有回退地址。 */
+        public Task(String label, String url, Path target, String sha1, long size) {
+            this(label, url, target, sha1, size, null);
+        }
+
         public static Task of(String label, String url, Path target, String sha1) {
             return new Task(label, url, target, sha1, -1);
+        }
+
+        /** 首选 URL + 官方回退 URL（下载源重写后的那一对）。 */
+        public static Task withFallback(String label, String url, String fallbackUrl,
+                                        Path target, String sha1, long size) {
+            return new Task(label, url, target, sha1, size, fallbackUrl);
         }
     }
 
@@ -135,12 +153,18 @@ public final class Downloader implements AutoCloseable {
         }
     }
 
-    /** 带重试的下载：连接被重置、读超时、SHA1 不符都会重试。 */
+    /**
+     * 带重试的下载：连接被重置、读超时、SHA1 不符都会重试。
+     *
+     * <p>首选 URL（自动模式下是镜像）三次都失败后，如果 Task 带了不同的
+     * {@code fallbackUrl}（官方地址），换官方再下两次——这就是「镜像失败自动回退官方」。
+     * 用户取消抛的是 InterruptedException，不在这里捕获，所以取消不会被当成「源失败」。</p>
+     */
     private void fetch(Task t) throws IOException, InterruptedException {
         IOException last = null;
         for (int attempt = 1; attempt <= 3; attempt++) {
             try {
-                fetchOnce(t);
+                fetchOnce(t, t.url());
                 return;
             } catch (IOException e) {
                 last = e;
@@ -149,10 +173,24 @@ public final class Downloader implements AutoCloseable {
                 }
             }
         }
+        String fallback = t.fallbackUrl();
+        if (fallback != null && !fallback.isBlank() && !fallback.equals(t.url())) {
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                try {
+                    fetchOnce(t, fallback);
+                    return;
+                } catch (IOException e) {
+                    last = e;
+                    if (attempt < 2) {
+                        Thread.sleep(800L * attempt);
+                    }
+                }
+            }
+        }
         throw last == null ? new IOException("download failed: " + t.url()) : last;
     }
 
-    private void fetchOnce(Task t) throws IOException, InterruptedException {
+    private void fetchOnce(Task t, String url) throws IOException, InterruptedException {
         if (cancelled) {
             throw new InterruptedException("下载已取消");
         }
@@ -160,7 +198,7 @@ public final class Downloader implements AutoCloseable {
         Path part = t.target().resolveSibling(t.target().getFileName() + ".part");
         Files.deleteIfExists(part);
 
-        HttpRequest req = HttpRequest.newBuilder(URI.create(t.url()))
+        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .timeout(java.time.Duration.ofMinutes(5))
                 .header("User-Agent", "NullPointerLauncher/0.1.0 (self-use launcher)")
@@ -177,7 +215,7 @@ public final class Downloader implements AutoCloseable {
             } catch (IOException ignored) {
                 // 关闭失败就算了，不能让清理异常盖掉真正的 HTTP 错误
             }
-            throw new IOException("HTTP " + resp.statusCode() + " for " + t.url());
+            throw new IOException("HTTP " + resp.statusCode() + " for " + url);
         }
         // 分块拷贝（而不是 in.transferTo）：每个分块检查一次取消，
         // 否则几百 MB 的资源包要等整个文件下完才停得下来
@@ -200,7 +238,7 @@ public final class Downloader implements AutoCloseable {
             String actual = sha1Of(part);
             if (!t.sha1().equalsIgnoreCase(actual)) {
                 Files.deleteIfExists(part);
-                throw new IOException("SHA1 mismatch for " + t.url()
+                throw new IOException("SHA1 mismatch for " + url
                         + " expected=" + t.sha1() + " actual=" + actual);
             }
         }

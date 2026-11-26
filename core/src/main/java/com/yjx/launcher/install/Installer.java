@@ -9,6 +9,7 @@ import com.yjx.launcher.model.AssetIndex;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.model.VersionManifest;
 import com.yjx.launcher.net.Downloader;
+import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.net.Http;
 import com.yjx.launcher.net.MojangSource;
 import com.yjx.launcher.util.ZipExtractor;
@@ -104,6 +105,19 @@ public final class Installer implements AutoCloseable {
         return dl;
     }
 
+    /**
+     * 原版文件下载任务：URL 按 {@link DownloadSource} 重写（自动模式 = 镜像优先），
+     * 镜像三次重试都失败后由 {@link Downloader} 换官方 URL 再下。
+     * sha1 / size 用版本 JSON 里的原值，镜像内容一致，校验逻辑不变。
+     */
+    private static Downloader.Task mojangTask(String label, String officialUrl, Path target,
+                                             String sha1, long size) {
+        return new Downloader.Task(label,
+                DownloadSource.rewriteForMojang(officialUrl),
+                target, sha1, size,
+                DownloadSource.fallbackForMojang(officialUrl));
+    }
+
     /** 从官方清单安装原版版本。 */
     public Installed install(String versionId, Listener listener) throws Exception {
         Listener cb = listener == null ? NOOP : listener;
@@ -189,7 +203,7 @@ public final class Installer implements AutoCloseable {
             cb.onStage("client", "下载客户端 jar");
             try (Downloader dl = newDownloader()) {
                 downloaded += dl.downloadAll(
-                        List.of(new Downloader.Task("client.jar", json.downloads.client.url, clientJar,
+                        List.of(mojangTask("client.jar", json.downloads.client.url, clientJar,
                                 json.downloads.client.sha1, json.downloads.client.size)),
                         cb::onProgress);
             }
@@ -213,7 +227,7 @@ public final class Installer implements AutoCloseable {
             Path indexFile = paths.assetIndexes().resolve(json.assetIndex.id + ".json");
             Files.createDirectories(indexFile.getParent());
             try (Downloader dl = newDownloader()) {
-                dl.downloadAll(List.of(new Downloader.Task("assetIndex", json.assetIndex.url, indexFile,
+                dl.downloadAll(List.of(mojangTask("assetIndex", json.assetIndex.url, indexFile,
                         json.assetIndex.sha1, json.assetIndex.size)), cb::onProgress);
             }
             AssetIndex index = source.fetchAssetIndex(json.assetIndex.url);
@@ -230,8 +244,8 @@ public final class Installer implements AutoCloseable {
                         continue;
                     }
                     Path target = paths.assetObject(obj.hash);
-                    String url = MojangSource.ASSETS_BASE + obj.hash.substring(0, 2) + "/" + obj.hash;
-                    assetTasks.add(new Downloader.Task("asset " + e.getKey(), url, target, obj.hash, obj.size));
+                    String officialUrl = MojangSource.ASSETS_BASE + obj.hash.substring(0, 2) + "/" + obj.hash;
+                    assetTasks.add(mojangTask("asset " + e.getKey(), officialUrl, target, obj.hash, obj.size));
                 }
                 cb.onStage("assets", "资源文件 " + assetTasks.size() + " 个");
                 try (Downloader dl = newDownloader(16)) {
@@ -246,7 +260,7 @@ public final class Installer implements AutoCloseable {
             Path logConfig = paths.assets().resolve("log_configs").resolve(file.id);
             Files.createDirectories(logConfig.getParent());
             try (Downloader dl = newDownloader()) {
-                dl.downloadAll(List.of(new Downloader.Task("log4j", file.url, logConfig, file.sha1, file.size)),
+                dl.downloadAll(List.of(mojangTask("log4j", file.url, logConfig, file.sha1, file.size)),
                         cb::onProgress);
             }
         }

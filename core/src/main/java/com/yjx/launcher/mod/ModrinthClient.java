@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.net.Downloader;
+import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.net.Http;
 
 import java.io.IOException;
@@ -368,9 +369,15 @@ public final class ModrinthClient {
             throw new IOException("该版本没有可下载的文件");
         }
         Path target = targetDir.resolve(file.filename());
+        // Mod 下载源：自动 / 自定义模式把 cdn.modrinth.com 换到镜像，镜像失败由 Downloader
+        // 回退 file.url()（官方 CDN）；OFFICIAL 模式下两个 URL 相同，等于直连。sha1 不变。
+        String official = file.url();
         try (Downloader dl = new Downloader(http, 2)) {
             dl.downloadAll(List.of(new Downloader.Task(
-                    file.filename(), file.url(), target, file.sha1(), file.size())), listener);
+                    file.filename(),
+                    DownloadSource.rewriteForMod(official),
+                    target, file.sha1(), file.size(),
+                    DownloadSource.fallbackForMod(official))), listener);
         }
         return target;
     }
