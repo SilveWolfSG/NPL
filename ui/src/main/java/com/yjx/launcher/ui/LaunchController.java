@@ -317,14 +317,16 @@ public final class LaunchController implements AutoCloseable {
 
     /**
      * 更新单个 Mod：查 Modrinth 最新版本并下载到 mods 目录，返回新文件路径。
-     * 失败抛异常（外层显示原因）。
+     * 下载进度通过 {@code ui} 反馈（传 null 则不显示）；失败抛异常（外层显示原因）。
      */
-    public Path updateMod(String modId, String mcVersion, Set<LoaderType> loaders, Path modsDir)
-            throws Exception {
+    public Path updateMod(String modId, String mcVersion, Set<LoaderType> loaders, Path modsDir,
+                          LaunchUi ui) throws Exception {
+        final LaunchUi finalUi = ui == null ? NOOP_UI : ui;
         LauncherService svc = service;
         if (svc == null) {
             throw new IOException("服务未就绪");
         }
+        finalUi.showIndeterminate("正在查询 Modrinth 最新版本…");
         List<com.yjx.launcher.mod.ModrinthClient.ModVersion> versions =
                 svc.modrinth().versions(modId, mcVersion, loaders);
         if (versions == null || versions.isEmpty()) {
@@ -334,7 +336,10 @@ public final class LaunchController implements AutoCloseable {
         if (file == null) {
             throw new IOException("最新版本没有可下载文件");
         }
-        return svc.modrinth().download(file, modsDir, null);
+        finalUi.showIndeterminate("正在下载 " + file.filename() + "…");
+        return svc.modrinth().download(file, modsDir, (done, total, label) ->
+                finalUi.showProgress(total > 0 ? done / (double) total : -1,
+                        "更新 " + label + " " + done + "/" + total));
     }
 
     /**

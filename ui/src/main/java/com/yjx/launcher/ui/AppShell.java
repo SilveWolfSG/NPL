@@ -469,15 +469,17 @@ public final class AppShell extends StackPane {
         java.util.Set<com.yjx.launcher.loader.LoaderType> loaders =
                 loader == null ? java.util.Set.of() : java.util.Set.of(loader);
         Path modsDir = controller.modsDir(versionId);
+        // 走 launchBar 的进度桥接：抽屉展开显示下载进度
+        launchBar.begin("更新 Mod：" + info.displayName());
         Thread thread = new Thread(() -> {
             try {
-                Path newFile = controller.updateMod(info.modId(), mcVersion, loaders, modsDir);
+                Path newFile = controller.updateMod(info.modId(), mcVersion, loaders, modsDir, launchBar);
                 if (newFile != null && !newFile.equals(info.path())) {
                     Files.deleteIfExists(info.path());
                 }
                 Platform.runLater(() -> {
+                    launchBar.showFinished("Mod 已更新：" + info.displayName() + "（重启游戏后生效）", true);
                     versionSettings.refreshMods();
-                    account.setHint("Mod 已更新：" + info.displayName() + "（重启游戏后生效）");
                 });
             } catch (Throwable e) {
                 String message = e.getMessage();
@@ -485,7 +487,12 @@ public final class AppShell extends StackPane {
                     message = e.getClass().getSimpleName();
                 }
                 String reason = message;
-                Platform.runLater(() -> account.setHint("更新失败：" + reason));
+                Platform.runLater(() -> {
+                    // 失败也要恢复列表（否则那一行的「更新中…」按钮永远卡住）
+                    launchBar.showFinished("更新失败：" + reason, false);
+                    versionSettings.refreshMods();
+                    account.setHint("更新失败：" + reason);
+                });
             }
         }, "npl-update-mod");
         thread.setDaemon(true);
