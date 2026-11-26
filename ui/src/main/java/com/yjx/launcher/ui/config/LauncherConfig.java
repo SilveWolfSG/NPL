@@ -28,6 +28,8 @@ public final class LauncherConfig {
     private static final String KEY_GAME_DIR = "gameDir";
     /** 已添加进启动器的游戏目录（最近添加/切换的在前，{@code |} 分隔）。 */
     private static final String KEY_GAME_DIR_HISTORY = "gameDirHistory";
+    /** 收藏的版本 id（{@code |} 分隔）。 */
+    private static final String KEY_FAVORITES = "favorites";
     private static final String KEY_SELECTED_VERSION = "selectedVersion";
     private static final String KEY_MEMORY = "memoryMb";
     /** 强调色（旧版本里是「左栏底色」，现在语义改成强调色，见 {@link #migrateTheme()}）。 */
@@ -178,6 +180,44 @@ public final class LauncherConfig {
             sb.append(path);
         }
         put(KEY_GAME_DIR_HISTORY, sb.toString());
+    }
+
+    // ===== 收藏的版本 =====
+
+    /** 收藏的版本 id 列表。 */
+    public static List<String> favorites() {
+        String raw = readAll().get(KEY_FAVORITES);
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (String part : raw.split("\\|")) {
+            if (!part.isBlank() && !result.contains(part)) {
+                result.add(part);
+            }
+        }
+        return result;
+    }
+
+    public static boolean isFavorite(String versionId) {
+        return versionId != null && favorites().contains(versionId);
+    }
+
+    /** 切换收藏状态，返回切换后是否已收藏。 */
+    public static boolean toggleFavorite(String versionId) {
+        if (versionId == null) {
+            return false;
+        }
+        List<String> list = new ArrayList<>(favorites());
+        boolean nowFavorite;
+        if (list.remove(versionId)) {
+            nowFavorite = false;
+        } else {
+            list.add(versionId);
+            nowFavorite = true;
+        }
+        put(KEY_FAVORITES, list.isEmpty() ? null : String.join("|", list));
+        return nowFavorite;
     }
 
     // ===== 上次选中的版本 =====

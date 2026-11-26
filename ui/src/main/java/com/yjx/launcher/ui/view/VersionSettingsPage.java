@@ -68,6 +68,11 @@ public final class VersionSettingsPage extends VBox {
     private final Button versionFolderButton = new Button("打开版本文件夹");
     private final Button savesFolderButton = new Button("打开存档文件夹");
     private final Button modsFolderButton = new Button("打开 Mod 文件夹");
+    private final Button screenshotsFolderButton = new Button("打开截图文件夹");
+    // 版本描述 / 收藏
+    private final Label descriptionValue = new Label("（无）");
+    private final Button editDescriptionButton = new Button("修改描述");
+    private final Button favoriteButton = new Button("加入收藏");
     // 版本管理（重命名 / 删除）
     private final VBox versionActionBox = new VBox(8);
     private final Label versionActionHint = new Label();
@@ -106,6 +111,9 @@ public final class VersionSettingsPage extends VBox {
     };
     /** 请求删除版本（外层弹确认遮罩，确认后调 performDelete）。 */
     private Consumer<String> onDeleteRequested = id -> {
+    };
+    /** 「下载新 Mod」入口（外层切到下载中心的 Mod 页签）。 */
+    private Runnable onOpenModDownload = () -> {
     };
     private LauncherService.InstalledVersion version;
     private Path versionDir;
@@ -187,13 +195,26 @@ public final class VersionSettingsPage extends VBox {
         row = addRow(overviewGrid, row, "需要 Java", javaValue);
         addRow(overviewGrid, row, "游戏目录", gameDirValue);
 
-        VBox overviewCard = card("概览", overviewGrid);
+        // 版本描述：可编辑（存 versions/<id>/npl.description）
+        descriptionValue.getStyleClass().add("settings-value");
+        descriptionValue.setWrapText(true);
+        descriptionValue.setMaxWidth(420);
+        editDescriptionButton.getStyleClass().add("ghost-button");
+        styleAction(editDescriptionButton, "修改版本描述", this::startEditDescription);
+        HBox descriptionRow = new HBox(10, descriptionValue, editDescriptionButton);
+        descriptionRow.setAlignment(Pos.CENTER_LEFT);
 
-        HBox folderRow = new HBox(10, versionFolderButton, savesFolderButton, modsFolderButton);
-        folderRow.setAlignment(Pos.CENTER_LEFT);
+        VBox overviewCard = card("概览", overviewGrid, descriptionRow);
+
+        // 快捷方式：版本 / 存档 / Mod / 截图（不存在的目录按钮禁用）
+        javafx.scene.layout.FlowPane folderRow = new javafx.scene.layout.FlowPane(10, 8);
+        folderRow.getChildren().addAll(versionFolderButton, savesFolderButton, modsFolderButton,
+                screenshotsFolderButton);
         styleAction(versionFolderButton, "打开版本文件夹", this::openVersionFolder);
         styleAction(savesFolderButton, "打开存档文件夹", () -> openFolder("存档文件夹", instancePath("saves")));
         styleAction(modsFolderButton, "打开 Mod 文件夹", () -> openFolder("Mod 文件夹", instancePath("mods")));
+        styleAction(screenshotsFolderButton, "打开截图文件夹",
+                () -> openFolder("截图文件夹", instancePath("screenshots")));
 
         folderHint.getStyleClass().add("settings-hint");
         folderHint.setWrapText(true);
@@ -209,7 +230,10 @@ public final class VersionSettingsPage extends VBox {
         delete.getStyleClass().add("ghost-button");
         delete.setOnAction(e -> startDelete());
 
-        HBox manageRow = new HBox(10, rename, delete);
+        favoriteButton.getStyleClass().add("ghost-button");
+        favoriteButton.setOnAction(e -> toggleFavorite());
+
+        HBox manageRow = new HBox(10, rename, delete, favoriteButton);
         manageRow.setAlignment(Pos.CENTER_LEFT);
 
         versionActionHint.getStyleClass().add("settings-hint");
@@ -230,6 +254,108 @@ public final class VersionSettingsPage extends VBox {
         VBox pane = new VBox(14, overviewCard, shortcutsCard, manageCard);
         pane.getStyleClass().add("page-cards");
         return pane;
+    }
+
+    // ===== 版本描述 / 收藏 / Mod 文件安装 =====
+
+    /** 版本描述（存 versions/<id>/npl.description）。 */
+    private void refreshDescription() {
+        if (versionDir == null) {
+            descriptionValue.setText("（无）");
+            return;
+        }
+        Path file = versionDir.resolve("npl.description");
+        try {
+            String text = Files.isRegularFile(file) ? Files.readString(file).strip() : "";
+            descriptionValue.setText(text.isEmpty() ? "（无）" : text);
+        } catch (Exception e) {
+            descriptionValue.setText("（读取失败）");
+        }
+    }
+
+    private void startEditDescription() {
+        if (version == null || versionDir == null) {
+            return;
+        }
+        versionActionHint.setText("");
+        String current = descriptionValue.getText();
+        TextField field = new TextField("（无）".equals(current) ? "" : current);
+        field.getStyleClass().add("settings-field");
+        field.setPrefWidth(420);
+
+        Label label = new Label("版本描述（留空表示无描述）：");
+        label.getStyleClass().add("settings-value");
+
+        Button ok = new Button("保存");
+        ok.getStyleClass().add("ghost-button");
+        Button cancel = new Button("取消");
+        cancel.getStyleClass().add("ghost-button");
+
+        ok.setOnAction(e -> saveDescription(field.getText() == null ? "" : field.getText().strip()));
+        cancel.setOnAction(e -> hideActionBox());
+        field.setOnAction(e -> saveDescription(field.getText() == null ? "" : field.getText().strip()));
+
+        versionActionBox.getChildren().setAll(label, field, new HBox(10, ok, cancel));
+        showActionBox();
+        field.requestFocus();
+    }
+
+    private void saveDescription(String text) {
+        if (versionDir == null) {
+            return;
+        }
+        Path file = versionDir.resolve("npl.description");
+        try {
+            if (text.isEmpty()) {
+                Files.deleteIfExists(file);
+            } else {
+                Files.writeString(file, text);
+            }
+            descriptionValue.setText(text.isEmpty() ? "（无）" : text);
+            hideActionBox();
+            versionActionHint.setText("描述已保存");
+        } catch (Exception e) {
+            versionActionHint.setText("保存失败：" + e.getMessage());
+        }
+    }
+
+    private void refreshFavoriteButton() {
+        boolean fav = version != null
+                && com.yjx.launcher.ui.config.LauncherConfig.isFavorite(version.id());
+        favoriteButton.setText(fav ? "取消收藏" : "加入收藏");
+    }
+
+    private void toggleFavorite() {
+        if (version == null) {
+            return;
+        }
+        boolean fav = com.yjx.launcher.ui.config.LauncherConfig.toggleFavorite(version.id());
+        favoriteButton.setText(fav ? "取消收藏" : "加入收藏");
+        versionActionHint.setText(fav ? "已加入收藏" : "已取消收藏");
+    }
+
+    /** 从文件安装 Mod：选一个 .jar 复制进 mods 目录。 */
+    private void installModFromFile() {
+        Path mods = modsDir();
+        if (mods == null) {
+            return;
+        }
+        javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("选择要安装的 Mod 文件");
+        chooser.getExtensionFilters().add(
+                new javafx.stage.FileChooser.ExtensionFilter("Mod 文件 (*.jar)", "*.jar"));
+        File file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.createDirectories(mods);
+            Files.copy(file.toPath(), mods.resolve(file.getName()),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            refreshMods();
+        } catch (Exception e) {
+            modsHint.setText("安装失败：" + e.getMessage());
+        }
     }
 
     // ===== 版本管理：重命名 / 删除 =====
@@ -493,7 +619,15 @@ public final class VersionSettingsPage extends VBox {
         openMods.getStyleClass().add("ghost-button");
         openMods.setOnAction(e -> openFolder("Mod 文件夹", modsDir()));
 
-        HBox actions = new HBox(10, refresh, openMods);
+        Button installMod = new Button("从文件安装");
+        installMod.getStyleClass().add("ghost-button");
+        installMod.setOnAction(e -> installModFromFile());
+
+        Button downloadMod = new Button("下载新 Mod");
+        downloadMod.getStyleClass().add("ghost-button");
+        downloadMod.setOnAction(e -> onOpenModDownload.run());
+
+        HBox actions = new HBox(10, refresh, openMods, installMod, downloadMod);
         actions.setAlignment(Pos.CENTER_LEFT);
 
         ScrollPane scroll = new ScrollPane(modRows);
@@ -854,6 +988,12 @@ public final class VersionSettingsPage extends VBox {
         } : action;
     }
 
+    /** 「下载新 Mod」：切到下载中心的 Mod 页签。 */
+    public void setOnOpenModDownload(Runnable action) {
+        this.onOpenModDownload = action == null ? () -> {
+        } : action;
+    }
+
     public LauncherService.InstalledVersion version() {
         return version;
     }
@@ -894,6 +1034,8 @@ public final class VersionSettingsPage extends VBox {
                 error -> javaValue.setText("未知"));
 
         refreshOptions();
+        refreshDescription();
+        refreshFavoriteButton();
         selectNav(overviewNav);
         showPage(0);
     }

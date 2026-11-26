@@ -231,6 +231,11 @@ public final class AppShell extends StackPane {
         });
         versionSettings.setOnDeleteRequested(id ->
                 deleteOverlay.show(id, () -> versionSettings.performDelete(id)));
+        // 「下载新 Mod」→ 打开下载中心并切到 Mod 页签
+        versionSettings.setOnOpenModDownload(() -> {
+            showDownload();
+            downloadCenter.showMod();
+        });
 
         // ===== 底部状态条（只服务下载中心） =====
         launchBar.setOnTerminate(controller::terminate);
