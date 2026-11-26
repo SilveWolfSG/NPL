@@ -349,6 +349,19 @@
     -fx-text-fill: -np-text;
 }
 
+/* 筛选按钮的选中态（Mod 管理：全部 / 可更新） */
+.ghost-button-active,
+.ghost-button-active:hover {
+    -fx-background-color: -np-accent;
+    -fx-border-color: -np-accent;
+    -fx-text-fill: -np-on-accent;
+}
+
+.ghost-button-active:hover {
+    -fx-background-color: -np-accent-hover;
+    -fx-border-color: -np-accent-hover;
+}
+
 /* 主按钮（对话框确认之类） */
 .primary-button {
     -fx-background-color: -np-accent;

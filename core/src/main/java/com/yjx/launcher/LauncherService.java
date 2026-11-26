@@ -323,6 +323,33 @@ public final class LauncherService implements AutoCloseable {
     public Process launch(Installer.Installed installed, AccountInfo account,
                           LaunchBuilder.LaunchOptions options, Listener listener) throws IOException {
         Listener cb = listener == null ? NOOP : listener;
+        LaunchBuilder.LaunchOptions resolved = resolveJavaOptions(installed, options, cb);
+
+        LaunchBuilder builder = new LaunchBuilder(paths);
+
+        // 启动前：把目标 java.exe 登记为「高性能」显卡（失败静默）
+        if (resolved.highPerformanceGpu()) {
+            LaunchBuilder.preferHighPerformanceGpu(resolved.javaPath());
+        }
+
+        Path gameDir = resolveGameDir(installed.versionId());
+        List<String> command = builder.buildCommand(installed, account, resolved, gameDir);
+        Process process = builder.launch(command, gameDir);
+
+        // 启动后：按配置调整进程优先级（高 / 低才需要动手，中就是默认值）
+        LaunchBuilder.applyProcessPriority(process.pid(), resolved.processPriority());
+        return process;
+    }
+
+    /**
+     * 挑好 JRE 并把 java.exe 路径 / 大版本回填到 options（真正启动与导出脚本共用）。
+     *
+     * <p>本机没有满足 {@code javaVersion.majorVersion} 的运行时，会与启动时一样
+     * 自动下载一个 Temurin 到 {@code ~/.nullpointer/jre/}。</p>
+     */
+    private LaunchBuilder.LaunchOptions resolveJavaOptions(Installer.Installed installed,
+                                                           LaunchBuilder.LaunchOptions options,
+                                                           Listener cb) throws IOException {
         int required = installed.version().javaVersion == null
                 ? -1
                 : installed.version().javaVersion.majorVersion;
@@ -353,26 +380,13 @@ public final class LauncherService implements AutoCloseable {
             }
         }
 
-        LaunchBuilder builder = new LaunchBuilder(paths);
-        String javaPath = runtime.javaExe().toString();
-        LaunchBuilder.LaunchOptions resolved = options.withJava(javaPath, runtime.majorVersion());
-
-        // 启动前：把目标 java.exe 登记为「高性能」显卡（失败静默）
-        if (resolved.highPerformanceGpu()) {
-            LaunchBuilder.preferHighPerformanceGpu(javaPath);
-        }
+        LaunchBuilder.LaunchOptions resolved = options.withJava(
+                runtime.javaExe().toString(), runtime.majorVersion());
         String gcWarning = LaunchBuilder.gcModeWarning(resolved.gcMode(), resolved.javaMajor());
         if (gcWarning != null) {
             System.out.println("[launch] GC 档位提示：" + gcWarning);
         }
-
-        Path gameDir = resolveGameDir(installed.versionId());
-        List<String> command = builder.buildCommand(installed, account, resolved, gameDir);
-        Process process = builder.launch(command, gameDir);
-
-        // 启动后：按配置调整进程优先级（高 / 低才需要动手，中就是默认值）
-        LaunchBuilder.applyProcessPriority(process.pid(), resolved.processPriority());
-        return process;
+        return resolved;
     }
 
     /**
@@ -428,6 +442,42 @@ public final class LauncherService implements AutoCloseable {
      */
     public Process launchInstalled(String versionId, AccountInfo account,
                                    LaunchBuilder.LaunchOptions options) throws Exception {
+        Installer.Installed installed = resolveInstalled(versionId);
+        return launch(installed, account, options);
+    }
+
+    /**
+     * 只组装「已安装版本」的完整启动命令，<b>不启动进程</b>（「导出启动脚本」用）。
+     *
+     * <p>解析路径与 {@link #launchInstalled} 完全一致：读版本 JSON、处理 inheritsFrom、
+     * resolve 依赖、定位 client jar；再按 {@link #launch} 的方式挑 JRE、回填 java 路径与
+     * 大版本，最后交给 {@link LaunchBuilder#buildCommand} 生成命令 —— 与真实启动逐字节一致。</p>
+     *
+     * @return 完整命令：java.exe + JVM 参数 + 主类 + 游戏参数
+     */
+    public List<String> buildInstalledCommand(String versionId, AccountInfo account,
+                                              LaunchBuilder.LaunchOptions options) throws IOException {
+        return buildInstalledCommand(versionId, account, options, NOOP);
+    }
+
+    /** 同 {@link #buildInstalledCommand(String, AccountInfo, LaunchBuilder.LaunchOptions)}，
+     * 额外把「正在自动下载 Java」的进度交给 listener。 */
+    public List<String> buildInstalledCommand(String versionId, AccountInfo account,
+                                              LaunchBuilder.LaunchOptions options,
+                                              Listener listener) throws IOException {
+        Listener cb = listener == null ? NOOP : listener;
+        Installer.Installed installed = resolveInstalled(versionId);
+        LaunchBuilder.LaunchOptions resolved = resolveJavaOptions(installed, options, cb);
+        return new LaunchBuilder(paths).buildCommand(installed, account, resolved,
+                resolveGameDir(versionId));
+    }
+
+    /**
+     * 把本地版本 JSON 解析成可启动的 {@link Installer.Installed}（不下载、不校验 SHA1）。
+     * launchInstalled 与 buildInstalledCommand 共用，保证导出脚本和真实启动的
+     * 依赖解析 / 合并 / natives 路径完全一致。
+     */
+    private Installer.Installed resolveInstalled(String versionId) throws IOException {
         Path jsonPath = paths.versionJson(versionId);
         if (!Files.isRegularFile(jsonPath)) {
             throw new IOException("未安装该版本: " + versionId);
@@ -466,9 +516,8 @@ public final class LauncherService implements AutoCloseable {
                     + "），请重新安装该版本");
         }
 
-        Installer.Installed installed = new Installer.Installed(versionId, json, clientJar, classpath,
+        return new Installer.Installed(versionId, json, clientJar, classpath,
                 paths.natives(versionId), 0, 0);
-        return launch(installed, account, options);
     }
 
     /** 定位客户端 jar：优先本版本目录；加载器版本沿用父版本的 jar。 */
@@ -519,6 +568,17 @@ public final class LauncherService implements AutoCloseable {
     /** 某个版本的 mods 目录（版本隔离下就是 versions/&lt;id&gt;/mods）。 */
     public Path modsDir(String versionId) {
         return resolveGameDir(versionId).resolve("mods");
+    }
+
+    /**
+     * 该版本实际作为游戏目录（{@code --gameDir}）的路径：版本隔离时是
+     * {@code versions/<id>/}，纯原版是 .minecraft 根目录。
+     *
+     * <p>导出 launch.bat 时用它生成 {@code cd /d "<游戏目录>"}，保证相对路径
+     * （存档 / mods / options.txt）与真实启动落在同一个目录。</p>
+     */
+    public Path gameDirOf(String versionId) {
+        return resolveGameDir(versionId);
     }
 
     // ===== 微软正版账号 =====

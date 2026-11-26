@@ -73,9 +73,11 @@ public final class VersionSettingsPage extends VBox {
     private final Label descriptionValue = new Label("（无）");
     private final Button editDescriptionButton = new Button("修改描述");
     private final Button favoriteButton = new Button("加入收藏");
-    // 版本管理（重命名 / 删除）
+    // 版本管理（重命名 / 删除 / 导出启动脚本 / 补全文件）
     private final VBox versionActionBox = new VBox(8);
     private final Label versionActionHint = new Label();
+    private final Button exportScriptButton = new Button("导出启动脚本");
+    private final Button repairButton = new Button("补全文件");
 
     // ===== 版本级启动参数控件 =====
     private final CheckBox overrideCheck = new CheckBox("此版本使用独立设置（取消勾选则跟随全局）");
@@ -99,6 +101,30 @@ public final class VersionSettingsPage extends VBox {
     private final VBox modRows = new VBox(6);
     private final Label modsHint = new Label();
 
+    // ===== Mod 管理：可更新筛选 =====
+    /** 检测结果状态文字。 */
+    private static final String STATUS_CHECKING = "检测中…";
+    private static final String STATUS_LATEST = "已是最新";
+    private static final String STATUS_UNKNOWN = "无法检测";
+
+    private final Button modsAllFilter = new Button("全部");
+    private final Button modsUpdatableFilter = new Button("可更新");
+    /** 检测结果缓存：key = 版本 id + modId + 本地版本 + 文件名（换版本 / 换 jar 自动失效）。 */
+    private final java.util.Map<String, String> modUpdateCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** 行索引，检测结果回来时只改对应那一行，不重扫也不重排。 */
+    private final java.util.Map<String, HBox> modRowNodes = new java.util.HashMap<>();
+    private final java.util.Map<String, Label> modRowStatus = new java.util.HashMap<>();
+    /** 小并发池（4 线程）：每个 Mod 一次 Modrinth 请求，只在「可更新」筛选时用。 */
+    private final java.util.concurrent.ExecutorService updateWorkers =
+            java.util.concurrent.Executors.newFixedThreadPool(4, r -> {
+                Thread t = new Thread(r, "npl-mod-update-check");
+                t.setDaemon(true);
+                return t;
+            });
+    private List<ModScanner.ModInfo> currentMods = List.of();
+    private boolean updatableOnly;
+
     private Runnable onBack = () -> {
     };
     private Consumer<LaunchSettings.Values> onOptionsChanged = values -> {
@@ -114,6 +140,12 @@ public final class VersionSettingsPage extends VBox {
     };
     /** 「下载新 Mod」入口（外层切到下载中心的 Mod 页签）。 */
     private Runnable onOpenModDownload = () -> {
+    };
+    /** 「导出启动脚本」：外层生成命令行 → 写 launch.bat → 回填提示。 */
+    private Runnable onExportLaunchScript = () -> {
+    };
+    /** 「补全文件」（版本 id）：外层走现有安装流程校验 SHA1 并补下缺失文件。 */
+    private Consumer<String> onRepairFiles = id -> {
     };
     private LauncherService.InstalledVersion version;
     private Path versionDir;
@@ -233,8 +265,14 @@ public final class VersionSettingsPage extends VBox {
         favoriteButton.getStyleClass().add("ghost-button");
         favoriteButton.setOnAction(e -> toggleFavorite());
 
-        HBox manageRow = new HBox(10, rename, delete, favoriteButton);
-        manageRow.setAlignment(Pos.CENTER_LEFT);
+        // 导出启动脚本 / 补全文件（PCL 同款入口）：和重命名 / 删除同一行
+        styleAction(exportScriptButton, "导出启动脚本", this::startExportLaunchScript);
+        styleAction(repairButton, "补全文件", this::startRepairFiles);
+
+        // 5 个按钮用 FlowPane 自动换行，窄窗口下不会把按钮压成「...」
+        javafx.scene.layout.FlowPane manageRow = new javafx.scene.layout.FlowPane(10, 8);
+        manageRow.getChildren().addAll(rename, delete, favoriteButton,
+                exportScriptButton, repairButton);
 
         versionActionHint.getStyleClass().add("settings-hint");
         versionActionHint.setWrapText(true);
@@ -244,7 +282,9 @@ public final class VersionSettingsPage extends VBox {
         versionActionBox.setVisible(false);
         versionActionBox.setManaged(false);
 
-        Label manageHint = new Label("重命名会同时改 versions 下的目录名；删除会连存档和 Mod 一起删。");
+        Label manageHint = new Label("重命名会同时改 versions 下的目录名；删除会连存档和 Mod 一起删。"
+                + "「导出启动脚本」在版本目录里生成 launch.bat（命令与真实启动一致）；"
+                + "「补全文件」按 SHA1 重新校验并补下缺失 / 损坏的文件。");
         manageHint.getStyleClass().add("settings-hint");
         manageHint.setWrapText(true);
         manageHint.setMaxWidth(520);
@@ -332,6 +372,28 @@ public final class VersionSettingsPage extends VBox {
         boolean fav = com.yjx.launcher.ui.config.LauncherConfig.toggleFavorite(version.id());
         favoriteButton.setText(fav ? "取消收藏" : "加入收藏");
         versionActionHint.setText(fav ? "已加入收藏" : "已取消收藏");
+    }
+
+    /**
+     * 「导出启动脚本」：只把请求交给外层（AppShell 负责生成命令行 + 写 launch.bat）。
+     *
+     * <p>必须放到外层后台线程：生成命令要扫本机 JRE，本机缺 Java 时甚至会触发自动下载。</p>
+     */
+    private void startExportLaunchScript() {
+        if (version == null) {
+            return;
+        }
+        versionActionHint.setText("正在生成启动脚本…");
+        onExportLaunchScript.run();
+    }
+
+    /** 「补全文件」：对外层发起一次安装流程（按 SHA1 校验、补下缺失 / 损坏的文件）。 */
+    private void startRepairFiles() {
+        if (version == null) {
+            return;
+        }
+        versionActionHint.setText("正在校验并补全文件…（进度见右侧下载抽屉）");
+        onRepairFiles.accept(version.id());
     }
 
     /** 从文件安装 Mod：选一个 .jar 复制进 mods 目录。 */
@@ -627,8 +689,16 @@ public final class VersionSettingsPage extends VBox {
         downloadMod.getStyleClass().add("ghost-button");
         downloadMod.setOnAction(e -> onOpenModDownload.run());
 
-        HBox actions = new HBox(10, refresh, openMods, installMod, downloadMod);
-        actions.setAlignment(Pos.CENTER_LEFT);
+        // 筛选：全部 / 可更新（「可更新」要调 Modrinth，只在选中时才联网）
+        modsAllFilter.getStyleClass().add("ghost-button");
+        modsAllFilter.setOnAction(e -> setUpdatableOnly(false));
+        modsUpdatableFilter.getStyleClass().add("ghost-button");
+        modsUpdatableFilter.setOnAction(e -> setUpdatableOnly(true));
+        refreshModFilterStyle();
+
+        javafx.scene.layout.FlowPane actions = new javafx.scene.layout.FlowPane(10, 8);
+        actions.getChildren().addAll(refresh, openMods, installMod, downloadMod,
+                modsAllFilter, modsUpdatableFilter);
 
         ScrollPane scroll = new ScrollPane(modRows);
         scroll.getStyleClass().add("mod-detail-scroll");
@@ -664,22 +734,28 @@ public final class VersionSettingsPage extends VBox {
     }
 
     private void renderMods(List<ModScanner.ModInfo> mods) {
+        currentMods = mods == null ? List.of() : mods;
         modRows.getChildren().clear();
-        if (mods.isEmpty()) {
+        modRowNodes.clear();
+        modRowStatus.clear();
+        if (currentMods.isEmpty()) {
             Label empty = new Label("这个版本的 mods 文件夹是空的（或目录还不存在）。装一个 Mod 后这里会列出来。");
             empty.getStyleClass().add("settings-hint");
             empty.setWrapText(true);
             modRows.getChildren().add(empty);
-        } else {
-            for (ModScanner.ModInfo info : mods) {
-                modRows.getChildren().add(buildModRow(info));
-            }
+            updateModsHint();
+            return;
         }
-        long enabled = mods.stream().filter(ModScanner.ModInfo::enabled).count();
-        modsHint.setText(mods.isEmpty()
-                ? "没有已安装的 Mod"
-                : "共 " + mods.size() + " 个，启用 " + enabled + " 个；禁用只是把扩展名改成 .jar.disabled，"
-                + "文件还在，随时能启用回来。");
+        for (ModScanner.ModInfo info : currentMods) {
+            HBox row = buildModRow(info);
+            modRowNodes.put(modCacheKey(info), row);
+            modRows.getChildren().add(row);
+        }
+        applyModFilter();
+        // 已经在「可更新」筛选里：重扫后把没查过的补查一遍（已缓存的直接复用）
+        if (updatableOnly) {
+            startUpdateCheck();
+        }
     }
 
     private HBox buildModRow(ModScanner.ModInfo info) {
@@ -699,6 +775,12 @@ public final class VersionSettingsPage extends VBox {
         text.setMinWidth(0);
         HBox.setHgrow(text, Priority.ALWAYS);
 
+        // 可更新筛选的检测结果（没查过时是空的，不占视觉噪声）
+        Label status = new Label(modUpdateCache.getOrDefault(modCacheKey(info), ""));
+        status.getStyleClass().add("mod-meta");
+        status.setMinWidth(Region.USE_PREF_SIZE);
+        modRowStatus.put(modCacheKey(info), status);
+
         Button toggle = new Button(info.enabled() ? "禁用" : "启用");
         toggle.getStyleClass().add("ghost-button");
         toggle.setMinWidth(Region.USE_PREF_SIZE);
@@ -709,10 +791,193 @@ public final class VersionSettingsPage extends VBox {
         delete.setMinWidth(Region.USE_PREF_SIZE);
         delete.setOnAction(e -> deleteMod(info, delete));
 
-        HBox row = new HBox(10, text, toggle, delete);
+        HBox row = new HBox(10, text, status, toggle, delete);
         row.setAlignment(Pos.CENTER_LEFT);
         row.getStyleClass().add("mod-detail-row");
         return row;
+    }
+
+    // ===== Mod 管理：可更新筛选 =====
+
+    /** 检测缓存 / 行索引的 key：版本 + modId + 本地版本 + 文件名。 */
+    private String modCacheKey(ModScanner.ModInfo info) {
+        return (version == null ? "" : version.id()) + "|" + info.modId() + "|"
+                + info.version() + "|" + info.fileName();
+    }
+
+    private void setUpdatableOnly(boolean only) {
+        if (updatableOnly == only) {
+            return;
+        }
+        updatableOnly = only;
+        refreshModFilterStyle();
+        if (only) {
+            startUpdateCheck();
+        }
+        applyModFilter();
+    }
+
+    /** 选中态用 ghost-button-active（launcher.css）。 */
+    private void refreshModFilterStyle() {
+        modsAllFilter.getStyleClass().remove("ghost-button-active");
+        modsUpdatableFilter.getStyleClass().remove("ghost-button-active");
+        (updatableOnly ? modsUpdatableFilter : modsAllFilter)
+                .getStyleClass().add("ghost-button-active");
+    }
+
+    /** 按当前筛选重算每行显隐。 */
+    private void applyModFilter() {
+        for (java.util.Map.Entry<String, HBox> entry : modRowNodes.entrySet()) {
+            boolean visible = modRowVisible(entry.getKey());
+            entry.getValue().setVisible(visible);
+            entry.getValue().setManaged(visible);
+        }
+        updateModsHint();
+    }
+
+    /**
+     * 「可更新」筛选下只隐藏<b>确定已是最新</b>的；
+     * 检测中 / 无法检测（没有 modId、Modrinth 未收录、网络不通）都留着并标出原因，
+     * 否则用户会以为那些 Mod「消失了」。
+     */
+    private boolean modRowVisible(String key) {
+        if (!updatableOnly) {
+            return true;
+        }
+        String status = modUpdateCache.get(key);
+        return status == null || !STATUS_LATEST.equals(status);
+    }
+
+    /**
+     * 并发（4 线程）查每个 Mod 在 Modrinth 上的最新版本，结果写进 modUpdateCache。
+     *
+     * <p>只在「可更新」筛选下调用：每个 Mod 一次请求，已经查过的（同一版本 + 同一个 jar）
+     * 直接用缓存，不重复联网。任何失败都只显示「无法检测」，不弹错误。</p>
+     */
+    private void startUpdateCheck() {
+        if (version == null || currentMods.isEmpty()) {
+            return;
+        }
+        String mc = version.mcVersion();
+        java.util.Set<com.yjx.launcher.loader.LoaderType> loaders = version.loaderType() == null
+                ? java.util.Set.of()
+                : java.util.Set.of(version.loaderType());
+        for (ModScanner.ModInfo info : currentMods) {
+            String key = modCacheKey(info);
+            if (modUpdateCache.containsKey(key)) {
+                continue;
+            }
+            String modId = info.modId();
+            String localVersion = info.version();
+            if (modId == null || modId.isBlank() || localVersion == null) {
+                // 读不到 modId / 版本号（坏 jar、非标准结构）：没有可比对的依据
+                modUpdateCache.put(key, STATUS_UNKNOWN);
+                Label label = modRowStatus.get(key);
+                if (label != null) {
+                    label.setText(STATUS_UNKNOWN);
+                }
+                continue;
+            }
+            modUpdateCache.put(key, STATUS_CHECKING);
+            Label checking = modRowStatus.get(key);
+            if (checking != null) {
+                checking.setText(STATUS_CHECKING);
+            }
+            updateWorkers.execute(() -> {
+                String latest = controller.latestModVersion(modId, mc, loaders);
+                String status = latest == null
+                        ? STATUS_UNKNOWN
+                        : (sameVersion(latest, localVersion) ? STATUS_LATEST : "可更新 → " + latest);
+                modUpdateCache.put(key, status);
+                javafx.application.Platform.runLater(() -> applyUpdateResult(key));
+            });
+        }
+        updateModsHint();
+    }
+
+    /** 某个 Mod 的检测结果回来了：只改这一行的文字与显隐（不重扫、不重排）。 */
+    private void applyUpdateResult(String key) {
+        HBox row = modRowNodes.get(key);
+        if (version == null || row == null) {
+            // 已经切到别的版本 / 列表重扫过：结果作废（缓存保留，下次同版本直接用）
+            return;
+        }
+        Label status = modRowStatus.get(key);
+        if (status != null) {
+            status.setText(modUpdateCache.getOrDefault(key, ""));
+        }
+        boolean visible = modRowVisible(key);
+        row.setVisible(visible);
+        row.setManaged(visible);
+        updateModsHint();
+    }
+
+    /**
+     * 版本号比对（启发式）：归一化后相等，或短的那个是长的子串就算同一个版本。
+     *
+     * <p>本地 jar 里的版本号常见 {@code 0.5.11+mc1.20.1} / {@code 1.20.1-0.5.11}，
+     * Modrinth 的 version_number 可能只是 {@code 0.5.11}；直接字符串比较会误报「可更新」。</p>
+     */
+    private static boolean sameVersion(String a, String b) {
+        String x = normalizeVersion(a);
+        String y = normalizeVersion(b);
+        if (x.isEmpty() || y.isEmpty()) {
+            return false;
+        }
+        if (x.equals(y)) {
+            return true;
+        }
+        String longer = x.length() >= y.length() ? x : y;
+        String shorter = x.length() >= y.length() ? y : x;
+        return shorter.length() >= 3 && longer.contains(shorter);
+    }
+
+    private static String normalizeVersion(String version) {
+        if (version == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (char c : version.toLowerCase().toCharArray()) {
+            if (Character.isLetterOrDigit(c) || c == '.') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private void updateModsHint() {
+        if (currentMods.isEmpty()) {
+            modsHint.setText("没有已安装的 Mod");
+            return;
+        }
+        long enabled = currentMods.stream().filter(ModScanner.ModInfo::enabled).count();
+        StringBuilder text = new StringBuilder("共 ").append(currentMods.size())
+                .append(" 个，启用 ").append(enabled).append(" 个");
+        if (updatableOnly) {
+            int checking = 0;
+            int updatable = 0;
+            int unknown = 0;
+            int latest = 0;
+            for (ModScanner.ModInfo info : currentMods) {
+                String status = modUpdateCache.get(modCacheKey(info));
+                if (status == null || STATUS_CHECKING.equals(status)) {
+                    checking++;
+                } else if (STATUS_LATEST.equals(status)) {
+                    latest++;
+                } else if (status.startsWith("可更新")) {
+                    updatable++;
+                } else {
+                    unknown++;
+                }
+            }
+            text.append(" · 可更新筛选：可更新 ").append(updatable)
+                    .append(" 个，已是最新 ").append(latest)
+                    .append(" 个（已隐藏），检测中 ").append(checking)
+                    .append(" 个，无法检测 ").append(unknown).append(" 个");
+        } else {
+            text.append("；禁用只是把扩展名改成 .jar.disabled，文件还在，随时能启用回来。");
+        }
+        modsHint.setText(text.toString());
     }
 
     private static String modMetaText(ModScanner.ModInfo info) {
@@ -992,6 +1257,29 @@ public final class VersionSettingsPage extends VBox {
     public void setOnOpenModDownload(Runnable action) {
         this.onOpenModDownload = action == null ? () -> {
         } : action;
+    }
+
+    /** 「导出启动脚本」：外层生成命令行、写 launch.bat，并把结果写回 {@link #setActionHint}。 */
+    public void setOnExportLaunchScript(Runnable action) {
+        this.onExportLaunchScript = action == null ? () -> {
+        } : action;
+    }
+
+    /** 「补全文件」（参数是版本 id）：外层走现有安装流程校验 SHA1 并补下缺失文件。 */
+    public void setOnRepairFiles(Consumer<String> action) {
+        this.onRepairFiles = action == null ? id -> {
+        } : action;
+    }
+
+    /** 安装 / 下载 / 启动期间禁用会读写版本文件的入口（补全文件、导出启动脚本）。 */
+    public void setBusy(boolean busy) {
+        repairButton.setDisable(busy);
+        exportScriptButton.setDisable(busy);
+    }
+
+    /** 往「版本管理」卡片的提示行写一句话（导出 / 补全的结果）。 */
+    public void setActionHint(String text) {
+        versionActionHint.setText(text == null ? "" : text);
     }
 
     public LauncherService.InstalledVersion version() {

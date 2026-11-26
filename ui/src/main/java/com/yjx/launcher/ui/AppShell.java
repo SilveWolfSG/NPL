@@ -236,6 +236,11 @@ public final class AppShell extends StackPane {
             showDownload();
             downloadCenter.showMod();
         });
+        // 「补全文件」→ 复用现有安装流程（按 SHA1 校验、补下缺失/损坏的文件），
+        // 进度由 LaunchBar 桥接到右侧下载抽屉
+        versionSettings.setOnRepairFiles(this::repairVersionFiles);
+        // 「导出启动脚本」→ 生成 launch.bat（拼命令行要扫 JRE，放后台线程）
+        versionSettings.setOnExportLaunchScript(this::exportLaunchScript);
 
         // ===== 底部状态条（只服务下载中心） =====
         launchBar.setOnTerminate(controller::terminate);
@@ -380,6 +385,87 @@ public final class AppShell extends StackPane {
     /** 终止当前运行中的游戏（预览脚本 / 外部入口）。 */
     public void terminateGame() {
         controller.terminate();
+    }
+
+    // ===== 版本设置：补全文件 / 导出启动脚本 =====
+
+    /**
+     * 「补全文件」：走 {@link LaunchController#install} 的现有安装流程
+     * （按版本 JSON 里的 SHA1 逐个校验，缺失 / 损坏的重新下载），
+     * 进度由 launchBar 桥接到右侧下载抽屉。
+     */
+    private void repairVersionFiles(String versionId) {
+        if (versionId == null || versionId.isBlank()) {
+            return;
+        }
+        // 防重入：安装 / 下载 / 启动期间这条链路自己会拒绝（controller 里的 CAS），
+        // 但那会静默什么都不发生，所以先在这里给一句明确提示
+        if (busyAll.get() || controller.isBusy()) {
+            versionSettings.setActionHint("正在安装 / 下载 / 启动，稍后再补全");
+            return;
+        }
+        controller.install(versionId, launchBar, repairedId ->
+                versionSettings.setActionHint("补全完成：" + repairedId
+                        + "（缺失 / 损坏的文件已按 SHA1 校验补下）"));
+    }
+
+    /**
+     * 「导出启动脚本」：生成 {@code versions/<id>/launch.bat}。
+     *
+     * <p>命令行完全复用真实启动的组装逻辑
+     * （{@link LaunchController#buildLaunchCommandLine}）：JVM 参数 / classpath / 主类 /
+     * 游戏参数与点「启动游戏」时逐个 token 一致，只是不拉起进程。</p>
+     */
+    private void exportLaunchScript() {
+        LauncherService.InstalledVersion version = versionSettings.version();
+        if (version == null) {
+            return;
+        }
+        String id = version.id();
+        Path versionDir = controller.gameDir().resolve("versions").resolve(id);
+        if (!Files.isRegularFile(versionDir.resolve(id + ".json"))) {
+            versionSettings.setActionHint("该版本还没安装（找不到 " + id + ".json），先安装/启动一次再导出");
+            return;
+        }
+        versionSettings.setActionHint("正在生成启动脚本…");
+        // 生成命令要扫本机 JRE（缺 Java 时甚至会自动下载），不能占 JavaFX 线程
+        Thread writer = new Thread(() -> {
+            try {
+                String commandLine = controller.buildLaunchCommandLine(id);
+                Path workingDir = controller.versionGameDir(id);
+                Path script = versionDir.resolve("launch.bat");
+                Files.writeString(script, batchScript(workingDir, commandLine),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                // cmd.exe 单条命令行上限 8191 字符：命令太长时明确提示，别让人猜为什么点了没反应
+                String note = commandLine.length() > 8000
+                        ? "（命令较长，超过 cmd 的 8191 字符上限时可能启动失败）" : "";
+                Platform.runLater(() -> versionSettings.setActionHint(
+                        "已导出启动脚本：" + script + note));
+            } catch (Throwable t) {
+                String message = t.getMessage();
+                if (message == null || message.isBlank()) {
+                    message = t.getClass().getSimpleName();
+                }
+                String reason = message;
+                Platform.runLater(() -> versionSettings.setActionHint("导出失败：" + reason));
+            }
+        }, "npl-export-launch-script");
+        writer.setDaemon(true);
+        writer.start();
+    }
+
+    /**
+     * launch.bat 内容：切到游戏目录 → 完整启动命令 → pause。
+     *
+     * <p>文件按 UTF-8 写，所以第二行先 {@code chcp 65001}：中文路径（例如本工作区
+     * {@code D:\MC启动器开发}）在系统默认代码页（936）下会被 cmd 读成乱码。</p>
+     */
+    private static String batchScript(Path workingDir, String commandLine) {
+        return "@echo off\r\n"
+                + "chcp 65001 >nul\r\n"
+                + "cd /d \"" + workingDir + "\"\r\n"
+                + commandLine + "\r\n"
+                + "pause\r\n";
     }
 
     // ===== 版本数据 =====
@@ -742,6 +828,8 @@ public final class AppShell extends StackPane {
         boolean busy = account.isBusy() || launchBar.isBusy();
         busyAll.set(busy);
         settings.setGameDirSwitchEnabled(!busy);
+        // 版本设置页里会写版本文件的入口（补全文件 / 导出启动脚本）跟着一起禁用
+        versionSettings.setBusy(busy);
         updateBottomBar();
     }
 

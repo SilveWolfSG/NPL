@@ -476,4 +476,49 @@ public final class LaunchBuilder {
         pb.inheritIO();
         return pb.start();
     }
+
+    // ===== 导出启动脚本：argv → 一行 Windows 命令行 =====
+
+    /**
+     * 把 {@link #buildCommand} 出来的 argv 拼成一条可直接写进 {@code .bat} 的命令行。
+     *
+     * <p>含空格 / cmd 特殊字符的参数一律加引号；参数内部的 {@code "} 转成 {@code \"}
+     * ——这既是 cmd 能原样透传的写法，也正好是 java.exe 在 Windows 上解析参数的规则。</p>
+     */
+    public static String toWindowsCommandLine(List<String> command) {
+        StringBuilder sb = new StringBuilder();
+        if (command == null) {
+            return "";
+        }
+        for (String arg : command) {
+            if (arg == null) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(quoteWindowsArg(arg));
+        }
+        return sb.toString();
+    }
+
+    private static String quoteWindowsArg(String arg) {
+        if (arg.isEmpty()) {
+            return "\"\"";
+        }
+        boolean needsQuote = false;
+        for (int i = 0; i < arg.length(); i++) {
+            char c = arg.charAt(i);
+            if (c == ' ' || c == '\t' || c == '"' || c == '&' || c == '|'
+                    || c == '<' || c == '>' || c == '^' || c == '(' || c == ')'
+                    || c == ';') {
+                needsQuote = true;
+                break;
+            }
+        }
+        if (!needsQuote) {
+            return arg;
+        }
+        return "\"" + arg.replace("\"", "\\\"") + "\"";
+    }
 }

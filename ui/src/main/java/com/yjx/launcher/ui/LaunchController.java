@@ -234,6 +234,87 @@ public final class LaunchController implements AutoCloseable {
         return busy.get();
     }
 
+    // ===== 导出启动脚本（只组装命令，不启动进程） =====
+
+    /** 该版本实际作为游戏目录的路径（版本隔离下是 {@code versions/<id>}）。 */
+    public Path versionGameDir(String versionId) {
+        LauncherService svc = service;
+        try {
+            return svc == null ? gameDir : svc.gameDirOf(versionId);
+        } catch (RuntimeException e) {
+            return gameDir;
+        }
+    }
+
+    /**
+     * 只组装该版本的<b>完整启动命令行</b>，不启动游戏（「导出启动脚本」用）。
+     *
+     * <p>解析路径与真实启动完全一致（{@link LauncherService#buildInstalledCommand}）：
+     * 读版本 JSON / 合并 inheritsFrom / resolve 依赖 / 定位 client jar / 挑 JRE 并回填
+     * java 路径与大版本，再交给 {@code LaunchBuilder.buildCommand}；账号用当前身份
+     * （登录了正版用本地保存的正版令牌，否则用离线身份）。</p>
+     *
+     * <p><b>同步阻塞</b>：会扫本机 JRE，且本机缺 Java 时可能触发自动下载，
+     * 所以 UI 请放到后台线程调用。</p>
+     *
+     * @return 已按 Windows 规则加好引号的命令行，可直接写进 .bat
+     */
+    public String buildLaunchCommandLine(String versionId) throws Exception {
+        LauncherService svc = service;
+        if (svc == null) {
+            throw new IOException("启动器还没准备好，稍后再试");
+        }
+        List<String> command = svc.buildInstalledCommand(versionId, currentAccountQuietly(),
+                launchOptions(versionId));
+        return LaunchBuilder.toWindowsCommandLine(command);
+    }
+
+    /**
+     * 当前账号：登录了正版就用本地保存的令牌（<b>不联网续期</b>，导出脚本只快照一次），
+     * 否则用离线身份（{@code AccountInfo.offline(username)}）。
+     */
+    private AccountInfo currentAccountQuietly() {
+        LauncherService svc = service;
+        try {
+            AccountInfo saved = svc == null ? null : svc.savedAccount();
+            if (saved != null && saved.isMicrosoft()) {
+                return saved;
+            }
+        } catch (Throwable ignored) {
+            // 读不到账号文件就按离线处理
+        }
+        return AccountInfo.offline(username);
+    }
+
+    /**
+     * 查某个 Mod 在 Modrinth 上的最新可用版本号（按本版本的 MC 版本 + 加载器过滤）。
+     *
+     * <p>同步阻塞（一次 HTTP），UI 放到自己的后台线程并发调用；任何失败
+     * （Modrinth 未收录 / 网络不通 / 没有匹配版本）都返回 null，界面显示「无法检测」。</p>
+     */
+    public String latestModVersion(String modId, String mcVersion, Set<LoaderType> loaders) {
+        if (modId == null || modId.isBlank()) {
+            return null;
+        }
+        LauncherService svc = service;
+        if (svc == null) {
+            return null;
+        }
+        try {
+            List<com.yjx.launcher.mod.ModrinthClient.ModVersion> versions =
+                    svc.modrinth().versions(modId, mcVersion, loaders);
+            if (versions == null || versions.isEmpty()) {
+                return null;
+            }
+            // Modrinth 的 /project/{id}/version 按发布时间倒序，第一条就是最新
+            String number = versions.get(0).versionNumber();
+            return number == null || number.isBlank() ? null : number.strip();
+        } catch (Throwable t) {
+            // 查不到只影响「可更新」筛选的显示，不影响 Mod 管理本身
+            return null;
+        }
+    }
+
     /**
      * 切换游戏目录：重建 {@link LauncherService}（所有 root 相关的行为随之改变），
      * 并递增 generation 让切换前发出的异步加载回调失效。必须在 JavaFX 线程调用。
