@@ -297,7 +297,7 @@ public final class SkinApplier {
             if (optionsFile.getParent() != null) {
                 Files.createDirectories(optionsFile.getParent());
             }
-            Files.write(optionsFile, lines, StandardCharsets.UTF_8);
+            com.yjx.launcher.util.AtomicFile.writeString(optionsFile, String.join("\n", lines) + "\n");
             return SkinResult.success("已写入 options.txt 的 resourcePacks", optionsFile);
         } catch (IOException e) {
             return SkinResult.failure(e.getMessage());
@@ -449,7 +449,7 @@ public final class SkinApplier {
         }
 
         Files.createDirectories(configFile.getParent());
-        Files.writeString(configFile, GSON.toJson(root), StandardCharsets.UTF_8);
+        com.yjx.launcher.util.AtomicFile.writeString(configFile, GSON.toJson(root));
     }
 
     // ===== 版本判定 =====

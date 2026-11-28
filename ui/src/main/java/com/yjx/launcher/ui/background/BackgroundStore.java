@@ -121,9 +121,7 @@ public final class BackgroundStore {
         }
         Path config = configPath();
         try {
-            Files.createDirectories(config.getParent());
-            Files.writeString(config, String.join("\n", lines) + "\n", StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            com.yjx.launcher.util.AtomicFile.writeString(config, String.join("\n", lines) + "\n");
         } catch (IOException | RuntimeException ignored) {
             // 配置写不进去时只影响下次启动，界面继续用当前背景
         }
@@ -209,8 +207,7 @@ public final class BackgroundStore {
                 Files.deleteIfExists(config);
                 return;
             }
-            Files.writeString(config, String.join("\n", kept) + "\n", StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            com.yjx.launcher.util.AtomicFile.writeString(config, String.join("\n", kept) + "\n");
         } catch (IOException | RuntimeException ignored) {
             // 删不掉就留着，不影响本次会话
         }

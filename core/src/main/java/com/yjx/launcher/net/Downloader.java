@@ -159,29 +159,24 @@ public final class Downloader implements AutoCloseable {
      * <p>首选 URL（自动模式下是镜像）三次都失败后，如果 Task 带了不同的
      * {@code fallbackUrl}（官方地址），换官方再下两次——这就是「镜像失败自动回退官方」。
      * 用户取消抛的是 InterruptedException，不在这里捕获，所以取消不会被当成「源失败」。</p>
+     *
+     * <p>候选源按 {@link DownloadSource#orderCandidates} 排序：失败过的源冷却 15 秒排后面，
+     * 响应慢的源也排后面（学习式多源选择）。</p>
      */
     private void fetch(Task t) throws IOException, InterruptedException {
         IOException last = null;
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            try {
-                fetchOnce(t, t.url());
-                return;
-            } catch (IOException e) {
-                last = e;
-                if (attempt < 3) {
-                    Thread.sleep(800L * attempt);
-                }
-            }
-        }
-        String fallback = t.fallbackUrl();
-        if (fallback != null && !fallback.isBlank() && !fallback.equals(t.url())) {
-            for (int attempt = 1; attempt <= 2; attempt++) {
+        for (String candidate : DownloadSource.orderCandidates(t.url(), t.fallbackUrl())) {
+            // 首选 URL 三次重试，回退 URL 两次——与以前的语义一致
+            int attempts = candidate.equals(t.url()) ? 3 : 2;
+            for (int attempt = 1; attempt <= attempts; attempt++) {
                 try {
-                    fetchOnce(t, fallback);
+                    long headMs = fetchOnce(t, candidate);
+                    DownloadSource.recordSourceSuccess(candidate, headMs);
                     return;
                 } catch (IOException e) {
                     last = e;
-                    if (attempt < 2) {
+                    DownloadSource.recordSourceFailure(candidate);
+                    if (attempt < attempts) {
                         Thread.sleep(800L * attempt);
                     }
                 }
@@ -190,7 +185,8 @@ public final class Downloader implements AutoCloseable {
         throw last == null ? new IOException("download failed: " + t.url()) : last;
     }
 
-    private void fetchOnce(Task t, String url) throws IOException, InterruptedException {
+    /** 单个 URL 的一次下载尝试；成功返回「从发起到拿到响应头」的耗时（毫秒），用于源性能学习。 */
+    private long fetchOnce(Task t, String url) throws IOException, InterruptedException {
         if (cancelled) {
             throw new InterruptedException("下载已取消");
         }
@@ -210,11 +206,13 @@ public final class Downloader implements AutoCloseable {
         // IllegalArgumentException —— 它不是 IOException，不在这里转成 IOException 的话，
         // fetch() 的「重试 3 次 + 官方回退」全都接不住，整个安装会被一个未检查异常直接中断。
         HttpResponse<InputStream> resp;
+        long started = System.nanoTime();
         try {
             resp = http.raw().send(req, HttpResponse.BodyHandlers.ofInputStream());
         } catch (RuntimeException e) {
             throw new IOException("请求失败: " + url + " (" + e + ")", e);
         }
+        long headMs = Math.max(1, (System.nanoTime() - started) / 1_000_000);
         if (resp.statusCode() / 100 != 2) {
             // ofInputStream 的 body 是一条活着的连接：非 2xx 分支也必须关掉，
             // 否则每个 404/403 资源 ×3 次重试都会漏一条连接，最终把连接池耗光
@@ -252,6 +250,7 @@ public final class Downloader implements AutoCloseable {
             }
         }
         Files.move(part, t.target(), StandardCopyOption.REPLACE_EXISTING);
+        return headMs;
     }
 
     public static String sha1Of(Path file) throws IOException {

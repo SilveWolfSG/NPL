@@ -275,7 +275,7 @@ public final class Installer implements AutoCloseable {
         checkCancelled();
         Path versionJsonPath = paths.versionJson(versionId);
         Files.createDirectories(versionJsonPath.getParent());
-        Files.writeString(versionJsonPath, source.gson().toJson(json), StandardCharsets.UTF_8);
+        com.yjx.launcher.util.AtomicFile.writeString(versionJsonPath, source.gson().toJson(json));
 
         cb.onStage("done", "安装完成");
         return new Installed(versionId, json, clientJar, classpath, nativesDir, assetCount, downloaded);

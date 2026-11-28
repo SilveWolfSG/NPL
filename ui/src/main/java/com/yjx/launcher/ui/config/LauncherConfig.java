@@ -101,8 +101,8 @@ public final class LauncherConfig {
         try {
             Path config = configPath();
             Files.createDirectories(config.getParent());
-            Files.writeString(config, String.join("\n", lines) + "\n", StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            // 原子写：避免写到一半断电/杀进程把 launcher.properties 写坏
+            com.yjx.launcher.util.AtomicFile.writeString(config, String.join("\n", lines) + "\n");
         } catch (IOException | RuntimeException ignored) {
             // 写不进去时本次会话照常工作，只是下次启动会丢
         }

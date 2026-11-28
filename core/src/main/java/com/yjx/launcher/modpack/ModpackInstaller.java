@@ -164,8 +164,7 @@ public final class ModpackInstaller {
         json.addProperty("type", "release");
         json.addProperty("time", Instant.now().toString());
         Path target = service.paths().versionJson(packId);
-        Files.createDirectories(target.getParent());
-        Files.writeString(target, gson.toJson(json), StandardCharsets.UTF_8);
+        com.yjx.launcher.util.AtomicFile.writeString(target, gson.toJson(json));
     }
 
     /**

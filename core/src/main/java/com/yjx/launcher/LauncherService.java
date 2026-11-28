@@ -217,7 +217,7 @@ public final class LauncherService implements AutoCloseable {
                 obj.addProperty("jar", target);
             }
             String pretty = new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(obj);
-            Files.writeString(newJson, pretty, StandardCharsets.UTF_8);
+            com.yjx.launcher.util.AtomicFile.writeString(newJson, pretty);
             Files.deleteIfExists(oldJson);
         }
         // 版本 jar 跟 id 同名
@@ -251,7 +251,7 @@ public final class LauncherService implements AutoCloseable {
         if (bytes == null || bytes.length < 1024) {
             throw new IOException("OptiFine 安装器下载失败（响应为空）");
         }
-        Files.write(target, bytes);
+        com.yjx.launcher.util.AtomicFile.write(target, bytes);
         return target;
     }
 
@@ -291,7 +291,7 @@ public final class LauncherService implements AutoCloseable {
         // 加载器 profile 必须先落盘（installLocal 是从本地读 JSON 的），
         // 但下载失败/取消时要把这个刚写的 JSON 删掉：否则版本目录存在 → isInstalled 为 true，
         // 界面显示「已安装」，而加载器依赖/客户端 jar 其实没下完。
-        Files.writeString(jsonPath, source.gson().toJson(child), java.nio.charset.StandardCharsets.UTF_8);
+        com.yjx.launcher.util.AtomicFile.writeString(jsonPath, source.gson().toJson(child));
 
         try (Installer installer = new Installer(paths)) {
             // 登记当前安装器，否则加载器安装阶段的「取消」通知不到它

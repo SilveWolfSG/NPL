@@ -721,7 +721,7 @@ public final class ForgeInstaller implements AutoCloseable {
                   "version": 3
                 }
                 """;
-        Files.writeString(profiles, minimal, StandardCharsets.UTF_8);
+        com.yjx.launcher.util.AtomicFile.writeString(profiles, minimal);
         System.out.println("[forge-installer] 已补 launcher_profiles.json（installer 要求）: " + profiles);
     }
 

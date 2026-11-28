@@ -421,7 +421,7 @@ public final class VersionSettingsPage extends VBox {
             if (text.isEmpty()) {
                 Files.deleteIfExists(file);
             } else {
-                Files.writeString(file, text);
+                com.yjx.launcher.util.AtomicFile.writeString(file, text);
             }
             descriptionValue.setText(text.isEmpty() ? "（无）" : text);
             hideActionBox();

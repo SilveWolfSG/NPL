@@ -322,4 +322,93 @@ public final class DownloadSource {
         }
         return stripTrailingSlash(out);
     }
+
+    // ===== 源性能学习（多源排序） =====
+    // 思路参考 KAMUCL 的 DownloadSourcePool：每次下载记录「首字节耗时」，用 EWMA 平滑预测，
+    // 失败过的源冷却一段时间排到末尾。这样镜像慢/挂的时候，下一个请求会提前选官方源，
+    // 而不是每次都先撞一遍镜像再回退。
+
+    /** 每个源 host 的统计。 */
+    private static final class SourceStat {
+        /** 平滑后的响应耗时（毫秒）；-1 表示还没采样过。 */
+        volatile double ewmaMs = -1;
+        /** 冷却截止时间（毫秒时间戳），失败后 15 秒内排到候选末尾。 */
+        volatile long cooldownUntil;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, SourceStat> SOURCE_STATS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String sourceKey(String url) {
+        try {
+            String host = URI.create(url).getHost();
+            return host == null ? url : host.toLowerCase(Locale.ROOT);
+        } catch (RuntimeException e) {
+            return url;
+        }
+    }
+
+    /** 记录一次成功（首字节耗时毫秒），EWMA 权重 0.7 旧值 + 0.3 新值。 */
+    public static void recordSourceSuccess(String url, long headMs) {
+        if (url == null) {
+            return;
+        }
+        SourceStat stat = SOURCE_STATS.computeIfAbsent(sourceKey(url), key -> new SourceStat());
+        synchronized (stat) {
+            if (stat.ewmaMs < 0) {
+                stat.ewmaMs = headMs;
+            } else {
+                stat.ewmaMs = stat.ewmaMs * 0.7 + headMs * 0.3;
+            }
+            stat.cooldownUntil = 0;
+        }
+    }
+
+    /** 记录一次失败：该源冷却 15 秒（期间排到候选末尾）。 */
+    public static void recordSourceFailure(String url) {
+        if (url == null) {
+            return;
+        }
+        SourceStat stat = SOURCE_STATS.computeIfAbsent(sourceKey(url), key -> new SourceStat());
+        stat.cooldownUntil = System.currentTimeMillis() + 15_000L;
+    }
+
+    /**
+     * 把「首选地址 + 回退地址」按源性能排序。
+     *
+     * <p>冷却中的源排最后；有采样值的按快慢排；没采样过的源保持传入顺序（默认镜像优先）。
+     * 排序是稳定的：相同分数时保持原顺序。</p>
+     */
+    public static List<String> orderCandidates(String preferred, String fallback) {
+        List<String> out = new ArrayList<>(2);
+        if (preferred != null && !preferred.isBlank()) {
+            out.add(preferred);
+        }
+        if (fallback != null && !fallback.isBlank() && !fallback.equals(preferred)) {
+            out.add(fallback);
+        }
+        if (out.size() < 2) {
+            return out;
+        }
+        long now = System.currentTimeMillis();
+        List<String> sorted = new ArrayList<>(out);
+        sorted.sort((a, b) -> {
+            double sa = scoreOf(a, now);
+            double sb = scoreOf(b, now);
+            int cmp = Double.compare(sa, sb);
+            return cmp != 0 ? cmp : Integer.compare(out.indexOf(a), out.indexOf(b));
+        });
+        return sorted;
+    }
+
+    private static double scoreOf(String url, long now) {
+        SourceStat stat = SOURCE_STATS.get(sourceKey(url));
+        if (stat == null) {
+            return -1; // 没采样过：保持原顺序（负数排最前，稳定排序保证镜像在前）
+        }
+        if (stat.cooldownUntil > now) {
+            return 1e12; // 冷却中：排最后
+        }
+        return stat.ewmaMs < 0 ? -1 : stat.ewmaMs;
+    }
 }

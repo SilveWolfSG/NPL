@@ -65,11 +65,8 @@ public final class AccountStore {
         }
         Path p = storePath();
         try {
-            Files.createDirectories(p.getParent());
-            Path tmp = p.resolveSibling("account.json.tmp");
-            Files.writeString(tmp, GSON.toJson(account), StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-            Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
+            // 原子写：临时文件 + fsync + 原子改名，写一半断电也不会把账号文件写坏
+            com.yjx.launcher.util.AtomicFile.writeString(p, GSON.toJson(account));
         } catch (IOException | RuntimeException ignored) {
             // 写不进去只影响下次自动登录
         }

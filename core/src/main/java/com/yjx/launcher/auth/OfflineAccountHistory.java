@@ -158,12 +158,8 @@ public final class OfflineAccountHistory {
     private static void write(List<OfflineAccount> entries) {
         Path path = storePath();
         try {
-            Files.createDirectories(path.getParent());
-            Path tmp = path.resolveSibling(FILE_NAME + ".tmp");
-            Files.writeString(tmp, GSON.toJson(new Store(entries)), StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-                    StandardOpenOption.WRITE);
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            // 原子写：临时文件 + fsync + 原子改名，避免写一半把历史文件写坏
+            com.yjx.launcher.util.AtomicFile.writeString(path, GSON.toJson(new Store(entries)));
         } catch (IOException | RuntimeException ignored) {
             // 写不进去只影响下次启动能看到的历史，当前会话照常工作
         }
