@@ -54,6 +54,9 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private final java.util.Map<String, javafx.scene.image.Image> avatarCache = new java.util.HashMap<>();
     private String accountUuid;
     private boolean microsoft;
+    /** 游戏目录来源：离线头像要从本机版本 jar 里提取默认皮肤。 */
+    private java.util.function.Supplier<java.nio.file.Path> gameDirSupplier;
+    private javafx.scene.image.Image defaultAvatarImage;
     private String accountName = "Player";
     private final Label gameDir = new Label();
     private final Label hint = new Label("点「正版登录」用微软账号登录（设备码流程）· 外置认证将在后续版本接入");
@@ -410,12 +413,10 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         tag.getStyleClass().add(activeClass);
     }
 
-    /** 刷新头像：正版查皮肤（异步），离线用首字母。 */
+    /** 刷新头像：正版查皮肤（异步），离线 / 查不到用默认皮肤头（本机版本 jar 提取）。 */
     private void refreshAvatar() {
         if (!microsoft || accountUuid == null || accountUuid.isBlank()) {
-            avatarImage.setVisible(false);
-            avatarImage.setManaged(false);
-            avatarInitial.setVisible(true);
+            showDefaultAvatar();
             return;
         }
         javafx.scene.image.Image cached = avatarCache.get(accountUuid);
@@ -431,15 +432,32 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
                     avatarCache.put(uuid, image);
                     showAvatar(image);
                 } else {
-                    // 查不到皮肤（离线缓存/接口失败）：保留首字母
-                    avatarImage.setVisible(false);
-                    avatarImage.setManaged(false);
-                    avatarInitial.setVisible(true);
+                    // 查不到皮肤（离线缓存/接口失败）：用默认皮肤头
+                    showDefaultAvatar();
                 }
             });
         }, "avatar-skin");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /** 离线 / 无皮肤：显示默认皮肤头（从本机版本 jar 提取），拿不到才退回首字母。 */
+    private void showDefaultAvatar() {
+        if (defaultAvatarImage == null && gameDirSupplier != null) {
+            defaultAvatarImage = SkinAvatar.loadDefault(gameDirSupplier.get());
+        }
+        if (defaultAvatarImage != null) {
+            showAvatar(defaultAvatarImage);
+        } else {
+            avatarImage.setVisible(false);
+            avatarImage.setManaged(false);
+            avatarInitial.setVisible(true);
+        }
+    }
+
+    /** 设置游戏目录来源（离线头像取默认皮肤用）。 */
+    public void setGameDirSupplier(java.util.function.Supplier<java.nio.file.Path> supplier) {
+        this.gameDirSupplier = supplier;
     }
 
     private void showAvatar(javafx.scene.image.Image image) {

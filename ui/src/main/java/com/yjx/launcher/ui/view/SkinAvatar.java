@@ -56,4 +56,56 @@ public final class SkinAvatar {
         }
         return out;
     }
+
+    /** 默认皮肤头像缓存（从已安装版本 jar 里提取的史蒂夫头）。 */
+    private static Image defaultHead;
+
+    /** 离线头像：从已安装版本的 client jar 里提取默认皮肤（史蒂夫）并裁头；失败返回 null。 */
+    public static Image loadDefault(java.nio.file.Path gameDir) {
+        if (defaultHead != null) {
+            return defaultHead;
+        }
+        if (gameDir == null) {
+            return null;
+        }
+        java.nio.file.Path versions = gameDir.resolve("versions");
+        if (!java.nio.file.Files.isDirectory(versions)) {
+            return null;
+        }
+        try (var dirs = java.nio.file.Files.list(versions)) {
+            for (java.nio.file.Path dir : dirs.filter(java.nio.file.Files::isDirectory).toList()) {
+                try (var files = java.nio.file.Files.list(dir)) {
+                    for (java.nio.file.Path jar : files
+                            .filter(path -> path.toString().endsWith(".jar")).toList()) {
+                        Image head = defaultHeadFromJar(jar);
+                        if (head != null) {
+                            defaultHead = head;
+                            return head;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 没有可用的 jar 就返回 null，界面退回首字母
+        }
+        return null;
+    }
+
+    private static Image defaultHeadFromJar(java.nio.file.Path jar) {
+        try (var zip = new java.util.zip.ZipFile(jar.toFile())) {
+            for (String name : new String[]{
+                    "assets/minecraft/textures/entity/player/wide/steve.png",
+                    "assets/minecraft/textures/entity/steve.png"}) {
+                var entry = zip.getEntry(name);
+                if (entry != null) {
+                    try (var in = zip.getInputStream(entry)) {
+                        return cropHead(new Image(new ByteArrayInputStream(in.readAllBytes())));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 不是有效 jar / 没有默认皮肤
+        }
+        return null;
+    }
 }

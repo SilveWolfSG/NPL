@@ -337,6 +337,7 @@ public final class AppShell extends StackPane {
         controller.setOnGameExited(this::onGameExited);
 
         account.setGameDir(controller.gameDir().toString());
+        account.setGameDirSupplier(() -> controller.gameDir());
         settings.setGameDir(controller.gameDir().toString());
         settings.setMemoryMb(controller.memoryMb());
 
@@ -1426,6 +1427,7 @@ public final class AppShell extends StackPane {
         LauncherConfig.saveGameDir(normalized);
         controller.switchGameDir(normalized);
         account.setGameDir(controller.gameDir().toString());
+        account.setGameDirSupplier(() -> controller.gameDir());
         settings.setGameDir(controller.gameDir().toString());
 
         installed = List.of();
