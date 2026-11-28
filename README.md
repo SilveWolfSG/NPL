@@ -156,3 +156,7 @@ NPL/
 ## 免责声明
 
 仅供个人学习自用。Minecraft 为 Mojang / Microsoft 商标，本项目与其无关联，不包含任何游戏资源文件。请支持正版。
+
+## 许可证
+
+[GNU GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html)。修改、分发需保留同样的开源许可（见 [LICENSE](LICENSE)）。
