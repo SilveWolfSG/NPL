@@ -140,7 +140,8 @@ public final class ModpackInstaller {
             }
             if (!tasks.isEmpty()) {
                 cb.onStage("files", "下载 " + tasks.size() + " 个整合包文件");
-                try (Downloader downloader = new Downloader(new Http(), 4)) {
+                // 整合包的 files 通常几十到几百个，8 线程足够；16 线程让大包更快
+                try (Downloader downloader = new Downloader(new Http(), 16)) {
                     downloader.downloadAll(tasks, cb::onProgress);
                 }
             }
