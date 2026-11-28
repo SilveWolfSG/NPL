@@ -230,7 +230,10 @@ public final class VanillaDownloadPane extends StackPane {
         if (pendingOptiFine != null) {
             // OptiFine 走官方安装器：下载并拉起 GUI，用户点 Install
             launchBar.begin("正在下载 OptiFine 安装器 " + pendingOptiFine.displayVersion() + " …");
-            controller.startOptiFineInstaller(pendingOptiFine, launchBar, null, null);
+            boolean started = controller.startOptiFineInstaller(pendingOptiFine, launchBar, null, null);
+            if (!started) {
+                launchBar.showFinished("上一个任务还没结束，请稍候再试", false);
+            }
             return;
         }
         if (pendingType == null) {

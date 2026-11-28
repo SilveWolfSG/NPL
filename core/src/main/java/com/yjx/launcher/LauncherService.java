@@ -294,16 +294,19 @@ public final class LauncherService implements AutoCloseable {
                     java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private static InstalledVersion parseInstalled(String id) {
+        // 重复安装时启动器会加 " (1)" 之类的后缀，解析前先剥掉，避免污染版本号
+        String base = id.replaceAll("\\s*\\(\\d+\\)$", "");
         // 本启动器自己的格式：1.20.1-fabric-0.15.11
         for (LoaderType t : LoaderType.values()) {
             String marker = "-" + t.idPrefix() + "-";
-            int idx = id.indexOf(marker);
+            int idx = base.indexOf(marker);
             if (idx > 0) {
-                return new InstalledVersion(id, id.substring(0, idx), t, id.substring(idx + marker.length()));
+                return new InstalledVersion(id, base.substring(0, idx), t,
+                        base.substring(idx + marker.length()));
             }
         }
         // 其他启动器常见的格式：1.20.1-Fabric 0.15.11
-        var m = PCL_STYLE_ID.matcher(id);
+        var m = PCL_STYLE_ID.matcher(base);
         if (m.matches()) {
             String loaderName = m.group(2);
             LoaderType type = null;

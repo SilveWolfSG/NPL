@@ -638,10 +638,18 @@ public final class VersionSettingsPage extends VBox {
                 // 以当前控件值（含全局继承值）为起点落一份完整快照
                 VersionSettings.save(version == null ? null : version.id(), currentOptions());
             } else {
-                // 取消勾选 = 删除快照，回到跟随全局
+                // 取消勾选 = 删除快照，回到跟随全局。
+                // 注意：这里不能再走 refreshOptions()——它发现无快照会自动补一份，
+                // 导致「取消勾选」看起来无效。
                 VersionSettings.clear(version == null ? null : version.id());
-                refreshOptions();
+                syncingOptions = true;
+                try {
+                    applyOptions(LaunchSettings.load(), false);
+                } finally {
+                    syncingOptions = false;
+                }
             }
+            updateOptionsHint();
             notifyOptionsChanged();
         });
 
@@ -1160,26 +1168,30 @@ public final class VersionSettingsPage extends VBox {
                 VersionSettings.save(id, effective);
                 overridden = true;
             }
-            overrideCheck.setSelected(overridden);
-
-            ramAuto.setSelected(effective.ramMode() == LaunchSettings.RamMode.AUTO);
-            ramCustom.setSelected(effective.ramMode() != LaunchSettings.RamMode.AUTO);
-            memoryField.setText(String.valueOf(effective.memoryMb()));
-            gcModeBox.setValue(effective.gcMode());
-            jvmArgsArea.setText(effective.jvmArgs() == null ? "" : effective.jvmArgs());
-            gameArgsField.setText(effective.gameArgs() == null ? "" : effective.gameArgs());
-            windowTypeBox.setValue(effective.windowType());
-            windowWidthField.setText(String.valueOf(effective.windowWidth()));
-            windowHeightField.setText(String.valueOf(effective.windowHeight()));
-            gpuCheck.setSelected(effective.highPerformanceGpu());
-            priorityBox.setValue(effective.processPriority());
-            setOptionsEnabled(overridden);
-            refreshMemoryHint();
-            refreshWindowControls();
+            applyOptions(effective, overridden);
         } finally {
             syncingOptions = false;
         }
         updateOptionsHint();
+    }
+
+    /** 把设置值套到控件上（不落盘、不自动开快照）。 */
+    private void applyOptions(LaunchSettings.Values effective, boolean overridden) {
+        overrideCheck.setSelected(overridden);
+        ramAuto.setSelected(effective.ramMode() == LaunchSettings.RamMode.AUTO);
+        ramCustom.setSelected(effective.ramMode() != LaunchSettings.RamMode.AUTO);
+        memoryField.setText(String.valueOf(effective.memoryMb()));
+        gcModeBox.setValue(effective.gcMode());
+        jvmArgsArea.setText(effective.jvmArgs() == null ? "" : effective.jvmArgs());
+        gameArgsField.setText(effective.gameArgs() == null ? "" : effective.gameArgs());
+        windowTypeBox.setValue(effective.windowType());
+        windowWidthField.setText(String.valueOf(effective.windowWidth()));
+        windowHeightField.setText(String.valueOf(effective.windowHeight()));
+        gpuCheck.setSelected(effective.highPerformanceGpu());
+        priorityBox.setValue(effective.processPriority());
+        setOptionsEnabled(overridden);
+        refreshMemoryHint();
+        refreshWindowControls();
     }
 
     private LaunchSettings.Values currentOptions() {

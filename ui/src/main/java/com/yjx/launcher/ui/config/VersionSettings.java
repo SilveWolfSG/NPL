@@ -172,7 +172,9 @@ public final class VersionSettings {
         List<String> lines = new ArrayList<>();
         lines.add("# NullPointer 版本级启动设置（UTF-8）：版本 " + versionId);
         for (Map.Entry<String, String> e : map.entrySet()) {
-            if (e.getValue() != null && !e.getValue().isBlank()) {
+            // 空值也写（key=）：JVM / 游戏参数清空后要能覆盖全局值，
+            // 跳过空值会让「清空参数」回填全局值（已被测试发现）
+            if (e.getValue() != null) {
                 lines.add(e.getKey() + "=" + e.getValue());
             }
         }

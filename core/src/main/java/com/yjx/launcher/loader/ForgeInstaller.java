@@ -26,7 +26,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -83,6 +88,8 @@ public final class ForgeInstaller implements AutoCloseable {
 
     /** installer 要联网下 libraries，机器慢时也给足时间（用户允许 5-10 分钟）。 */
     private static final long TIMEOUT_MINUTES = 10;
+    /** 预下载依赖的时间上限；超时就交给 installer 自己继续。 */
+    private static final long PRESEED_TIMEOUT_MINUTES = 5;
     /** 小于这个字节数的「installer」必然是错误页 / 半截文件，不是 jar。 */
     private static final long MIN_INSTALLER_BYTES = 100L * 1024L;
 
@@ -285,17 +292,38 @@ public final class ForgeInstaller implements AutoCloseable {
         checkCancelled();
         Downloader dl = new Downloader(http, 8);
         activeDownloader = dl;
+        // Downloader 的 body 读取没有超时（网络卡住会永久挂起，见 MEMORY.md），
+        // 所以这里用线程 + 超时兜底：预下载超时就放弃，让 installer 自己上，
+        // 不能因为预下载把整个安装卡死。
+        ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "npl-preseed");
+            t.setDaemon(true);
+            return t;
+        });
         try {
-            dl.downloadAll(tasks, (done, total, current) ->
-                    stage(cb, "loader", "预下载 installer 依赖 " + done + "/" + total));
+            Future<?> future = worker.submit(() -> dl.downloadAll(tasks, (done, total, current) ->
+                    stage(cb, "loader", "预下载 installer 依赖 " + done + "/" + total)));
+            future.get(PRESEED_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+        } catch (TimeoutException e) {
+            dl.cancel();
+            System.err.println("[forge-installer] 预下载超过 " + PRESEED_TIMEOUT_MINUTES
+                    + " 分钟，放弃剩余部分，交给 installer");
+            deletePartFiles(tasks);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                throw new IOException("加载器安装已取消", cause);
+            }
+            // 少数库下不下来不算致命：installer 会自己再试一遍（它也认镜像）
+            System.err.println("[forge-installer] 预下载部分依赖失败，交给 installer 重试: " + cause);
+            deletePartFiles(tasks);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            dl.cancel();
             throw new IOException("加载器安装已取消", e);
-        } catch (Exception e) {
-            // 少数库下不下来不算致命：installer 会自己再试一遍（它也认镜像）
-            System.err.println("[forge-installer] 预下载部分依赖失败，交给 installer 重试: " + e.getMessage());
-            deletePartFiles(tasks);
         } finally {
+            worker.shutdownNow();
             activeDownloader = null;
             dl.close();
         }

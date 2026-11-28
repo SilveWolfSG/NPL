@@ -216,6 +216,8 @@ final class LoaderRow extends VBox {
         chosenVersion = null;
         collapse();
         resetStatus();
+        // 清掉列表选中项：否则「取消后点回同一版本」不触发选中变化，看起来点不动
+        list.getSelectionModel().clearSelection();
     }    /** 选中推荐版本（测试脚本用；等价于用户点列表里标着「推荐」的那条）。 */
     boolean selectRecommended() {
         if (versions.isEmpty()) {

@@ -36,6 +36,10 @@ public final class LoaderService {
 
     private static final String FORGE_PROMOTIONS =
             "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json";
+    // NeoForge 的 maven 官方源在部分网络下直接连不上（实测 maven.neoforged.net 443 连不上），
+    // BMCLAPI 的 /maven 镜像有同一份 metadata，优先用它，官方做兜底
+    private static final String NEOFORGE_METADATA_BMCL =
+            "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml";
     private static final String NEOFORGE_METADATA =
             "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
 
@@ -114,7 +118,7 @@ public final class LoaderService {
 
     /** NeoForge：maven metadata 版本形如 21.1.209，按 MC 的 minor.patch 前缀过滤。 */
     private List<LoaderVersion> listNeoForge(String mcVersion) throws IOException {
-        String body = http.getString(NEOFORGE_METADATA);
+        String body = http.getStringFirst(NEOFORGE_METADATA_BMCL, NEOFORGE_METADATA);
         // 1.21.1 -> 21.1 ；1.20.4 -> 20.4
         String[] parts = mcVersion.split("\\.");
         if (parts.length < 2) {

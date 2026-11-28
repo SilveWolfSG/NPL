@@ -32,6 +32,7 @@ final class OptiFineRow extends VBox {
     private final Label chevron = new Label("›");
     private final VBox body = new VBox();
     private final ListView<OptiFineSource.Entry> list = new ListView<>();
+    private final HBox header;
     private final boolean[] populating = new boolean[1];
 
     private String mcVersion;
@@ -69,7 +70,7 @@ final class OptiFineRow extends VBox {
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox header = new HBox(12, texts, spacer, status, clearButton, chevron);
+        header = new HBox(12, texts, spacer, status, clearButton, chevron);
         header.getStyleClass().add("loader-header");
         header.setAlignment(Pos.CENTER_LEFT);
         header.setOnMouseClicked(e -> toggle());
@@ -168,6 +169,7 @@ final class OptiFineRow extends VBox {
         clearButton.setManaged(false);
         status.getStyleClass().setAll("loader-status", "loader-status-incompatible");
         status.setText("与 " + with + " 不兼容");
+        header.setDisable(true);
         setOpacity(0.55);
     }
 
@@ -176,6 +178,7 @@ final class OptiFineRow extends VBox {
             return;
         }
         incompatible = false;
+        header.setDisable(false);
         setOpacity(1.0);
         if (versions.isEmpty()) {
             markUnavailable();
@@ -237,6 +240,8 @@ final class OptiFineRow extends VBox {
         chosen = null;
         clearButton.setVisible(false);
         clearButton.setManaged(false);
+        // 清掉列表选中项：否则取消后点回同一版本不触发选中变化
+        list.getSelectionModel().clearSelection();
         if (versions.isEmpty()) {
             markUnavailable();
             return;
