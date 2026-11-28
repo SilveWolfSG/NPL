@@ -353,17 +353,41 @@ public final class LauncherConfig {
 
     /** Azure 公共客户端应用 ID；没配置返回 null。 */
     /**
-     * 内置默认 client_id（作者注册的 Azure 公共客户端应用，注册步骤见 README/设置页说明）。
+     * 内置默认 client_id（作者注册的 Azure 公共客户端应用）。
      *
      * <p>留空时要求用户自己在设置里填；填上之后就是「开箱即用」：别人下载启动器直接点正版登录
-     * 就能用，不需要各自注册。用户设置里填了非空值时优先用用户的值（便于调试/临时换应用）。</p>
+     * 就能用，不需要各自注册。</p>
+     *
+     * <p><b>注意：这个值不要写死进源码仓库</b>（会公开泄露）。打包脚本 build-exe.ps1 会在
+     * 「构建时」把 ID 注入到 classpath 资源 {@code com/yjx/launcher/ui/client-id.properties}，
+     * 源码里只保留空常量。解析顺序：设置里填的 → 构建注入的资源 → 这里的常量。</p>
      */
     public static final String DEFAULT_MICROSOFT_CLIENT_ID = "";
+
+    /** 读取构建时注入的 client_id（打包脚本生成，不存在于源码仓库）。 */
+    private static String clientIdFromBuild() {
+        try (java.io.InputStream in = LauncherConfig.class.getResourceAsStream(
+                "/com/yjx/launcher/ui/client-id.properties")) {
+            if (in == null) {
+                return null;
+            }
+            java.util.Properties properties = new java.util.Properties();
+            properties.load(in);
+            String value = properties.getProperty("clientId");
+            return value == null || value.isBlank() ? null : value.strip();
+        } catch (Exception e) {
+            return null;
+        }
+    }
 
     public static String microsoftClientId() {
         String value = readAll().get(KEY_MICROSOFT_CLIENT_ID);
         if (value != null && !value.isBlank()) {
             return value.strip();
+        }
+        String built = clientIdFromBuild();
+        if (built != null) {
+            return built;
         }
         return DEFAULT_MICROSOFT_CLIENT_ID.isBlank() ? null : DEFAULT_MICROSOFT_CLIENT_ID.strip();
     }
