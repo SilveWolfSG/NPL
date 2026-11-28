@@ -73,6 +73,9 @@ public final class VersionSettingsPage extends VBox {
     private final Label descriptionValue = new Label("（无）");
     private final Button editDescriptionButton = new Button("修改描述");
     private final Button favoriteButton = new Button("加入收藏");
+    // 版本图标（存 versions/<id>/icon.png）
+    private final javafx.scene.image.ImageView versionIconView = new javafx.scene.image.ImageView();
+    private final Button editIconButton = new Button("修改图标");
     // 版本管理（重命名 / 删除 / 导出启动脚本 / 补全文件）
     private final VBox versionActionBox = new VBox(8);
     private final Label versionActionHint = new Label();
@@ -230,6 +233,15 @@ public final class VersionSettingsPage extends VBox {
         row = addRow(overviewGrid, row, "需要 Java", javaValue);
         addRow(overviewGrid, row, "游戏目录", gameDirValue);
 
+        // 版本图标 + 修改按钮
+        versionIconView.setFitWidth(40);
+        versionIconView.setFitHeight(40);
+        versionIconView.setPreserveRatio(true);
+        editIconButton.getStyleClass().add("ghost-button");
+        styleAction(editIconButton, "修改版本图标", this::startEditIcon);
+        HBox iconRow = new HBox(10, versionIconView, editIconButton);
+        iconRow.setAlignment(Pos.CENTER_LEFT);
+
         // 版本描述：可编辑（存 versions/<id>/npl.description）
         descriptionValue.getStyleClass().add("settings-value");
         descriptionValue.setWrapText(true);
@@ -239,7 +251,7 @@ public final class VersionSettingsPage extends VBox {
         HBox descriptionRow = new HBox(10, descriptionValue, editDescriptionButton);
         descriptionRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox overviewCard = card("概览", overviewGrid, descriptionRow);
+        VBox overviewCard = card("概览", iconRow, overviewGrid, descriptionRow);
 
         // 快捷方式：版本 / 存档 / Mod / 截图（不存在的目录按钮禁用）
         javafx.scene.layout.FlowPane folderRow = new javafx.scene.layout.FlowPane(10, 8);
@@ -300,6 +312,63 @@ public final class VersionSettingsPage extends VBox {
     }
 
     // ===== 版本描述 / 收藏 / Mod 文件安装 =====
+
+    /** 读取版本图标（versions/<id>/icon.png）。 */
+    private void refreshVersionIcon() {
+        if (versionDir == null) {
+            versionIconView.setImage(null);
+            return;
+        }
+        Path iconFile = versionDir.resolve("icon.png");
+        try {
+            if (Files.isRegularFile(iconFile)) {
+                versionIconView.setImage(new javafx.scene.image.Image(
+                        iconFile.toUri().toString(), 64, 64, true, true));
+            } else {
+                versionIconView.setImage(null);
+            }
+        } catch (RuntimeException e) {
+            versionIconView.setImage(null);
+        }
+    }
+
+    /** 修改版本图标：选一张图片复制成 versions/<id>/icon.png。 */
+    private void startEditIcon() {
+        if (versionDir == null) {
+            return;
+        }
+        javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("选择版本图标");
+        chooser.getExtensionFilters().add(
+                new javafx.stage.FileChooser.ExtensionFilter("图片 (*.png, *.jpg)", "*.png", "*.jpg", "*.jpeg"));
+        File file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.copy(file.toPath(), versionDir.resolve("icon.png"),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            refreshVersionIcon();
+            versionActionHint.setText("图标已更新");
+        } catch (Exception e) {
+            versionActionHint.setText("设置图标失败：" + e.getMessage());
+        }
+    }
+
+    /** Mod 图标（jar 内 icon 字节 → Image）；没有返回 null。 */
+    private static javafx.scene.image.Image modIcon(ModScanner.ModInfo info) {
+        byte[] bytes = info.icon();
+        if (bytes == null || bytes.length == 0) {
+            return null;
+        }
+        try {
+            javafx.scene.image.Image image = new javafx.scene.image.Image(
+                    new java.io.ByteArrayInputStream(bytes), 64, 64, true, true);
+            return image.isError() ? null : image;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
 
     /** 版本描述（存 versions/<id>/npl.description）。 */
     private void refreshDescription() {
@@ -763,6 +832,15 @@ public final class VersionSettingsPage extends VBox {
     }
 
     private HBox buildModRow(ModScanner.ModInfo info) {
+        javafx.scene.image.ImageView iconView = new javafx.scene.image.ImageView();
+        iconView.setFitWidth(36);
+        iconView.setFitHeight(36);
+        iconView.setPreserveRatio(true);
+        javafx.scene.image.Image iconImage = modIcon(info);
+        if (iconImage != null) {
+            iconView.setImage(iconImage);
+        }
+
         Label name = new Label(info.displayName());
         name.getStyleClass().add("mod-detail-version");
         name.setWrapText(true);
@@ -804,7 +882,7 @@ public final class VersionSettingsPage extends VBox {
         delete.setMinWidth(Region.USE_PREF_SIZE);
         delete.setOnAction(e -> deleteMod(info, delete));
 
-        HBox row = new HBox(10, text, status, update, toggle, delete);
+        HBox row = new HBox(10, iconView, text, status, update, toggle, delete);
         row.setAlignment(Pos.CENTER_LEFT);
         row.getStyleClass().add("mod-detail-row");
         return row;
@@ -1077,6 +1155,11 @@ public final class VersionSettingsPage extends VBox {
         try {
             LaunchSettings.Values effective = VersionSettings.resolve(id, LaunchSettings.load());
             boolean overridden = VersionSettings.hasOverrides(id);
+            if (!overridden) {
+                // 默认开启版本级独立设置：第一次打开版本设置时以全局值为基准落一份快照
+                VersionSettings.save(id, effective);
+                overridden = true;
+            }
             overrideCheck.setSelected(overridden);
 
             ramAuto.setSelected(effective.ramMode() == LaunchSettings.RamMode.AUTO);
@@ -1343,6 +1426,7 @@ public final class VersionSettingsPage extends VBox {
         refreshOptions();
         refreshDescription();
         refreshFavoriteButton();
+        refreshVersionIcon();
         selectNav(overviewNav);
         showPage(0);
     }

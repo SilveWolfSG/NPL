@@ -5,6 +5,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.yjx.launcher.LauncherPaths;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.net.Http;
 
@@ -20,6 +21,9 @@ import java.util.regex.Pattern;
  * Fabric：meta.fabricmc.net 提供「某 MC 版本可用 loader 列表」和「合并前的 profile json」。
  * Forge：promotions_slim.json 给出每个 MC 版本的 latest / recommended。
  * NeoForge：maven-metadata.xml 全量版本列表，按 MC 版本前缀过滤。
+ *
+ * <p>Forge / NeoForge 的 profile 只能靠运行官方 installer 得到（要跑 processors），
+ * 具体见 {@link ForgeInstaller}；Fabric 依然是纯下载合并。</p>
  */
 public final class LoaderService {
 
@@ -37,9 +41,24 @@ public final class LoaderService {
 
     private final Http http;
     private final Gson gson = new Gson();
+    /** Forge / NeoForge installer 要用游戏目录；构造器传 null 时只支持 Fabric。 */
+    private final ForgeInstaller forgeInstaller;
 
     public LoaderService(Http http) {
+        this(http, null);
+    }
+
+    public LoaderService(Http http, LauncherPaths paths) {
         this.http = http;
+        this.forgeInstaller = paths == null ? null : new ForgeInstaller(paths, http);
+    }
+
+    /** 取消正在跑的 Forge / NeoForge installer（Fabric 纯下载，没有要取消的东西）。 */
+    public void cancel() {
+        ForgeInstaller runner = forgeInstaller;
+        if (runner != null) {
+            runner.cancel();
+        }
     }
 
     public List<LoaderVersion> listVersions(LoaderType type, String mcVersion) throws IOException {
@@ -117,12 +136,32 @@ public final class LoaderService {
     }
 
     /**
-     * 拉取加载器的安装清单（目前仅 Fabric 提供合并前的 profile JSON）。
-     * Forge / NeoForge 需要运行官方 installer，暂未实现。
+     * 拉取加载器的安装清单（合并前的 profile JSON）。
+     *
+     * <p>Fabric：直接下 meta 的 profile json；</p>
+     * <p>Forge / NeoForge：下载并运行官方 installer（{@code --installClient}），
+     * 从它生成的版本目录里取 profile json。installer 的 libraries 已经装进
+     * {@code libraries/}，上层合并落盘后不需要再解析下载。</p>
      */
-    public VersionJson fetchProfile(LoaderType type, String mcVersion, String loaderVersion) throws IOException {
+    public VersionJson fetchProfile(LoaderType type, String mcVersion, String loaderVersion)
+            throws IOException {
+        return fetchProfile(type, mcVersion, loaderVersion, null);
+    }
+
+    /** 带阶段回调的版本（Forge / NeoForge installer 会跑好几分钟，UI 要能看到进度文字）。 */
+    public VersionJson fetchProfile(LoaderType type, String mcVersion, String loaderVersion,
+                                    ForgeInstaller.StageListener stageListener) throws IOException {
         if (type != LoaderType.FABRIC) {
-            throw new IOException(type.displayName() + " 的自动安装尚未实现（需要运行官方 installer），请先使用 Fabric");
+            ForgeInstaller runner = forgeInstaller;
+            if (runner == null) {
+                throw new IOException("没有配置游戏目录，无法运行 " + type.displayName() + " installer");
+            }
+            // 注意：installer 会自己在 versions/ 下建一个临时版本目录，这里读完 JSON 就删掉，
+            // 统一用我们自己的 <mc>-<loader>-<ver> 命名（见 LauncherService.installLoader）
+            ForgeInstaller.Result result = runner.install(type, mcVersion, loaderVersion, stageListener);
+            VersionJson json = result.profile();
+            json.id = new LoaderVersion(loaderVersion, mcVersion, true, false).installId(type);
+            return json;
         }
         String body = http.getStringFirst(
                 FABRIC_BMCL + mcVersion + "/" + loaderVersion + "/profile/json",

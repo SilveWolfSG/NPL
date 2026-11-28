@@ -14,6 +14,7 @@ import com.yjx.launcher.env.JavaRuntimeResolver;
 import com.yjx.launcher.loader.LoaderService;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
+import com.yjx.launcher.loader.OptiFineSource;
 import com.yjx.launcher.loader.VersionMerger;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.model.VersionManifest;
@@ -66,7 +67,7 @@ public final class LauncherService implements AutoCloseable {
         this.paths = new LauncherPaths(root);
         this.http = new Http();
         this.source = new MojangSource(http);
-        this.loaderService = new LoaderService(http);
+        this.loaderService = new LoaderService(http, paths);
     }
 
     public LauncherPaths paths() {
@@ -126,6 +127,8 @@ public final class LauncherService implements AutoCloseable {
         if (installer != null) {
             installer.cancel();
         }
+        // Forge / NeoForge 是外部 installer 进程，不属于 Installer，要单独停
+        loaderService.cancel();
     }
 
     /** 安装（下载）指定版本；本地已有该版本（含加载器版本）时直接走本地 JSON。 */
@@ -172,10 +175,41 @@ public final class LauncherService implements AutoCloseable {
         return loaderService.listVersions(type, mcVersion);
     }
 
+    /** 某个 MC 版本可用的 OptiFine 列表（BMCLAPI 镜像）。 */
+    public List<OptiFineSource.Entry> listOptiFine(String mcVersion) throws IOException {
+        return OptiFineSource.list(http, mcVersion);
+    }
+
+    /**
+     * 下载 OptiFine 官方安装器到指定目录（目标已存在且完整时复用），返回本地 jar 路径。
+     *
+     * <p>新版 OptiFine（1.13+）的下载物就是 GUI 安装器，需要用户在弹出的安装器里点安装。</p>
+     */
+    public Path downloadOptiFineInstaller(OptiFineSource.Entry entry, Path targetDir) throws IOException {
+        Files.createDirectories(targetDir);
+        String name = entry.filename() != null && !entry.filename().isBlank()
+                ? entry.filename()
+                : "OptiFine_" + entry.mcVersion() + "_" + entry.type() + "_" + entry.patch() + ".jar";
+        Path target = targetDir.resolve(name);
+        if (Files.isRegularFile(target) && Files.size(target) > 1024 * 1024) {
+            return target;
+        }
+        byte[] bytes = http.getBytes(OptiFineSource.downloadUrl(entry));
+        if (bytes == null || bytes.length < 1024) {
+            throw new IOException("OptiFine 安装器下载失败（响应为空）");
+        }
+        Files.write(target, bytes);
+        return target;
+    }
+
     /**
      * 安装加载器：先确保原版已装，再拉加载器 profile 与本版本合并安装。
      *
-     * @return 新的本地版本 id，例如 1.20.1-fabric-0.15.11
+     * <p>Fabric 是纯下载合并；Forge / NeoForge 由 {@code ForgeInstaller} 运行官方
+     * installer 得到 profile（installer 自己会下好 libraries），之后走同一套
+     * 「合并 + 校验 + 落盘」流程。</p>
+     *
+     * @return 新的本地版本 id，例如 1.20.1-fabric-0.15.11 / 1.20.1-forge-47.2.0
      */
     public String installLoader(LoaderType type, String mcVersion, String loaderVersion, Listener listener)
             throws Exception {
@@ -187,7 +221,7 @@ public final class LauncherService implements AutoCloseable {
         }
 
         cb.onStage("loader", "获取 " + type.displayName() + " " + loaderVersion + " 安装清单");
-        VersionJson child = loaderService.fetchProfile(type, mcVersion, loaderVersion);
+        VersionJson child = loaderService.fetchProfile(type, mcVersion, loaderVersion, cb::onStage);
         // 重名保护：目标 id 已存在（重复装同一个加载器版本）时自动加 (1)/(2)，
         // 否则第二次装会直接覆盖第一次，用户分不清哪个是新的
         String baseId = child.id;

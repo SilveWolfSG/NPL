@@ -907,6 +907,21 @@
     -fx-text-fill: -np-success-text;
 }
 
+.loader-status-incompatible {
+    -fx-text-fill: -np-text-muted;
+}
+
+.loader-clear {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 15px;
+    -fx-cursor: hand;
+    -fx-padding: 0 2 0 2;
+}
+
+.loader-clear:hover {
+    -fx-text-fill: -np-accent-text;
+}
+
 .loader-status-unavailable {
     -fx-text-fill: -np-text-dim;
 }

@@ -19,8 +19,9 @@ import java.util.function.Consumer;
 /**
  * 下载中心：左侧资源分类（原版游戏 + 社区资源），右侧按页签切换。
  *
- * <p>「原版游戏」是两级流程；「Mod」是真实页签（Modrinth 搜索 + 安装）；
- * 整合包 / 数据包 / 资源包 / 光影包仍是灰置占位，点击只给一条提示。</p>
+ * <p>「原版游戏」是两级流程；「Mod」和「整合包」是真实页签（Modrinth 搜索 + 安装，
+ * 分别见 {@link ModDownloadPane} / {@link ModpackDownloadPane}）；
+ * 数据包 / 资源包 / 光影包仍是灰置占位，点击只给一条提示。</p>
  *
  * <p>切页签会通知页签组件 {@code onShown()/onHidden()}，用于取消在途搜索、关闭详情对话框。</p>
  */
@@ -30,26 +31,25 @@ public final class DownloadCenterView extends BorderPane {
 
     private final VanillaDownloadPane vanilla;
     private final ModDownloadPane mod;
+    private final ModpackDownloadPane modpack;
     private final LaunchBar launchBar;
     private final Label resourceHint = new Label();
     private final PauseTransition hintTimer = new PauseTransition(Duration.seconds(3));
 
     private final Button vanillaButton = new Button("原版游戏");
     private final Button modButton = new Button("Mod");
+    private final Button modpackButton = new Button("整合包");
 
     private Runnable onBack = () -> {
     };
     private Consumer<String> onInstalled = id -> {
     };
+    /** 从文件导入整合包（.mrpack）：外层负责安装。 */
+    private Consumer<java.nio.file.Path> onImportModpack = path -> {
+    };
     private boolean dirty = true;
     private boolean modActive;
     private boolean modpackActive;
-    /** 整合包页（导入 .mrpack）。 */
-    private final VBox modpackPage = new VBox();
-    private final Button modpackButton = new Button("整合包");
-    /** 从文件导入整合包（.mrpack）：外层负责安装。 */
-    private java.util.function.Consumer<java.nio.file.Path> onImportModpack = path -> {
-    };
 
     public DownloadCenterView(LaunchController controller, LaunchBar launchBar) {
         getStyleClass().add("download-center");
@@ -62,9 +62,17 @@ public final class DownloadCenterView extends BorderPane {
         });
         mod = new ModDownloadPane(controller, launchBar);
 
+        modpack = new ModpackDownloadPane(controller, launchBar);
+        // 在线安装完成 = 主界面刷新已安装版本（与「原版游戏」安装同一个出口）
+        modpack.setOnInstalled(id -> {
+            dirty = true;
+            onInstalled.accept(id);
+        });
+        // 文件导入仍然交给外层（AppShell 里走 controller.installModpack）
+        modpack.setOnImportModpack(path -> onImportModpack.accept(path));
+
         // 顶部标题/返回由外层 RightDrawer 提供，这里不再重复
         setLeft(buildNav());
-        buildModpackPage();
         setCenter(vanilla);
         applyNavState();
 
@@ -86,9 +94,11 @@ public final class DownloadCenterView extends BorderPane {
     }
 
     /** 从文件导入整合包（.mrpack）：外层负责安装。 */
-    public void setOnImportModpack(java.util.function.Consumer<java.nio.file.Path> action) {
+    public void setOnImportModpack(Consumer<java.nio.file.Path> action) {
         this.onImportModpack = action == null ? path -> {
         } : action;
+        // 页面可能在接线之前就建好了，顺手推一份过去
+        modpack.setOnImportModpack(this.onImportModpack::accept);
     }
 
     /** 全局忙碌模型：启动页正在启动游戏时，这里也要禁用安装入口。 */
@@ -108,15 +118,26 @@ public final class DownloadCenterView extends BorderPane {
         return mod;
     }
 
+    public ModpackDownloadPane modpackPane() {
+        return modpack;
+    }
+
     public boolean isModActive() {
         return modActive;
+    }
+
+    public boolean isModpackActive() {
+        return modpackActive;
     }
 
     /** 切到「Mod」页签（左侧导航 / 外部调用）。 */
     public void showMod() {
         if (!modActive) {
             modActive = true;
-            modpackActive = false;
+            if (modpackActive) {
+                modpackActive = false;
+                modpack.onHidden();
+            }
             vanilla.setVisible(false);
             vanilla.setManaged(false);
             setCenter(mod);
@@ -129,7 +150,7 @@ public final class DownloadCenterView extends BorderPane {
         updateCenterVisibility();
     }
 
-    /** 切到「整合包」页签：导入 .mrpack（在线下载后续支持）。 */
+    /** 切到「整合包」页签：Modrinth 搜索 + 一键安装（也支持导入 .mrpack）。 */
     public void showModpack() {
         if (modpackActive) {
             return;
@@ -141,34 +162,13 @@ public final class DownloadCenterView extends BorderPane {
         }
         vanilla.setVisible(false);
         vanilla.setManaged(false);
-        setCenter(modpackPage);
+        setCenter(modpack);
         applyNavState();
         if (!launchBar.isBusy()) {
-            launchBar.setStatus("整合包 · 导入 .mrpack 文件安装");
+            launchBar.setStatus("整合包 · 搜索 Modrinth，点「安装」自动装好原版和加载器");
         }
+        modpack.onShown();
         updateCenterVisibility();
-    }
-
-    /** 构建整合包页：说明 + 导入按钮。 */
-    private void buildModpackPage() {
-        modpackPage.setSpacing(14);
-        modpackPage.getStyleClass().add("page-cards");
-
-        Label title = new Label("整合包");
-        title.getStyleClass().add("page-title");
-
-        Label hint = new Label("导入 Modrinth 的 .mrpack：自动装好对应原版和加载器、下载包内 Mod、解压配置。");
-        hint.getStyleClass().add("section-hint");
-        hint.setWrapText(true);
-
-        Button importButton = new Button("导入已有整合包");
-        importButton.getStyleClass().add("ghost-button");
-        importButton.setOnAction(e -> pickModpackFile());
-
-        Label onlineHint = new Label("在线浏览整合包（Modrinth / CurseForge）后续支持");
-        onlineHint.getStyleClass().add("settings-hint");
-
-        modpackPage.getChildren().addAll(title, hint, importButton, onlineHint);
     }
 
     /** 切回「原版游戏」页签。 */
@@ -179,7 +179,12 @@ public final class DownloadCenterView extends BorderPane {
             setCenter(vanilla);
             applyNavState();
         }
-        modpackActive = false;
+        if (modpackActive) {
+            modpackActive = false;
+            modpack.onHidden();
+            setCenter(vanilla);
+            applyNavState();
+        }
         vanilla.setVisible(true);
         vanilla.setManaged(true);
         updateCenterVisibility();
@@ -189,6 +194,10 @@ public final class DownloadCenterView extends BorderPane {
     public void onShown() {
         if (modActive) {
             mod.onShown();
+            return;
+        }
+        if (modpackActive) {
+            modpack.onShown();
             return;
         }
         if (dirty) {
@@ -204,6 +213,7 @@ public final class DownloadCenterView extends BorderPane {
         dirty = true;
         vanilla.reset();
         mod.reset();
+        modpack.reset();
     }
 
     public void markDirty() {
@@ -256,18 +266,6 @@ public final class DownloadCenterView extends BorderPane {
         return nav;
     }
 
-    /** 选一个 .mrpack 文件回调给外层安装。 */
-    private void pickModpackFile() {
-        javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
-        chooser.setTitle("选择 Modrinth 整合包（.mrpack）");
-        chooser.getExtensionFilters().add(
-                new javafx.stage.FileChooser.ExtensionFilter("Modrinth 整合包 (*.mrpack)", "*.mrpack"));
-        java.io.File file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
-        if (file != null) {
-            onImportModpack.accept(file.toPath());
-        }
-    }
-
     private void applyNavState() {
         setActive(vanillaButton, !modActive && !modpackActive);
         setActive(modButton, modActive);
@@ -280,7 +278,7 @@ public final class DownloadCenterView extends BorderPane {
     }
 
     private void updateCenterVisibility() {
-        Node center = modpackActive ? modpackPage : (modActive ? mod : vanilla);
+        Node center = modpackActive ? modpack : (modActive ? mod : vanilla);
         center.setVisible(true);
         center.setManaged(true);
     }

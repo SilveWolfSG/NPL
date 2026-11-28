@@ -401,6 +401,147 @@ public final class LaunchController implements AutoCloseable {
         });
     }
 
+    /** 后台查询 Modrinth 项目对某 MC 版本 + 加载器可用的版本列表（Fabric API 等内置安装用）。 */
+    public void loadProjectVersions(String projectId, String mcVersion, LoaderType loader,
+                                    Consumer<List<com.yjx.launcher.mod.ModrinthClient.ModVersion>> onLoaded,
+                                    Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            try {
+                List<com.yjx.launcher.mod.ModrinthClient.ModVersion> versions =
+                        svc.modrinth().versions(projectId, mcVersion, loader);
+                fxIf(gen, () -> onLoaded.accept(versions == null ? List.of() : versions));
+            } catch (Throwable t) {
+                String message = describe(t);
+                fxIf(gen, () -> onError.accept(message));
+            }
+        });
+    }
+
+    /**
+     * 安装一个 Modrinth 项目的最新兼容版本到指定版本的 mods 目录（Fabric API 用）。
+     *
+     * <p>在「装 Fabric」完成之后调用（busy 已释放）；查询 + 下载都在 worker 里做，
+     * 进度走底部状态条，失败统一转成中文。</p>
+     *
+     * @return false 表示当前有其它安装/启动任务在跑，没开始下载
+     */
+    public boolean installModrinthMod(String projectId, String mcVersion, LoaderType loader,
+                                      String versionId, LaunchUi rawUi,
+                                      Consumer<Path> onDone, Consumer<String> onError) {
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
+        if (!busy.compareAndSet(false, true)) {
+            return false;
+        }
+        long gen = generation.get();
+        LauncherService svc = service;
+        lastProgressAt.set(0L);
+        worker.execute(() -> {
+            try {
+                fxIf(gen, () -> ui.showIndeterminate("正在查询 Fabric API 版本…"));
+                List<com.yjx.launcher.mod.ModrinthClient.ModVersion> versions =
+                        svc.modrinth().versions(projectId, mcVersion, loader);
+                if (versions == null || versions.isEmpty()) {
+                    throw new IOException("Modrinth 上没有可用的 Fabric API 版本");
+                }
+                com.yjx.launcher.mod.ModrinthClient.ModFile file = versions.get(0).primaryFile();
+                if (file == null) {
+                    throw new IOException("Fabric API 没有可下载文件");
+                }
+                Path modsDir = svc.modsDir(versionId);
+                Files.createDirectories(modsDir);
+                fxIf(gen, () -> ui.showIndeterminate("正在下载 " + file.filename() + "…"));
+                Path saved = svc.modrinth().download(file, modsDir, (done, total, label) ->
+                        pushProgress(ui, gen, "下载 Fabric API", done, total, label));
+                fxIf(gen, () -> {
+                    ui.showFinished("Fabric API 已安装到 " + versionId + "/mods", true);
+                    if (onDone != null) {
+                        onDone.accept(saved);
+                    }
+                });
+            } catch (Throwable t) {
+                if (isCancelled(t)) {
+                    fxIf(gen, () -> ui.showFinished("已取消下载", false));
+                } else {
+                    fail(ui, gen, "Fabric API 安装失败：" + describe(t));
+                }
+                if (onError != null) {
+                    fxIf(gen, () -> onError.accept("Fabric API 安装失败"));
+                }
+            } finally {
+                busy.set(false);
+            }
+        });
+        return true;
+    }
+
+    /** 后台查询某 MC 版本可用的 OptiFine 版本（BMCLAPI 镜像）。 */
+    public void loadOptiFineVersions(String mcVersion,
+                                     Consumer<List<com.yjx.launcher.loader.OptiFineSource.Entry>> onLoaded,
+                                     Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            try {
+                List<com.yjx.launcher.loader.OptiFineSource.Entry> versions = svc.listOptiFine(mcVersion);
+                fxIf(gen, () -> onLoaded.accept(versions == null ? List.of() : versions));
+            } catch (Throwable t) {
+                String message = describe(t);
+                fxIf(gen, () -> onError.accept(message));
+            }
+        });
+    }
+
+    /**
+     * 下载 OptiFine 官方安装器并拉起它（GUI）。
+     *
+     * <p>新版 OptiFine 是 patch 式安装器，安装动作由用户在安装器里完成；启动器负责下载和
+     * 用 Java 启动安装器，避免用户自己找 Java。</p>
+     *
+     * @return false 表示当前有其它安装/启动任务在跑
+     */
+    public boolean startOptiFineInstaller(com.yjx.launcher.loader.OptiFineSource.Entry entry,
+                                          LaunchUi rawUi, Consumer<Path> onDone, Consumer<String> onError) {
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
+        if (!busy.compareAndSet(false, true)) {
+            return false;
+        }
+        long gen = generation.get();
+        LauncherService svc = service;
+        Path dir = gameDir;
+        lastProgressAt.set(0L);
+        worker.execute(() -> {
+            try {
+                fxIf(gen, () -> ui.showIndeterminate("正在下载 OptiFine 安装器 " + entry.displayVersion() + "…"));
+                Path jar = svc.downloadOptiFineInstaller(entry, dir.resolve("optifine").resolve(entry.mcVersion()));
+                fxIf(gen, () -> {
+                    try {
+                        Path java = Path.of(System.getProperty("java.home"), "bin", "java.exe");
+                        ProcessBuilder pb = new ProcessBuilder(java.toString(), "-jar", jar.toString());
+                        pb.directory(dir.toFile());
+                        pb.start();
+                        ui.showFinished("已启动 OptiFine 安装器：在弹窗里选游戏目录 " + dir
+                                + " 并点 Install，装完后回来看版本列表", true);
+                        if (onDone != null) {
+                            onDone.accept(jar);
+                        }
+                    } catch (IOException e) {
+                        fail(ui, gen, "启动 OptiFine 安装器失败：" + describe(e));
+                    }
+                });
+            } catch (Throwable t) {
+                fail(ui, gen, "OptiFine 安装器下载失败：" + describe(t));
+                if (onError != null) {
+                    fxIf(gen, () -> onError.accept("OptiFine 安装器下载失败"));
+                }
+            } finally {
+                busy.set(false);
+            }
+        });
+        return true;
+    }
+
     /** 后台查询某 MC 版本可用的加载器版本；失败（含不支持）通过 onError 返回中文原因。 */
     public void loadLoaderVersions(LoaderType type, String mcVersion,
                                    Consumer<List<LoaderVersion>> onLoaded,
@@ -483,33 +624,161 @@ public final class LaunchController implements AutoCloseable {
             fxIf(generation.get(), () -> ui.showIndeterminate("上一次任务还没结束，请稍候…"));
             return;
         }
+        // 已持锁，交给公共段落起 worker（结束时由它复位 busy）
+        submitModpackInstall(file, ui, onInstalled);
+    }
+
+    /** 已持忙锁的安装入口：记下当前 generation/service 后把任务丢给 worker。 */
+    private void submitModpackInstall(Path file, LaunchUi ui, Consumer<String> onInstalled) {
         long gen = generation.get();
         LauncherService svc = service;
         lastProgressAt.set(0L);
+        worker.execute(() -> executeModpackInstall(svc, file, ui, gen, onInstalled));
+    }
+
+    /**
+     * 真正安装一个 .mrpack（跑在 worker 线程）。
+     *
+     * <p>「导入文件」和「在线下载后安装」共用这一段：成功/取消/失败的表现完全一致。
+     * 调用前必须已持忙锁，结束时（无论成败）复位 busy。</p>
+     *
+     * @return 安装成功返回新版本 id，失败/取消返回 null
+     */
+    private String executeModpackInstall(LauncherService svc, Path file, LaunchUi ui, long gen,
+                                         Consumer<String> onInstalled) {
+        AtomicReference<String> stageText = new AtomicReference<>("准备安装整合包…");
+        try {
+            String packId = new com.yjx.launcher.modpack.ModpackInstaller(svc)
+                    .installMrpack(file, listener(ui, gen, stageText));
+            fxIf(gen, () -> ui.showFinished("整合包安装完成：" + packId, true));
+            if (onInstalled != null) {
+                fxIf(gen, () -> onInstalled.accept(packId));
+            }
+            return packId;
+        } catch (Throwable t) {
+            if (isCancelled(t)) {
+                fxIf(gen, () -> ui.showFinished("已取消安装", false));
+            } else {
+                fail(ui, gen, "整合包安装失败：" + describe(t));
+            }
+            return null;
+        } finally {
+            busy.set(false);
+        }
+    }
+
+    /**
+     * 在线安装 Modrinth 整合包：查该项目在当前「MC 版本 + 加载器」下的版本列表，
+     * 取最新一条的 {@code primaryFile()}（.mrpack）下到临时目录，再走
+     * {@link #executeModpackInstall} 与文件导入完全相同的安装链。
+     *
+     * <p>全程在 worker 线程：查版本、下载、安装都不占 JavaFX 线程，进度经
+     * {@link LaunchUi} 桥接到右侧下载抽屉。</p>
+     *
+     * <p>之所以不直接调用 {@link #installModpack(Path, LaunchUi, Consumer)}：那个入口
+     * 自己会抢忙锁，而这里在下载阶段已经持锁，再调一次会被「上一次任务还没结束」挡回来。</p>
+     *
+     * @return false 表示当前有任务在跑，没能开始
+     */
+    public boolean installModpackFromModrinth(String projectId, String projectTitle,
+                                              String mcVersion, Set<LoaderType> loaders,
+                                              LaunchUi rawUi, Consumer<String> onInstalled,
+                                              Consumer<String> onError) {
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
+        if (projectId == null || projectId.isBlank()) {
+            if (onError != null) {
+                fxIf(generation.get(), () -> onError.accept("缺少 Modrinth 项目 id"));
+            }
+            return false;
+        }
+        if (!busy.compareAndSet(false, true)) {
+            fxIf(generation.get(), () -> ui.showIndeterminate("上一次任务还没结束，请稍候…"));
+            return false;
+        }
+        long gen = generation.get();
+        LauncherService svc = service;
+        lastProgressAt.set(0L);
+        String title = projectTitle == null || projectTitle.isBlank() ? "整合包" : projectTitle.strip();
+
         worker.execute(() -> {
-            AtomicReference<String> stageText = new AtomicReference<>("准备安装整合包…");
+            Path tempDir = null;
+            Path mrpack = null;
             try {
-                String packId = new com.yjx.launcher.modpack.ModpackInstaller(svc)
-                        .installMrpack(file, listener(ui, gen, stageText));
-                fxIf(gen, () -> ui.showFinished("整合包安装完成：" + packId, true));
-                if (onInstalled != null) {
-                    fxIf(gen, () -> onInstalled.accept(packId));
+                fxIf(gen, () -> ui.showIndeterminate("正在查询「" + title + "」的整合包版本…"));
+                List<com.yjx.launcher.mod.ModrinthClient.ModVersion> versions =
+                        svc.modrinth().versions(projectId, mcVersion, loaders);
+                com.yjx.launcher.mod.ModrinthClient.ModFile file = pickModpackFile(versions);
+                if (file == null) {
+                    throw new IOException("Modrinth 上没有找到"
+                            + (mcVersion == null || mcVersion.isBlank() ? "" : " " + mcVersion)
+                            + " 可用的整合包文件");
+                }
+                tempDir = Files.createTempDirectory("npl-modpack-");
+                fxIf(gen, () -> ui.showIndeterminate("正在下载 " + file.filename() + "…"));
+                // 单文件下载：Downloader 的 total 是任务数不是字节，进度条保持不确定态
+                mrpack = svc.modrinth().download(file, tempDir, (done, total, label) -> {
+                    lastProgressAt.set(0L);
+                });
+                fxIf(gen, () -> ui.showIndeterminate("正在安装整合包「" + title + "」…"));
+                String packId = executeModpackInstall(svc, mrpack, ui, gen, onInstalled);
+                if (packId == null && onError != null) {
+                    fxIf(gen, () -> onError.accept("安装未完成，详情见右侧下载面板"));
                 }
             } catch (Throwable t) {
                 if (isCancelled(t)) {
                     fxIf(gen, () -> ui.showFinished("已取消安装", false));
+                    if (onError != null) {
+                        fxIf(gen, () -> onError.accept("已取消"));
+                    }
                 } else {
                     fail(ui, gen, "整合包安装失败：" + describe(t));
+                    if (onError != null) {
+                        String message = describe(t);
+                        fxIf(gen, () -> onError.accept(message));
+                    }
                 }
             } finally {
                 busy.set(false);
+                deleteQuietly(mrpack);
+                deleteQuietly(tempDir);
             }
         });
+        return true;
+    }
+
+    /**
+     * 从版本列表里挑可下载的 .mrpack：按发布时间倒序，取第一条带文件的版本
+     * （Modrinth 的 {@code /version} 通常只有一条 files，{@code primaryFile()} 就是它）。
+     */
+    private static com.yjx.launcher.mod.ModrinthClient.ModFile pickModpackFile(
+            List<com.yjx.launcher.mod.ModrinthClient.ModVersion> versions) {
+        if (versions == null) {
+            return null;
+        }
+        for (com.yjx.launcher.mod.ModrinthClient.ModVersion version : versions) {
+            com.yjx.launcher.mod.ModrinthClient.ModFile file = version.primaryFile();
+            if (file != null && file.url() != null) {
+                return file;
+            }
+        }
+        return null;
+    }
+
+    /** 删临时文件/目录（不存在或删不掉都忽略：只是个缓存产物）。 */
+    private static void deleteQuietly(Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (Throwable ignored) {
+            // 删不掉就留着，不影响安装结果
+        }
     }
 
     /**
      * 安装模组加载器（内部会先确保对应原版已装）。
-     * Forge / NeoForge 目前 core 会抛「自动安装尚未实现」，这里统一转成状态栏文字。
+     * Forge / NeoForge 由 core 运行官方 installer（可能跑几分钟、需要联网），异常统一转成状态栏文字。
      */
     public void installLoader(LoaderType type, String mcVersion, String loaderVersion,
                               LaunchUi rawUi, Consumer<String> onInstalled) {

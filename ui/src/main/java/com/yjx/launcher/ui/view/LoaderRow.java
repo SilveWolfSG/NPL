@@ -32,6 +32,9 @@ final class LoaderRow extends VBox {
         /** 用户在某一行里选定了加载器版本。 */
         void onLoaderChosen(LoaderType type, String loaderVersion);
 
+        /** 用户点 × 取消了本行的选择。 */
+        void onLoaderCleared(LoaderType type);
+
         /** 该行的「获取中…」结束了（成功或失败都算）。 */
         void onProbeSettled();
     }
@@ -43,6 +46,7 @@ final class LoaderRow extends VBox {
     private final Label name = new Label();
     private final Label subtitle = new Label();
     private final Label status = new Label("获取中…");
+    private final Label clearButton = new Label("×");
     private final Label chevron = new Label("›");
     private final HBox header;
     private final VBox body = new VBox();
@@ -52,6 +56,7 @@ final class LoaderRow extends VBox {
     private String mcVersion;
     private List<LoaderVersion> versions = List.of();
     private boolean expanded;
+    private boolean incompatible;
     private String chosenVersion;
 
     LoaderRow(LoaderType type, String subtitleText, LaunchController controller, Handler handler) {
@@ -70,11 +75,21 @@ final class LoaderRow extends VBox {
         status.getStyleClass().addAll("loader-status", "loader-status-loading");
         chevron.getStyleClass().add("loader-chevron");
         chevron.setVisible(false);
+        clearButton.getStyleClass().add("loader-clear");
+        clearButton.setVisible(false);
+        clearButton.setManaged(false);
+        clearButton.setOnMouseClicked(e -> {
+            e.consume();
+            clearChoice();
+            if (handler != null) {
+                handler.onLoaderCleared(type);
+            }
+        });
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        header = new HBox(12, texts, spacer, status, chevron);
+        header = new HBox(12, texts, spacer, status, clearButton, chevron);
         header.getStyleClass().add("loader-header");
         header.setAlignment(Pos.CENTER_LEFT);
         header.setOnMouseClicked(e -> toggle());
@@ -201,9 +216,7 @@ final class LoaderRow extends VBox {
         chosenVersion = null;
         collapse();
         resetStatus();
-    }
-
-    /** 选中推荐版本（测试脚本用；等价于用户点列表里标着「推荐」的那条）。 */
+    }    /** 选中推荐版本（测试脚本用；等价于用户点列表里标着「推荐」的那条）。 */
     boolean selectRecommended() {
         if (versions.isEmpty()) {
             return false;
@@ -222,7 +235,7 @@ final class LoaderRow extends VBox {
     }
 
     private void toggle() {
-        if (versions.isEmpty()) {
+        if (incompatible || versions.isEmpty()) {
             return;
         }
         if (expanded) {
@@ -244,30 +257,25 @@ final class LoaderRow extends VBox {
     private void fillVersions() {
         populating[0] = true;
         list.setItems(FXCollections.observableArrayList(versions));
-        LoaderVersion recommended = versions.stream()
-                .filter(LoaderVersion::recommended)
-                .findFirst()
-                .orElse(versions.get(0));
-        list.getSelectionModel().select(recommended);
-        list.scrollTo(recommended);
+        // 不默认选中：只有用户真的点了某条才算「选择」，否则默认就是纯原版
+        list.getSelectionModel().clearSelection();
         populating[0] = false;
-        // 展开时高亮的推荐版本就是「将要安装的版本」，必须同步给外层：
-        // 填充期间的选中被 populating 挡住不会触发监听，只靠视觉高亮会让
-        // 「点开始下载」拿到 null，装成纯原版（用户得先点别的版本再点回来）。
-        markChosen(recommended.version());
-        if (handler != null) {
-            handler.onLoaderChosen(type, recommended.version());
-        }
+        resetStatus();
     }
 
-    /** 记录选择并刷新 header 状态（不收起列表，用于默认选中）。 */
+    /** 记录选择并刷新 header 状态（选中后显示 × 可取消）。 */
     private void markChosen(String version) {
         chosenVersion = version;
         status.getStyleClass().setAll("loader-status", "loader-status-chosen");
         status.setText(version + " 已选");
+        clearButton.setVisible(true);
+        clearButton.setManaged(true);
     }
 
     private void resetStatus() {
+        chosenVersion = null;
+        clearButton.setVisible(false);
+        clearButton.setManaged(false);
         if (versions.isEmpty()) {
             markUnavailable();
             return;
@@ -281,13 +289,39 @@ final class LoaderRow extends VBox {
     }
 
     private void choose(LoaderVersion item) {
-        chosenVersion = item.version();
-        status.getStyleClass().setAll("loader-status", "loader-status-chosen");
-        status.setText(item.version() + " 已选");
+        if (incompatible) {
+            return;
+        }
+        markChosen(item.version());
         collapse();
         if (handler != null) {
             handler.onLoaderChosen(type, item.version());
         }
+    }
+
+    /** 与其他加载器互斥：显示「与 X 不兼容」并禁用点击（PCL 同款）。 */
+    void markIncompatible(String with) {
+        incompatible = true;
+        chosenVersion = null;
+        collapse();
+        chevron.setVisible(false);
+        clearButton.setVisible(false);
+        clearButton.setManaged(false);
+        status.getStyleClass().setAll("loader-status", "loader-status-incompatible");
+        status.setText("与 " + with + " 不兼容");
+        header.setDisable(true);
+        setOpacity(0.55);
+    }
+
+    /** 恢复可选状态（另一个加载器被取消/清除时调用）。 */
+    void markCompatible() {
+        if (!incompatible) {
+            return;
+        }
+        incompatible = false;
+        header.setDisable(false);
+        setOpacity(1.0);
+        resetStatus();
     }
 
     private void markUnavailable() {

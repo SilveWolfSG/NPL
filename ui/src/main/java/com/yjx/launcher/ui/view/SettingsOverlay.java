@@ -165,13 +165,15 @@ public final class SettingsOverlay extends StackPane {
 
     private Region buildCard() {
         // 标题/关闭由外层 RightDrawer 的 header 提供，这里不再重复
-        // 分类：启动参数 / 外观与行为。设置项变多后一页塞不下，按 PCL 那样分两页
+        // 分类：启动参数 / 下载与账号 / 外观与行为（下载源和微软登录不是启动参数，单独一页）
         javafx.scene.control.ToggleButton paramTab = new javafx.scene.control.ToggleButton("启动参数");
+        javafx.scene.control.ToggleButton accountTab = new javafx.scene.control.ToggleButton("下载与账号");
         javafx.scene.control.ToggleButton appearanceTab = new javafx.scene.control.ToggleButton("外观与行为");
         paramTab.getStyleClass().add("settings-tab");
+        accountTab.getStyleClass().add("settings-tab");
         appearanceTab.getStyleClass().add("settings-tab");
         paramTab.setSelected(true);
-        HBox tabs = new HBox(8, paramTab, appearanceTab);
+        HBox tabs = new HBox(8, paramTab, accountTab, appearanceTab);
 
         VBox paramPage = new VBox(6,
                 buildMemorySection(),
@@ -180,13 +182,11 @@ public final class SettingsOverlay extends StackPane {
                 divider(),
                 buildJvmSection(),
                 divider(),
-                buildGameArgsSection(),
+                buildGameArgsSection());
+        VBox accountPage = new VBox(6,
+                buildDownloadSourceSection(),
                 divider(),
-                buildGameDirSection(),
-                divider(),
-                buildClientIdSection(),
-                divider(),
-                buildDownloadSourceSection());
+                buildClientIdSection());
         VBox appearancePage = new VBox(6,
                 buildWindowSection(),
                 divider(),
@@ -198,17 +198,25 @@ public final class SettingsOverlay extends StackPane {
                 divider(),
                 buildThemeSection());
         paramPage.setPrefWidth(430);
+        accountPage.setPrefWidth(430);
         appearancePage.setPrefWidth(430);
 
         javafx.scene.control.ToggleGroup tabGroup = new javafx.scene.control.ToggleGroup();
         paramTab.setToggleGroup(tabGroup);
+        accountTab.setToggleGroup(tabGroup);
         appearanceTab.setToggleGroup(tabGroup);
-        paramTab.setOnAction(e -> switchSettingsPage(paramTab, appearanceTab, paramPage, appearancePage, true));
-        appearanceTab.setOnAction(e ->
-                switchSettingsPage(paramTab, appearanceTab, paramPage, appearancePage, false));
+        java.util.List<javafx.scene.control.ToggleButton> tabList =
+                java.util.List.of(paramTab, accountTab, appearanceTab);
+        java.util.List<VBox> pageList = java.util.List.of(paramPage, accountPage, appearancePage);
+        for (int i = 0; i < tabList.size(); i++) {
+            int index = i;
+            tabList.get(i).setOnAction(e -> switchSettingsPage(tabList, pageList, index));
+        }
 
-        StackPane pageStack = new StackPane(paramPage, appearancePage);
+        StackPane pageStack = new StackPane(paramPage, accountPage, appearancePage);
         pageStack.setAlignment(Pos.TOP_LEFT);
+        accountPage.setVisible(false);
+        accountPage.setManaged(false);
         appearancePage.setVisible(false);
         appearancePage.setManaged(false);
 
@@ -230,16 +238,15 @@ public final class SettingsOverlay extends StackPane {
         return scroll;
     }
 
-    /** 切换设置分页（启动参数 / 外观与行为）。 */
-    private static void switchSettingsPage(javafx.scene.control.ToggleButton paramTab,
-            javafx.scene.control.ToggleButton appearanceTab,
-            VBox paramPage, VBox appearancePage, boolean showParam) {
-        paramTab.setSelected(showParam);
-        appearanceTab.setSelected(!showParam);
-        paramPage.setVisible(showParam);
-        paramPage.setManaged(showParam);
-        appearancePage.setVisible(!showParam);
-        appearancePage.setManaged(!showParam);
+    /** 切换设置分页（0 启动参数 / 1 下载与账号 / 2 外观与行为）。 */
+    private static void switchSettingsPage(java.util.List<javafx.scene.control.ToggleButton> tabs,
+                                           java.util.List<VBox> pages, int index) {
+        for (int i = 0; i < tabs.size(); i++) {
+            tabs.get(i).setSelected(i == index);
+            VBox page = pages.get(i);
+            page.setVisible(i == index);
+            page.setManaged(i == index);
+        }
     }
 
     private VBox buildMemorySection() {

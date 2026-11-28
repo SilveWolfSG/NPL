@@ -164,25 +164,34 @@ public final class Main {
                     System.out.println("[退出码] " + p.waitFor());
                 }
             }
-            case "fabric" -> {
-                requireVersion(a);
-                String mc = a.get(1);
+            case "fabric", "forge", "neoforge", "loader" -> {
+                // loader <fabric|forge|neoforge> <MC版本> [加载器版本]；
+                // fabric / forge / neoforge 是老写法，等价于对应类型的 loader
+                boolean generic = "loader".equals(cmd);
+                int base = generic ? 2 : 1;
+                LoaderType type = LoaderType.fromId(generic ? (a.size() > 1 ? a.get(1) : null) : cmd);
+                if (type == null || a.size() <= base) {
+                    System.out.println("用法: loader <fabric|forge|neoforge> <MC版本> [加载器版本]");
+                    System.out.println("      fabric/forge/neoforge <MC版本> [加载器版本] 也可（老写法）");
+                    return;
+                }
+                String mc = a.get(base);
+                String loaderVersion = a.size() > base + 1 ? a.get(base + 1) : null;
                 try (LauncherService svc = new LauncherService(Path.of(dir))) {
                     ConsoleListener listener = new ConsoleListener();
-                    String loaderVersion = a.size() > 2 ? a.get(2) : null;
                     if (loaderVersion == null) {
-                        var list = svc.listLoaderVersions(LoaderType.FABRIC, mc);
+                        var list = svc.listLoaderVersions(type, mc);
                         if (list.isEmpty()) {
-                            System.out.println("没有找到 " + mc + " 可用的 Fabric 版本");
-                        } else {
-                            loaderVersion = list.stream()
-                                    .filter(com.yjx.launcher.loader.LoaderVersion::recommended)
-                                    .findFirst().orElse(list.get(0)).version();
-                            System.out.println("[选用加载器] Fabric " + loaderVersion + "（推荐）");
+                            System.out.println("没有找到 " + mc + " 可用的 " + type.displayName() + " 版本");
+                            return;
                         }
+                        loaderVersion = list.stream()
+                                .filter(com.yjx.launcher.loader.LoaderVersion::recommended)
+                                .findFirst().orElse(list.get(0)).version();
+                        System.out.println("[选用加载器] " + type.displayName() + " " + loaderVersion + "（推荐）");
                     }
                     if (loaderVersion != null) {
-                        String newId = svc.installLoader(LoaderType.FABRIC, mc, loaderVersion, listener);
+                        String newId = svc.installLoader(type, mc, loaderVersion, listener);
                         System.out.println("[完成] 已安装 " + newId);
                         System.out.println("启动: cli run " + newId + " --dir " + dir);
                     }
@@ -287,6 +296,8 @@ public final class Main {
                   install <版本>               仅下载
                   run     <版本>               下载并启动
                   fabric  <MC版本> [加载器版本]  安装 Fabric（不填加载器版本则用推荐版）
+                  loader  <fabric|forge|neoforge> <MC版本> [加载器版本]
+                                             安装任意加载器（Forge/NeoForge 会运行官方 installer）
 
                 资源搜索（CurseForge 镜像 + Modrinth 双源）:
                   resource <类型> [关键词] [--mc 版本] [--loader fabric] [--source all]

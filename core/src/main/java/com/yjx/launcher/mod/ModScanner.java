@@ -39,7 +39,8 @@ public final class ModScanner {
                           String name,
                           String version,
                           String loader,
-                          boolean enabled) {
+                          boolean enabled,
+                          byte[] icon) {
 
         /** 展示名：优先 mod 的 name，缺省用文件名。 */
         public String displayName() {
@@ -50,6 +51,7 @@ public final class ModScanner {
     private static final Pattern MOD_ID = Pattern.compile("modId\\s*=\\s*\"([^\"]+)\"");
     private static final Pattern DISPLAY_NAME = Pattern.compile("displayName\\s*=\\s*\"([^\"]+)\"");
     private static final Pattern TOML_VERSION = Pattern.compile("version\\s*=\\s*\"([^\"]+)\"");
+    private static final Pattern LOGO_FILE = Pattern.compile("logoFile\\s*=\\s*\"([^\"]+)\"");
 
     /** 进程内扫描缓存：目录 mtime + 文件数变化时才重扫（新装/删 mod 会触发）。 */
     private static final java.util.Map<String, CacheEntry> CACHE =
@@ -184,6 +186,7 @@ public final class ModScanner {
         String name = null;
         String version = null;
         String loader = null;
+        byte[] icon = null;
         try (ZipFile zip = new ZipFile(file.toFile())) {
             ZipEntry fabric = zip.getEntry("fabric.mod.json");
             if (fabric != null) {
@@ -192,6 +195,7 @@ public final class ModScanner {
                 name = str(o, "name");
                 version = str(o, "version");
                 loader = "Fabric";
+                icon = readFabricIcon(zip, o);
             } else {
                 ZipEntry forge = zip.getEntry("META-INF/mods.toml");
                 ZipEntry neoforge = zip.getEntry("META-INF/neoforge.mods.toml");
@@ -202,16 +206,66 @@ public final class ModScanner {
                     name = firstMatch(DISPLAY_NAME, text);
                     version = firstMatch(TOML_VERSION, text);
                     loader = neoforge != null ? "NeoForge" : "Forge";
+                    String logo = firstMatch(LOGO_FILE, text);
+                    if (logo != null) {
+                        icon = readEntryBytes(zip, logo);
+                    }
                 }
             }
         } catch (Exception ignored) {
-            // 坏 jar / 不是 zip：按文件名展示，modId 留空
+            // 坏 jar / 不是 zip：按文件名展示，modId / 图标留空
         }
         // Forge 常见占位符，不是真版本号
         if (version != null && (version.contains("${") || version.isBlank())) {
             version = null;
         }
-        return new ModInfo(file, fileName, modId, name, version, loader, enabled);
+        return new ModInfo(file, fileName, modId, name, version, loader, enabled, icon);
+    }
+
+    /** Fabric 的 icon 字段：字符串路径或 {"64": path, "128": path} 对象。 */
+    private static byte[] readFabricIcon(ZipFile zip, JsonObject o) {
+        String path = null;
+        try {
+            if (o.has("icon") && !o.get("icon").isJsonNull()) {
+                var element = o.get("icon");
+                if (element.isJsonPrimitive()) {
+                    path = element.getAsString();
+                } else if (element.isJsonObject()) {
+                    JsonObject obj = element.getAsJsonObject();
+                    // 优先小尺寸（列表里够用，省内存）
+                    for (String key : new String[]{"64", "128", "256", "48", "32"}) {
+                        if (obj.has(key) && !obj.get(key).isJsonNull()) {
+                            path = obj.get(key).getAsString();
+                            break;
+                        }
+                    }
+                    if (path == null) {
+                        for (var entry : obj.entrySet()) {
+                            path = entry.getValue().getAsString();
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // 格式怪就放弃图标
+        }
+        return path == null ? null : readEntryBytes(zip, path);
+    }
+
+    /** 读 jar 内某个 entry 的字节（找不到返回 null）。 */
+    private static byte[] readEntryBytes(ZipFile zip, String path) {
+        try {
+            ZipEntry entry = zip.getEntry(path);
+            if (entry == null || entry.isDirectory()) {
+                return null;
+            }
+            try (InputStream in = zip.getInputStream(entry)) {
+                return in.readAllBytes();
+            }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static String readText(ZipFile zip, ZipEntry entry) throws IOException {

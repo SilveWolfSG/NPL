@@ -673,8 +673,41 @@ public final class AppShell extends StackPane {
 
     /** 版本选择抽屉内容：已安装版本列表。 */
     private javafx.scene.Node buildVersionPickerPane() {
+        javafx.scene.layout.VBox content = new javafx.scene.layout.VBox(12);
+        content.setPadding(new javafx.geometry.Insets(12));
+
+        // 游戏目录（对齐 PCL 版本选择：文件夹列表 + 添加已有文件夹 + 导入整合包）
+        javafx.scene.control.Label dirTitle = new javafx.scene.control.Label("游戏目录");
+        dirTitle.getStyleClass().add("settings-section-title");
+        javafx.scene.layout.VBox dirList = new javafx.scene.layout.VBox(6);
+        Path currentDir = controller.gameDir();
+        for (Path dir : LauncherConfig.gameDirHistory()) {
+            javafx.scene.control.Button dirRow = new javafx.scene.control.Button(dir.toString());
+            dirRow.getStyleClass().add("version-entry");
+            if (currentDir != null && currentDir.equals(dir)) {
+                dirRow.getStyleClass().add("version-entry-selected");
+            }
+            dirRow.setMaxWidth(Double.MAX_VALUE);
+            dirRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+            dirRow.setOnAction(e -> {
+                versionDrawer.close();
+                switchGameDir(dir);
+            });
+            dirList.getChildren().add(dirRow);
+        }
+        javafx.scene.control.Button addDir = new javafx.scene.control.Button("添加已有文件夹");
+        addDir.getStyleClass().add("ghost-button");
+        addDir.setOnAction(e -> pickGameDirForDrawer());
+        javafx.scene.control.Button importPack = new javafx.scene.control.Button("导入整合包");
+        importPack.getStyleClass().add("ghost-button");
+        importPack.setOnAction(e -> importModpackFromDrawer());
+        javafx.scene.layout.HBox dirActions =
+                new javafx.scene.layout.HBox(8, addDir, importPack);
+
+        // 已安装版本列表
+        javafx.scene.control.Label versionTitle = new javafx.scene.control.Label("已安装版本");
+        versionTitle.getStyleClass().add("settings-section-title");
         javafx.scene.layout.VBox list = new javafx.scene.layout.VBox(8);
-        list.setPadding(new javafx.geometry.Insets(12));
         if (installed.isEmpty()) {
             javafx.scene.control.Label empty = new javafx.scene.control.Label("还没有安装任何版本");
             empty.getStyleClass().add("settings-hint");
@@ -696,11 +729,45 @@ public final class AppShell extends StackPane {
                 list.getChildren().add(row);
             }
         }
+
+        content.getChildren().addAll(dirTitle, dirList, dirActions,
+                new javafx.scene.control.Separator(), versionTitle, list);
         javafx.scene.control.ScrollPane scroll =
-                new javafx.scene.control.ScrollPane(list);
+                new javafx.scene.control.ScrollPane(content);
         scroll.setFitToWidth(true);
         scroll.getStyleClass().add("settings-scroll");
         return scroll;
+    }
+
+    /** 版本选择抽屉里「添加已有文件夹」：选目录后切过去。 */
+    private void pickGameDirForDrawer() {
+        javafx.stage.DirectoryChooser chooser = new javafx.stage.DirectoryChooser();
+        chooser.setTitle("选择 .minecraft 目录");
+        Path current = controller.gameDir();
+        if (current != null && Files.isDirectory(current)) {
+            chooser.setInitialDirectory(current.toFile());
+        }
+        java.io.File chosen = chooser.showDialog(getScene() == null ? null : getScene().getWindow());
+        if (chosen != null) {
+            versionDrawer.close();
+            switchGameDir(chosen.toPath());
+        }
+    }
+
+    /** 版本选择抽屉里「导入整合包」：选 .mrpack 后后台安装。 */
+    private void importModpackFromDrawer() {
+        javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("选择 Modrinth 整合包（.mrpack）");
+        chooser.getExtensionFilters().add(
+                new javafx.stage.FileChooser.ExtensionFilter("Modrinth 整合包 (*.mrpack)", "*.mrpack"));
+        java.io.File file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
+        if (file != null) {
+            versionDrawer.close();
+            controller.installModpack(file.toPath(), launchBar, id -> {
+                pendingSelectId = id;
+                reloadInstalled();
+            });
+        }
     }
 
     private void showPage(Node page) {

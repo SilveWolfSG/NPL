@@ -44,12 +44,14 @@ public final class VanillaDownloadPane extends StackPane {
     /**
      * 是否自动探测 Forge / NeoForge 的加载器版本。
      *
-     * <p>core 的 {@code installLoader} 对这两个加载器还会抛「自动安装尚未实现」，探测出来也装不了；
-     * 而它们的元数据接口（promotions_slim.json / maven-metadata.xml）在部分网络下要几十秒甚至超时，
-     * 会把单线程 worker 占住、拖慢后面的 Fabric 安装。所以当前关闭：第二级只探测 Fabric，
-     * Forge / NeoForge 显示「暂不支持自动安装」。core 实现后把这里改成 true 即可恢复探测。</p>
+     * <p>core 的 {@code installLoader} 现在对这两个加载器会运行官方 installer
+     * （见 {@code core/.../loader/ForgeInstaller.java}），所以这里打开探测、把选择权交给用户。</p>
+     *
+     * <p>注意：它们的元数据接口（promotions_slim.json / maven-metadata.xml）在部分网络下
+     * 要几十秒甚至超时，而下载中心的查询是单线程排队的，所以 Fabric 排在第一个探测，
+     * 先让 Fabric 行可用，Forge / NeoForge 慢也不会挡住 Fabric。</p>
      */
-    private static final boolean PROBE_UNSUPPORTED_LOADERS = false;
+    private static final boolean PROBE_UNSUPPORTED_LOADERS = true;
 
     /** 版本分组：对应 PCL 的正式版 / 预览版 / 远古版 / 愚人节版。 */
     private enum Category {
@@ -88,6 +90,9 @@ public final class VanillaDownloadPane extends StackPane {
     private final Label downloadHint = new Label();
     private final VBox level2 = new VBox(16);
     private final Map<LoaderType, LoaderRow> rows = new LinkedHashMap<>();
+    private final FabricApiRow fabricApiRow;
+    private OptiFineRow optiFineRow;
+    private com.yjx.launcher.loader.OptiFineSource.Entry pendingOptiFine;
     private final BooleanProperty loadersSettled = new SimpleBooleanProperty(true);
     private int probesRemaining;
 
@@ -107,6 +112,7 @@ public final class VanillaDownloadPane extends StackPane {
     public VanillaDownloadPane(LaunchController controller, LaunchBar launchBar) {
         this.controller = controller;
         this.launchBar = launchBar;
+        this.fabricApiRow = new FabricApiRow(controller);
         getStyleClass().add("vanilla-pane");
 
         buildLevel1();
@@ -221,9 +227,29 @@ public final class VanillaDownloadPane extends StackPane {
         if (mc == null || isBusy()) {
             return;
         }
+        if (pendingOptiFine != null) {
+            // OptiFine 走官方安装器：下载并拉起 GUI，用户点 Install
+            launchBar.begin("正在下载 OptiFine 安装器 " + pendingOptiFine.displayVersion() + " …");
+            controller.startOptiFineInstaller(pendingOptiFine, launchBar, null, null);
+            return;
+        }
         if (pendingType == null) {
             launchBar.begin("准备安装原版 " + mc + " …");
             controller.install(mc, launchBar, id -> afterInstalled(id));
+            return;
+        }
+        if (pendingType == LoaderType.FABRIC) {
+            // Fabric API 是可选前置：勾了就先装 Fabric 再把它的 jar 放进 mods
+            String apiVersion = fabricApiRow.isSelected() ? fabricApiRow.chosenVersion() : null;
+            launchBar.begin("准备安装 " + mc + " + Fabric " + pendingVersion
+                    + (apiVersion != null ? " + Fabric API " + apiVersion : "") + " …");
+            controller.installLoader(LoaderType.FABRIC, mc, pendingVersion, launchBar, id -> {
+                afterInstalled(id);
+                if (apiVersion != null) {
+                    controller.installModrinthMod("fabric-api", mc, LoaderType.FABRIC, id, launchBar,
+                            null, null);
+                }
+            });
             return;
         }
         launchBar.begin("准备安装 " + mc + " + " + pendingType.displayName() + " " + pendingVersion + " …");
@@ -269,12 +295,14 @@ public final class VanillaDownloadPane extends StackPane {
 
         Label loaderTitle = new Label("选择模组加载器");
         loaderTitle.getStyleClass().add("section-title");
-        Label loaderHint = new Label("不选加载器就是纯原版；选 Fabric 会自动补齐对应原版");
+        Label loaderHint = new Label("不选加载器就是纯原版；选了加载器会自动补齐对应原版"
+                + "（Forge / NeoForge 要运行官方 installer，需要联网，可能几分钟）");
         loaderHint.getStyleClass().add("section-hint");
         VBox loaderTitleBox = new VBox(3, loaderTitle, loaderHint);
 
         rows.put(LoaderType.FABRIC, new LoaderRow(LoaderType.FABRIC, "轻量，兼容绝大多数现代模组",
                 controller, new RowHandler()));
+        optiFineRow = new OptiFineRow(controller, this::onOptiFineChosen, this::onOptiFineCleared);
         if (PROBE_UNSUPPORTED_LOADERS) {
             // core 支持 Forge / NeoForge 自动安装后把上面的开关改成 true，这两行会自动探测
             rows.put(LoaderType.FORGE, new LoaderRow(LoaderType.FORGE, "老牌加载器，模组生态最广",
@@ -282,17 +310,18 @@ public final class VanillaDownloadPane extends StackPane {
             rows.put(LoaderType.NEOFORGE, new LoaderRow(LoaderType.NEOFORGE, "Forge 社区分支，面向新版本",
                     controller, new RowHandler()));
             loaderRowsBox.getChildren().addAll(rows.get(LoaderType.FORGE), rows.get(LoaderType.NEOFORGE),
-                    rows.get(LoaderType.FABRIC),
-                    buildStaticLoaderRow("OptiFine", "光影 / 画质增强", "无", "loader-status-unavailable"));
+                    rows.get(LoaderType.FABRIC), fabricApiRow, optiFineRow);
         } else {
             loaderRowsBox.getChildren().addAll(
                     buildStaticLoaderRow("Forge", "需要运行官方 installer，后续版本支持",
                             "暂不支持自动安装", "loader-status-unsupported"),
                     buildStaticLoaderRow("NeoForge", "需要运行官方 installer，后续版本支持",
                             "暂不支持自动安装", "loader-status-unsupported"),
-                    rows.get(LoaderType.FABRIC),
-                    buildStaticLoaderRow("OptiFine", "光影 / 画质增强", "无", "loader-status-unavailable"));
+                    rows.get(LoaderType.FABRIC), fabricApiRow, optiFineRow);
         }
+        // Fabric API 行默认隐藏，只有选了 Fabric 才出现
+        fabricApiRow.setVisible(false);
+        fabricApiRow.setManaged(false);
 
         ScrollPane loaderScroll = new ScrollPane(loaderRowsBox);
         loaderScroll.getStyleClass().add("download-scroll");
@@ -341,13 +370,42 @@ public final class VanillaDownloadPane extends StackPane {
     private final class RowHandler implements LoaderRow.Handler {
         @Override
         public void onLoaderChosen(LoaderType type, String loaderVersion) {
-            for (Map.Entry<LoaderType, LoaderRow> entry : rows.entrySet()) {
-                if (entry.getKey() != type) {
-                    entry.getValue().clearChoice();
-                }
-            }
             pendingType = type;
             pendingVersion = loaderVersion;
+            pendingOptiFine = null;
+            // 加载器互斥：选了 Fiber 就不能再选 Forge / NeoForge（PCL 同款灰显提示）
+            for (Map.Entry<LoaderType, LoaderRow> entry : rows.entrySet()) {
+                if (entry.getKey() != type) {
+                    entry.getValue().markIncompatible(type.displayName());
+                }
+            }
+            // OptiFine 只和 Fabric 冲突；和 Forge / NeoForge 可共存
+            if (type == LoaderType.FABRIC) {
+                optiFineRow.markIncompatible("Fabric");
+            } else {
+                optiFineRow.markCompatible();
+            }
+            boolean fabric = type == LoaderType.FABRIC;
+            fabricApiRow.setVisible(fabric);
+            fabricApiRow.setManaged(fabric);
+            if (fabric) {
+                fabricApiRow.loadFor(currentMc);
+            }
+            updateDownloadHint();
+        }
+
+        @Override
+        public void onLoaderCleared(LoaderType type) {
+            if (pendingType == type) {
+                pendingType = null;
+                pendingVersion = null;
+            }
+            for (LoaderRow row : rows.values()) {
+                row.markCompatible();
+            }
+            optiFineRow.markCompatible();
+            fabricApiRow.setVisible(false);
+            fabricApiRow.setManaged(false);
             updateDownloadHint();
         }
 
@@ -358,6 +416,32 @@ public final class VanillaDownloadPane extends StackPane {
                 loadersSettled.set(true);
             }
         }
+    }
+
+    /** OptiFine 行选中：与 Fabric 互斥，Forge / NeoForge 保持可选。 */
+    private void onOptiFineChosen(com.yjx.launcher.loader.OptiFineSource.Entry entry) {
+        pendingOptiFine = entry;
+        pendingType = null;
+        pendingVersion = null;
+        for (Map.Entry<LoaderType, LoaderRow> row : rows.entrySet()) {
+            if (row.getKey() == LoaderType.FABRIC) {
+                row.getValue().markIncompatible("OptiFine");
+            } else {
+                row.getValue().markCompatible();
+            }
+        }
+        fabricApiRow.setVisible(false);
+        fabricApiRow.setManaged(false);
+        updateDownloadHint();
+    }
+
+    /** OptiFine 行取消选择：其他行恢复可选。 */
+    private void onOptiFineCleared() {
+        pendingOptiFine = null;
+        for (LoaderRow row : rows.values()) {
+            row.markCompatible();
+        }
+        updateDownloadHint();
     }
 
     private void buildStatusLayer() {
@@ -484,7 +568,7 @@ public final class VanillaDownloadPane extends StackPane {
                 continue;
             }
             CollapsibleGroup group = new CollapsibleGroup(category.label, versions.size() + " 个");
-            group.setContentSupplier(() -> buildVersionRows(versions));
+            group.setContentSupplier(() -> buildVersionRows(category, versions));
             group.setOnToggle(open -> {
                 if (open) {
                     expandedGroups.add(category.label);
@@ -499,13 +583,60 @@ public final class VanillaDownloadPane extends StackPane {
         }
     }
 
-    private List<Node> buildVersionRows(List<LauncherService.VersionEntry> versions) {
-        List<Node> rowsOut = new ArrayList<>();
-        for (LauncherService.VersionEntry entry : versions) {
-            rowsOut.add(buildVersionRow(entry));
+    private List<Node> buildVersionRows(Category category, List<LauncherService.VersionEntry> versions) {
+        // 正式版按大版本（1.20 / 1.21 / 26.3 …）分组：先展开大版本，再点具体版本号
+        if (category != Category.RELEASE) {
+            List<Node> rowsOut = new ArrayList<>();
+            for (LauncherService.VersionEntry entry : versions) {
+                rowsOut.add(buildVersionRow(entry));
+            }
+            return rowsOut;
         }
-        return rowsOut;
+        Map<String, List<LauncherService.VersionEntry>> byMajor = new LinkedHashMap<>();
+        for (LauncherService.VersionEntry entry : versions) {
+            byMajor.computeIfAbsent(majorOf(entry.id()), key -> new ArrayList<>()).add(entry);
+        }
+        List<Node> out = new ArrayList<>();
+        boolean firstMajor = true;
+        for (Map.Entry<String, List<LauncherService.VersionEntry>> group : byMajor.entrySet()) {
+            String major = group.getKey();
+            List<LauncherService.VersionEntry> list = group.getValue();
+            CollapsibleGroup sub = new CollapsibleGroup(major, list.size() + " 个");
+            sub.setContentSupplier(() -> {
+                List<Node> rowsOut = new ArrayList<>();
+                for (LauncherService.VersionEntry entry : list) {
+                    rowsOut.add(buildVersionRow(entry));
+                }
+                return rowsOut;
+            });
+            String key = "RELEASE/" + major;
+            sub.setOnToggle(open -> {
+                if (open) {
+                    expandedGroups.add(key);
+                } else {
+                    expandedGroups.remove(key);
+                }
+            });
+            // 默认展开最新的大版本（第一个），其余收起由用户点开
+            boolean expand = expandedGroups.contains(key) || (firstMajor && expandedGroups.isEmpty());
+            sub.setExpanded(expand);
+            out.add(sub);
+            firstMajor = false;
+        }
+        return out;
     }
+
+    /** 大版本号：{@code 1.21.11 → 1.21}、{@code 1.20.4 → 1.20}、{@code 26.3 → 26.3}。 */
+    private static String majorOf(String id) {
+        if (id == null || id.isBlank()) {
+            return "其他";
+        }
+        java.util.regex.Matcher matcher = MAJOR_PATTERN.matcher(id);
+        return matcher.find() ? matcher.group(1) : id;
+    }
+
+    private static final java.util.regex.Pattern MAJOR_PATTERN =
+            java.util.regex.Pattern.compile("^(\\d+\\.\\d+)");
 
     private Node buildVersionRow(LauncherService.VersionEntry entry) {
         Label id = new Label(entry.id());
@@ -544,11 +675,14 @@ public final class VanillaDownloadPane extends StackPane {
         currentMc = mcVersion;
         pendingType = null;
         pendingVersion = null;
+        pendingOptiFine = null;
         configVersion.setText(mcVersion);
+        fabricApiRow.setVisible(false);
+        fabricApiRow.setManaged(false);
+        optiFineRow.loadFor(mcVersion);
 
-        // 只自动探测 Fabric：它是当前唯一能真正安装的加载器，BMCLAPI 镜像几乎秒回。
-        // Forge / NeoForge 的 installLoader 在 core 里还没实现，探测也没有意义，
-        // 而且它们的元数据接口很慢，会把单 worker 线程占住，所以这里直接不请求。
+        // Fabric 排第一：它的元数据最快，Forge / NeoForge 的接口慢也不会挡住 Fabric 行可用。
+        // Forge / NeoForge 安装时要运行官方 installer（联网下 libraries，可能跑几分钟）。
         List<LoaderType> probeTypes = PROBE_UNSUPPORTED_LOADERS
                 ? List.of(LoaderType.FABRIC, LoaderType.FORGE, LoaderType.NEOFORGE)
                 : List.of(LoaderType.FABRIC);
@@ -567,6 +701,11 @@ public final class VanillaDownloadPane extends StackPane {
     private void updateDownloadHint() {
         if (currentMc == null) {
             downloadHint.setText("");
+            return;
+        }
+        if (pendingOptiFine != null) {
+            downloadHint.setText("将安装 " + currentMc + " + OptiFine " + pendingOptiFine.displayVersion()
+                    + "（会弹出官方安装器，请点 Install）");
             return;
         }
         if (pendingType == null) {
