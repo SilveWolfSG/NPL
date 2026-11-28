@@ -10,28 +10,30 @@ build/
 *.ipr
 *.iws
 
-# 测试用游戏目录
+# Test game directories
 .test-mc/
 mc-test/
+test-mc/
 
-# 日志与临时文件
+# Logs and temp files
 *.log
 *.part
 hs_err_pid*.log
 replay_pid*.log
 
-# 调试临时产物
+# Debug temp files
 _*.err
 _*.png
 _commitmsg.txt
 ui-preview.png
 ui/preview-*.png
 
-# 打包产物（jpackage 生成的绿色版，138MB，不入库）
+# Packaging output
 dist/
-test-mc/
 
-# client_id 构建注入（隐私：不进仓库）
+# Build-injected private config (client_id etc.)
 secrets/
 ui/src/main/resources/com/yjx/launcher/ui/client-id.properties
 
+# Local dev notes
+MEMORY.md

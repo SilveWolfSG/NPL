@@ -292,7 +292,7 @@ public final class ForgeInstaller implements AutoCloseable {
         checkCancelled();
         Downloader dl = new Downloader(http, 8);
         activeDownloader = dl;
-        // Downloader 的 body 读取没有超时（网络卡住会永久挂起，见 MEMORY.md），
+        // Downloader 的 body 读取没有超时（网络卡住会永久挂起），
         // 所以这里用线程 + 超时兜底：预下载超时就放弃，让 installer 自己上，
         // 不能因为预下载把整个安装卡死。
         ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
