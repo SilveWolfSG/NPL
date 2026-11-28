@@ -352,9 +352,20 @@ public final class LauncherConfig {
     // ===== 微软登录 client_id =====
 
     /** Azure 公共客户端应用 ID；没配置返回 null。 */
+    /**
+     * 内置默认 client_id（作者注册的 Azure 公共客户端应用，注册步骤见 README/设置页说明）。
+     *
+     * <p>留空时要求用户自己在设置里填；填上之后就是「开箱即用」：别人下载启动器直接点正版登录
+     * 就能用，不需要各自注册。用户设置里填了非空值时优先用用户的值（便于调试/临时换应用）。</p>
+     */
+    public static final String DEFAULT_MICROSOFT_CLIENT_ID = "";
+
     public static String microsoftClientId() {
         String value = readAll().get(KEY_MICROSOFT_CLIENT_ID);
-        return (value == null || value.isBlank()) ? null : value.strip();
+        if (value != null && !value.isBlank()) {
+            return value.strip();
+        }
+        return DEFAULT_MICROSOFT_CLIENT_ID.isBlank() ? null : DEFAULT_MICROSOFT_CLIENT_ID.strip();
     }
 
     /** 记录 client_id；传 null / 空串表示清除。 */
