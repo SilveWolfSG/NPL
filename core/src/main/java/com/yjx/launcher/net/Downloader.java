@@ -224,17 +224,55 @@ public final class Downloader implements AutoCloseable {
             }
             throw new IOException("HTTP " + resp.statusCode() + " for " + url);
         }
+        // ===== 响应体读超时守卫 =====
+        // HttpRequest.timeout 只覆盖到「响应头返回」；响应体读取本身没有超时，网络卡住时
+        // read() 会永久阻塞（表现为安装卡死、取消也停不下来的假象）。这里用守护线程监控
+        // 「最后读到数据」的时间：超过 30 秒没新数据就关闭流，read 抛 IOException 后
+        // 走 fetch() 的重试/回退逻辑。
+        final long idleTimeoutNanos = 30_000_000_000L;
+        final java.util.concurrent.atomic.AtomicLong lastReadAt =
+                new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+        final java.util.concurrent.atomic.AtomicBoolean readFinished =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final InputStream body = resp.body();
+        Thread watchdog = new Thread(() -> {
+            try {
+                while (!readFinished.get()) {
+                    Thread.sleep(5_000L);
+                    if (readFinished.get()) {
+                        return;
+                    }
+                    if (System.nanoTime() - lastReadAt.get() >= idleTimeoutNanos) {
+                        try {
+                            // 关闭流会让阻塞中的 read() 抛 IOException，由上层重试
+                            body.close();
+                        } catch (IOException ignored) {
+                            // 关不掉也拦不住读线程，交给上层超时重试
+                        }
+                        return;
+                    }
+                }
+            } catch (InterruptedException ignored) {
+                // 下载结束时会 interrupt 收尾
+            }
+        }, "npl-download-idle-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
         // 分块拷贝（而不是 in.transferTo）：每个分块检查一次取消，
         // 否则几百 MB 的资源包要等整个文件下完才停得下来
-        try (InputStream in = resp.body(); OutputStream out = Files.newOutputStream(part)) {
+        try (InputStream in = body; OutputStream out = Files.newOutputStream(part)) {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) >= 0) {
+                lastReadAt.set(System.nanoTime());
                 if (cancelled) {
                     throw new InterruptedException("下载已取消");
                 }
                 out.write(buffer, 0, read);
             }
+        } finally {
+            readFinished.set(true);
+            watchdog.interrupt();
         }
 
         if (cancelled) {
