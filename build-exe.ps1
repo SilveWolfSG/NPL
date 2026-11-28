@@ -1,4 +1,4 @@
-# 打包 NullPointer Launcher 为免安装绿色版（exe + 内置 JRE）
+﻿# 打包 NullPointer Launcher 为免安装绿色版（exe + 内置 JRE）
 # 用法：powershell -ExecutionPolicy Bypass -File build-exe.ps1
 # 产物：dist\NPL\ （整个目录可拷走，双击 NPL.exe 运行）
 #
