@@ -60,10 +60,22 @@ public final class SkinAvatar {
     /** 默认皮肤头像缓存（从已安装版本 jar 里提取的史蒂夫头）。 */
     private static Image defaultHead;
 
-    /** 离线头像：从已安装版本的 client jar 里提取默认皮肤（史蒂夫）并裁头；失败返回 null。 */
+    /** 离线头像：优先用内置默认皮肤，其次从已安装版本的 client jar 里提取；失败返回 null。 */
     public static Image loadDefault(java.nio.file.Path gameDir) {
         if (defaultHead != null) {
             return defaultHead;
+        }
+        // 内置默认皮肤（随应用发布）：不管游戏目录里有没有版本都能显示头像
+        try (var in = SkinAvatar.class.getResourceAsStream("/com/yjx/launcher/ui/default-skin.png")) {
+            if (in != null) {
+                Image head = cropHead(new Image(in));
+                if (head != null) {
+                    defaultHead = head;
+                    return head;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 资源读不到就退回扫版本 jar
         }
         if (gameDir == null) {
             return null;
