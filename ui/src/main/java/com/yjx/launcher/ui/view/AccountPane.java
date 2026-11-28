@@ -161,11 +161,13 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         avatar.setPickOnBounds(true);
         avatar.setOnMouseClicked(e -> registerAvatarClick());
         // 正版头像：叠在首字母上面，有皮肤图时显示
-        avatarImage.setFitWidth(68);
-        avatarImage.setFitHeight(68);
-        avatarImage.setPreserveRatio(true);
+        avatarImage.setFitWidth(64);
+        avatarImage.setFitHeight(64);
+        avatarImage.setPreserveRatio(false);
+        // 关掉插值：8x8 的皮肤头要放大成像素块才清晰（开了平滑会糊成一团）
+        avatarImage.setSmooth(false);
         avatarImage.setVisible(false);
-        avatarImage.setClip(new javafx.scene.shape.Circle(34, 34, 34));
+        avatarImage.setClip(new javafx.scene.shape.Circle(32, 32, 32));
         avatar.getChildren().add(avatarImage);
 
         name.getStyleClass().add("account-name");

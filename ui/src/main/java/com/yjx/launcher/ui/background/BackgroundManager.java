@@ -111,7 +111,8 @@ public final class BackgroundManager {
         if (image == null) {
             return false;
         }
-        view.setImage(image);
+        // 默认壁纸人物偏左，往右挪一点让主体更居中（焦点越靠左，图片整体越往右）
+        view.setImage(image, 0.42, 0.5, 1.0);
         return true;
     }
 
