@@ -43,6 +43,10 @@ public final class DownloadCenterView extends BorderPane {
     };
     private boolean dirty = true;
     private boolean modActive;
+    private boolean modpackActive;
+    /** 整合包页（导入 .mrpack）。 */
+    private final VBox modpackPage = new VBox();
+    private final Button modpackButton = new Button("整合包");
     /** 从文件导入整合包（.mrpack）：外层负责安装。 */
     private java.util.function.Consumer<java.nio.file.Path> onImportModpack = path -> {
     };
@@ -60,6 +64,7 @@ public final class DownloadCenterView extends BorderPane {
 
         // 顶部标题/返回由外层 RightDrawer 提供，这里不再重复
         setLeft(buildNav());
+        buildModpackPage();
         setCenter(vanilla);
         applyNavState();
 
@@ -111,6 +116,7 @@ public final class DownloadCenterView extends BorderPane {
     public void showMod() {
         if (!modActive) {
             modActive = true;
+            modpackActive = false;
             vanilla.setVisible(false);
             vanilla.setManaged(false);
             setCenter(mod);
@@ -123,6 +129,48 @@ public final class DownloadCenterView extends BorderPane {
         updateCenterVisibility();
     }
 
+    /** 切到「整合包」页签：导入 .mrpack（在线下载后续支持）。 */
+    public void showModpack() {
+        if (modpackActive) {
+            return;
+        }
+        modpackActive = true;
+        if (modActive) {
+            modActive = false;
+            mod.onHidden();
+        }
+        vanilla.setVisible(false);
+        vanilla.setManaged(false);
+        setCenter(modpackPage);
+        applyNavState();
+        if (!launchBar.isBusy()) {
+            launchBar.setStatus("整合包 · 导入 .mrpack 文件安装");
+        }
+        updateCenterVisibility();
+    }
+
+    /** 构建整合包页：说明 + 导入按钮。 */
+    private void buildModpackPage() {
+        modpackPage.setSpacing(14);
+        modpackPage.getStyleClass().add("page-cards");
+
+        Label title = new Label("整合包");
+        title.getStyleClass().add("page-title");
+
+        Label hint = new Label("导入 Modrinth 的 .mrpack：自动装好对应原版和加载器、下载包内 Mod、解压配置。");
+        hint.getStyleClass().add("section-hint");
+        hint.setWrapText(true);
+
+        Button importButton = new Button("导入 .mrpack 文件");
+        importButton.getStyleClass().add("ghost-button");
+        importButton.setOnAction(e -> pickModpackFile());
+
+        Label onlineHint = new Label("在线浏览整合包（Modrinth / CurseForge）后续支持");
+        onlineHint.getStyleClass().add("settings-hint");
+
+        modpackPage.getChildren().addAll(title, hint, importButton, onlineHint);
+    }
+
     /** 切回「原版游戏」页签。 */
     public void showVanilla() {
         if (modActive) {
@@ -131,6 +179,7 @@ public final class DownloadCenterView extends BorderPane {
             setCenter(vanilla);
             applyNavState();
         }
+        modpackActive = false;
         vanilla.setVisible(true);
         vanilla.setManaged(true);
         updateCenterVisibility();
@@ -185,12 +234,10 @@ public final class DownloadCenterView extends BorderPane {
 
         nav.getChildren().addAll(groupTitle, vanillaButton, communityTitle, modButton);
 
-        // 整合包：从文件导入 .mrpack（在线下载后续再接）
-        Button modpackButton = new Button("整合包");
         modpackButton.getStyleClass().add("nav-button");
         modpackButton.setMaxWidth(Double.MAX_VALUE);
         modpackButton.setAlignment(Pos.CENTER_LEFT);
-        modpackButton.setOnAction(e -> pickModpackFile());
+        modpackButton.setOnAction(e -> showModpack());
         nav.getChildren().add(modpackButton);
 
         for (String name : PLACEHOLDER_CATEGORIES) {
@@ -222,8 +269,9 @@ public final class DownloadCenterView extends BorderPane {
     }
 
     private void applyNavState() {
-        setActive(vanillaButton, !modActive);
+        setActive(vanillaButton, !modActive && !modpackActive);
         setActive(modButton, modActive);
+        setActive(modpackButton, modpackActive);
     }
 
     private static void setActive(Button button, boolean active) {
@@ -232,7 +280,7 @@ public final class DownloadCenterView extends BorderPane {
     }
 
     private void updateCenterVisibility() {
-        Node center = modActive ? mod : vanilla;
+        Node center = modpackActive ? modpackPage : (modActive ? mod : vanilla);
         center.setVisible(true);
         center.setManaged(true);
     }
