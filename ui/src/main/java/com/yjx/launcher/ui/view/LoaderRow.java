@@ -289,11 +289,8 @@ final class LoaderRow extends VBox {
             return;
         }
         status.getStyleClass().setAll("loader-status", "loader-status-ready");
-        if (type == LoaderType.FABRIC) {
-            status.setText("可以添加");
-        } else {
-            status.setText(versions.get(0).version());
-        }
+        // 所有加载器统一显示「可以添加」：版本号只在展开列表里选（PCL 同款）
+        status.setText("可以添加");
     }
 
     private void choose(LoaderVersion item) {
