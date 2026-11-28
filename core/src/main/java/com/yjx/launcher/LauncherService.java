@@ -184,6 +184,10 @@ public final class LauncherService implements AutoCloseable {
      */
     public String renameVersion(String fromId, String toId) throws IOException {
         String base = toId == null ? "" : toId.strip();
+        // Windows 文件名清洗：去掉非法字符和结尾的「点 / 空格」。
+        // 结尾点会被系统规范化吃掉，但写文件名时还是带点，导致 versions/<名>/<名>.json 找不到，
+        // 版本在列表里直接消失（测试发现）。
+        base = base.replaceAll("[<>:\"/\\\\|?*]", "_").replaceAll("[. ]+$", "").strip();
         if (base.isEmpty() || base.equals(fromId)) {
             return fromId;
         }

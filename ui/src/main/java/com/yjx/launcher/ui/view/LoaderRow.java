@@ -168,6 +168,8 @@ final class LoaderRow extends VBox {
         incompatible = false;
         header.setDisable(false);
         setOpacity(1.0);
+        clearButton.setVisible(false);
+        clearButton.setManaged(false);
         collapse();
         status.getStyleClass().setAll("loader-status", "loader-status-loading");
         status.setText("获取中…");
