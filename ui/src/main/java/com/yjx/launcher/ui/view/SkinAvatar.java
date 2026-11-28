@@ -32,7 +32,7 @@ public final class SkinAvatar {
         }
     }
 
-    /** 从 64x64（或 64x32）皮肤图裁出头部 8x8。 */
+    /** 从 64x64（或 64x32）皮肤图裁出头部并放大成 64x64 的像素块（最近邻，避免缩放糊化）。 */
     public static Image cropHead(Image skin) {
         if (skin == null || skin.isError()) {
             return null;
@@ -46,12 +46,21 @@ public final class SkinAvatar {
         if (reader == null) {
             return null;
         }
+        // 头部正面区域是 8x8，放大 8 倍 = 64x64：手动最近邻放大，
+        // 交给 ImageView 缩放会经过纹理过滤，在 DPI 缩放下发糊
         int size = 8;
-        WritableImage out = new WritableImage(size, size);
+        int scale = 8;
+        int outSize = size * scale;
+        WritableImage out = new WritableImage(outSize, outSize);
         PixelWriter writer = out.getPixelWriter();
         for (int x = 0; x < size; x++) {
             for (int y = 0; y < size; y++) {
-                writer.setArgb(x, y, reader.getArgb(8 + x, 8 + y));
+                int argb = reader.getArgb(8 + x, 8 + y);
+                for (int dx = 0; dx < scale; dx++) {
+                    for (int dy = 0; dy < scale; dy++) {
+                        writer.setArgb(x * scale + dx, y * scale + dy, argb);
+                    }
+                }
             }
         }
         return out;
