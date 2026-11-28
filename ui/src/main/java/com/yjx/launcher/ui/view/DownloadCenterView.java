@@ -161,7 +161,7 @@ public final class DownloadCenterView extends BorderPane {
         hint.getStyleClass().add("section-hint");
         hint.setWrapText(true);
 
-        Button importButton = new Button("导入 .mrpack 文件");
+        Button importButton = new Button("导入已有整合包");
         importButton.getStyleClass().add("ghost-button");
         importButton.setOnAction(e -> pickModpackFile());
 
