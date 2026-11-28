@@ -167,7 +167,11 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         // 关掉插值：8x8 的皮肤头要放大成像素块才清晰（开了平滑会糊成一团）
         avatarImage.setSmooth(false);
         avatarImage.setVisible(false);
-        avatarImage.setClip(new javafx.scene.shape.Circle(32, 32, 32));
+        // PCL 同款：方形小圆角，不用圆形裁剪
+        javafx.scene.shape.Rectangle clip = new javafx.scene.shape.Rectangle(64, 64);
+        clip.setArcWidth(12);
+        clip.setArcHeight(12);
+        avatarImage.setClip(clip);
         avatar.getChildren().add(avatarImage);
 
         name.getStyleClass().add("account-name");

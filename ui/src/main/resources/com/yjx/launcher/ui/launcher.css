@@ -261,7 +261,7 @@
 
 .avatar {
     -fx-background-color: linear-gradient(to bottom right, -np-accent, -np-accent-2);
-    -fx-background-radius: 999;
+    -fx-background-radius: 12;
     -fx-text-fill: -np-on-accent;
     -fx-font-size: 22px;
     -fx-font-weight: bold;
@@ -272,7 +272,7 @@
 .avatar-premium {
     -fx-border-color: -np-success;
     -fx-border-width: 2;
-    -fx-border-radius: 999;
+    -fx-border-radius: 12;
 }
 
 .account-name {
