@@ -26,7 +26,7 @@ import java.util.function.Consumer;
  */
 public final class DownloadCenterView extends BorderPane {
 
-    private static final String[] PLACEHOLDER_CATEGORIES = {"整合包", "数据包", "资源包", "光影包"};
+    private static final String[] PLACEHOLDER_CATEGORIES = {"数据包", "资源包", "光影包"};
 
     private final VanillaDownloadPane vanilla;
     private final ModDownloadPane mod;
@@ -43,6 +43,9 @@ public final class DownloadCenterView extends BorderPane {
     };
     private boolean dirty = true;
     private boolean modActive;
+    /** 从文件导入整合包（.mrpack）：外层负责安装。 */
+    private java.util.function.Consumer<java.nio.file.Path> onImportModpack = path -> {
+    };
 
     public DownloadCenterView(LaunchController controller, LaunchBar launchBar) {
         getStyleClass().add("download-center");
@@ -74,6 +77,12 @@ public final class DownloadCenterView extends BorderPane {
     /** 下载/安装完成后通知外层（回主界面并刷新已安装列表）。 */
     public void setOnInstalled(Consumer<String> action) {
         this.onInstalled = action == null ? id -> {
+        } : action;
+    }
+
+    /** 从文件导入整合包（.mrpack）：外层负责安装。 */
+    public void setOnImportModpack(java.util.function.Consumer<java.nio.file.Path> action) {
+        this.onImportModpack = action == null ? path -> {
         } : action;
     }
 
@@ -175,6 +184,15 @@ public final class DownloadCenterView extends BorderPane {
         modButton.setOnAction(e -> showMod());
 
         nav.getChildren().addAll(groupTitle, vanillaButton, communityTitle, modButton);
+
+        // 整合包：从文件导入 .mrpack（在线下载后续再接）
+        Button modpackButton = new Button("整合包");
+        modpackButton.getStyleClass().add("nav-button");
+        modpackButton.setMaxWidth(Double.MAX_VALUE);
+        modpackButton.setAlignment(Pos.CENTER_LEFT);
+        modpackButton.setOnAction(e -> pickModpackFile());
+        nav.getChildren().add(modpackButton);
+
         for (String name : PLACEHOLDER_CATEGORIES) {
             Button placeholder = new Button(name);
             placeholder.getStyleClass().addAll("nav-button", "nav-button-placeholder");
@@ -184,11 +202,23 @@ public final class DownloadCenterView extends BorderPane {
             nav.getChildren().add(placeholder);
         }
 
-        Label footnote = new Label("原版与模组已接入\n整合包/资源包稍后支持");
+        Label footnote = new Label("原版、模组、整合包已接入\n资源包稍后支持");
         footnote.getStyleClass().add("footnote");
         footnote.setWrapText(true);
         nav.getChildren().add(footnote);
         return nav;
+    }
+
+    /** 选一个 .mrpack 文件回调给外层安装。 */
+    private void pickModpackFile() {
+        javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("选择 Modrinth 整合包（.mrpack）");
+        chooser.getExtensionFilters().add(
+                new javafx.stage.FileChooser.ExtensionFilter("Modrinth 整合包 (*.mrpack)", "*.mrpack"));
+        java.io.File file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
+        if (file != null) {
+            onImportModpack.accept(file.toPath());
+        }
     }
 
     private void applyNavState() {

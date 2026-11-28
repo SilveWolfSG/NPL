@@ -207,6 +207,14 @@ public final class AppShell extends StackPane {
             showHome();
             reloadInstalled();
         });
+        // 整合包：导入 .mrpack → 后台安装（进度走下载抽屉）
+        downloadCenter.setOnImportModpack(path -> {
+            downloadCenter.markDirty();
+            controller.installModpack(path, launchBar, id -> {
+                pendingSelectId = id;
+                reloadInstalled();
+            });
+        });
         versionSettings.setOnBack(this::showHome);
         versionSettings.setOnOptionsChanged(values -> {
             if (values == null) {

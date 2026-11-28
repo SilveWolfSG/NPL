@@ -475,6 +475,39 @@ public final class LaunchController implements AutoCloseable {
     }
 
     /**
+     * 安装整合包（.mrpack）：后台解析依赖、装原版/加载器、下载文件、解压 overrides。
+     */
+    public void installModpack(Path file, LaunchUi rawUi, Consumer<String> onInstalled) {
+        final LaunchUi ui = rawUi == null ? NOOP_UI : rawUi;
+        if (!busy.compareAndSet(false, true)) {
+            fxIf(generation.get(), () -> ui.showIndeterminate("上一次任务还没结束，请稍候…"));
+            return;
+        }
+        long gen = generation.get();
+        LauncherService svc = service;
+        lastProgressAt.set(0L);
+        worker.execute(() -> {
+            AtomicReference<String> stageText = new AtomicReference<>("准备安装整合包…");
+            try {
+                String packId = new com.yjx.launcher.modpack.ModpackInstaller(svc)
+                        .installMrpack(file, listener(ui, gen, stageText));
+                fxIf(gen, () -> ui.showFinished("整合包安装完成：" + packId, true));
+                if (onInstalled != null) {
+                    fxIf(gen, () -> onInstalled.accept(packId));
+                }
+            } catch (Throwable t) {
+                if (isCancelled(t)) {
+                    fxIf(gen, () -> ui.showFinished("已取消安装", false));
+                } else {
+                    fail(ui, gen, "整合包安装失败：" + describe(t));
+                }
+            } finally {
+                busy.set(false);
+            }
+        });
+    }
+
+    /**
      * 安装模组加载器（内部会先确保对应原版已装）。
      * Forge / NeoForge 目前 core 会抛「自动安装尚未实现」，这里统一转成状态栏文字。
      */

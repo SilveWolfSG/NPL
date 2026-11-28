@@ -205,7 +205,16 @@ public final class Downloader implements AutoCloseable {
                 .GET()
                 .build();
 
-        HttpResponse<InputStream> resp = http.raw().send(req, HttpResponse.BodyHandlers.ofInputStream());
+        // 重定向 Location 里带未编码空格时（实测 mod.mcimirror.top 对 "Chat Reporting Helper.zip"
+        // 就返回 Location: .../Chat Reporting Helper.zip），JDK 的 RedirectFilter 会抛
+        // IllegalArgumentException —— 它不是 IOException，不在这里转成 IOException 的话，
+        // fetch() 的「重试 3 次 + 官方回退」全都接不住，整个安装会被一个未检查异常直接中断。
+        HttpResponse<InputStream> resp;
+        try {
+            resp = http.raw().send(req, HttpResponse.BodyHandlers.ofInputStream());
+        } catch (RuntimeException e) {
+            throw new IOException("请求失败: " + url + " (" + e + ")", e);
+        }
         if (resp.statusCode() / 100 != 2) {
             // ofInputStream 的 body 是一条活着的连接：非 2xx 分支也必须关掉，
             // 否则每个 404/403 资源 ×3 次重试都会漏一条连接，最终把连接池耗光
