@@ -50,6 +50,9 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private final Button historyButton = new Button("历史");
     private final Label avatarInitial = new Label("Y");
     private final StackPane avatar = new StackPane(avatarInitial);
+    private final javafx.scene.image.ImageView avatarImage = new javafx.scene.image.ImageView();
+    private final java.util.Map<String, javafx.scene.image.Image> avatarCache = new java.util.HashMap<>();
+    private String accountUuid;
     private boolean microsoft;
     private String accountName = "Player";
     private final Label gameDir = new Label();
@@ -154,6 +157,13 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         avatar.setAlignment(Pos.CENTER);
         avatar.setPickOnBounds(true);
         avatar.setOnMouseClicked(e -> registerAvatarClick());
+        // 正版头像：叠在首字母上面，有皮肤图时显示
+        avatarImage.setFitWidth(68);
+        avatarImage.setFitHeight(68);
+        avatarImage.setPreserveRatio(true);
+        avatarImage.setVisible(false);
+        avatarImage.setClip(new javafx.scene.shape.Circle(34, 34, 34));
+        avatar.getChildren().add(avatarImage);
 
         name.getStyleClass().add("account-name");
         state.getStyleClass().add("section-hint");
@@ -345,6 +355,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     public void setOfflineUser(String username) {
         accountName = (username == null || username.isBlank()) ? "Player" : username;
         microsoft = false;
+        accountUuid = null;
         refreshAccount();
     }
 
@@ -355,6 +366,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         }
         accountName = account.username();
         microsoft = true;
+        accountUuid = account.uuid();
         refreshAccount();
     }
 
@@ -379,6 +391,7 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         if (microsoft) {
             avatar.getStyleClass().add("avatar-premium");
         }
+        refreshAvatar();
         // 正版登录时改名没有意义（身份来自账号），把入口收起来
         editOfflineButton.setVisible(!microsoft);
         editOfflineButton.setManaged(!microsoft);
@@ -395,6 +408,45 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private static void setTag(Label tag, String activeClass) {
         tag.getStyleClass().removeAll("mode-tag-active", "mode-tag-offline", "mode-tag-disabled");
         tag.getStyleClass().add(activeClass);
+    }
+
+    /** 刷新头像：正版查皮肤（异步），离线用首字母。 */
+    private void refreshAvatar() {
+        if (!microsoft || accountUuid == null || accountUuid.isBlank()) {
+            avatarImage.setVisible(false);
+            avatarImage.setManaged(false);
+            avatarInitial.setVisible(true);
+            return;
+        }
+        javafx.scene.image.Image cached = avatarCache.get(accountUuid);
+        if (cached != null) {
+            showAvatar(cached);
+            return;
+        }
+        String uuid = accountUuid;
+        Thread thread = new Thread(() -> {
+            javafx.scene.image.Image image = SkinAvatar.loadPremium(uuid);
+            javafx.application.Platform.runLater(() -> {
+                if (image != null) {
+                    avatarCache.put(uuid, image);
+                    showAvatar(image);
+                } else {
+                    // 查不到皮肤（离线缓存/接口失败）：保留首字母
+                    avatarImage.setVisible(false);
+                    avatarImage.setManaged(false);
+                    avatarInitial.setVisible(true);
+                }
+            });
+        }, "avatar-skin");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void showAvatar(javafx.scene.image.Image image) {
+        avatarImage.setImage(image);
+        avatarImage.setVisible(true);
+        avatarImage.setManaged(true);
+        avatarInitial.setVisible(false);
     }
 
     private static String initialOf(String value) {
