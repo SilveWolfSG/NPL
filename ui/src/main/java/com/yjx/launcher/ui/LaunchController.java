@@ -542,6 +542,29 @@ public final class LaunchController implements AutoCloseable {
         return true;
     }
 
+    /** 后台把已安装版本重命名为自定义名（重名自动加 (1)），返回最终 id。 */
+    public void renameVersion(String fromId, String toId, Consumer<String> onDone, Consumer<String> onError) {
+        long gen = generation.get();
+        LauncherService svc = service;
+        worker.execute(() -> {
+            try {
+                String renamed = svc.renameVersion(fromId, toId);
+                fxIf(gen, () -> {
+                    if (onDone != null) {
+                        onDone.accept(renamed);
+                    }
+                });
+            } catch (Throwable t) {
+                String message = describe(t);
+                fxIf(gen, () -> {
+                    if (onError != null) {
+                        onError.accept(message);
+                    }
+                });
+            }
+        });
+    }
+
     /** 后台查询某 MC 版本可用的加载器版本；失败（含不支持）通过 onError 返回中文原因。 */
     public void loadLoaderVersions(LoaderType type, String mcVersion,
                                    Consumer<List<LoaderVersion>> onLoaded,

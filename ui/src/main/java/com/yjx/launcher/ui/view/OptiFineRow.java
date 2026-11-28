@@ -127,6 +127,7 @@ final class OptiFineRow extends VBox {
         chosen = null;
         incompatible = false;
         setOpacity(1.0);
+        header.setDisable(false);
         collapse();
         status.getStyleClass().setAll("loader-status", "loader-status-loading");
         status.setText("获取中…");

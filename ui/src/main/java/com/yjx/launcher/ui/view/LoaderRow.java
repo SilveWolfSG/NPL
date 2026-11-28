@@ -164,6 +164,10 @@ final class LoaderRow extends VBox {
         this.mcVersion = mcVersion;
         this.versions = List.of();
         this.chosenVersion = null;
+        // 切版本时重置互斥态：不重置的话，之前被「不兼容」灰显过的行会一直灰着点不动
+        incompatible = false;
+        header.setDisable(false);
+        setOpacity(1.0);
         collapse();
         status.getStyleClass().setAll("loader-status", "loader-status-loading");
         status.setText("获取中…");

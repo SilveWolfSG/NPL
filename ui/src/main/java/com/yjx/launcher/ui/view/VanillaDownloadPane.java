@@ -88,6 +88,7 @@ public final class VanillaDownloadPane extends StackPane {
     private final VBox loaderRowsBox = new VBox(10);
     private final Button startButton = new Button("开始下载");
     private final Label downloadHint = new Label();
+    private final javafx.scene.control.TextField versionNameField = new javafx.scene.control.TextField();
     private final VBox level2 = new VBox(16);
     private final Map<LoaderType, LoaderRow> rows = new LinkedHashMap<>();
     private final FabricApiRow fabricApiRow;
@@ -227,6 +228,7 @@ public final class VanillaDownloadPane extends StackPane {
         if (mc == null || isBusy()) {
             return;
         }
+        String customName = versionNameField.getText() == null ? "" : versionNameField.getText().strip();
         if (pendingOptiFine != null) {
             // OptiFine 走官方安装器：下载并拉起 GUI，用户点 Install
             launchBar.begin("正在下载 OptiFine 安装器 " + pendingOptiFine.displayVersion() + " …");
@@ -238,7 +240,7 @@ public final class VanillaDownloadPane extends StackPane {
         }
         if (pendingType == null) {
             launchBar.begin("准备安装原版 " + mc + " …");
-            controller.install(mc, launchBar, id -> afterInstalled(id));
+            controller.install(mc, launchBar, id -> afterInstalledCustom(id, customName, null));
             return;
         }
         if (pendingType == LoaderType.FABRIC) {
@@ -246,17 +248,34 @@ public final class VanillaDownloadPane extends StackPane {
             String apiVersion = fabricApiRow.isSelected() ? fabricApiRow.chosenVersion() : null;
             launchBar.begin("准备安装 " + mc + " + Fabric " + pendingVersion
                     + (apiVersion != null ? " + Fabric API " + apiVersion : "") + " …");
-            controller.installLoader(LoaderType.FABRIC, mc, pendingVersion, launchBar, id -> {
-                afterInstalled(id);
-                if (apiVersion != null) {
-                    controller.installModrinthMod("fabric-api", mc, LoaderType.FABRIC, id, launchBar,
-                            null, null);
-                }
-            });
+            controller.installLoader(LoaderType.FABRIC, mc, pendingVersion, launchBar, id ->
+                    afterInstalledCustom(id, customName, finalId -> {
+                        if (apiVersion != null) {
+                            controller.installModrinthMod("fabric-api", mc, LoaderType.FABRIC, finalId,
+                                    launchBar, null, null);
+                        }
+                    }));
             return;
         }
         launchBar.begin("准备安装 " + mc + " + " + pendingType.displayName() + " " + pendingVersion + " …");
-        controller.installLoader(pendingType, mc, pendingVersion, launchBar, id -> afterInstalled(id));
+        controller.installLoader(pendingType, mc, pendingVersion, launchBar,
+                id -> afterInstalledCustom(id, customName, null));
+    }
+
+    /** 安装完成后按自定义名称重命名（留空则保持自动命名），再走收尾。 */
+    private void afterInstalledCustom(String installedId, String customName,
+                                      java.util.function.Consumer<String> after) {
+        java.util.function.Consumer<String> finish = finalId -> {
+            afterInstalled(finalId);
+            if (after != null) {
+                after.accept(finalId);
+            }
+        };
+        if (customName.isBlank() || customName.equals(installedId)) {
+            finish.accept(installedId);
+            return;
+        }
+        controller.renameVersion(installedId, customName, finish, error -> finish.accept(installedId));
     }
 
     // ===== 第一级构建 =====
@@ -301,7 +320,18 @@ public final class VanillaDownloadPane extends StackPane {
         Label loaderHint = new Label("不选加载器就是纯原版；选了加载器会自动补齐对应原版"
                 + "（Forge / NeoForge 要运行官方 installer，需要联网，可能几分钟）");
         loaderHint.getStyleClass().add("section-hint");
+        loaderHint.setWrapText(true);
+        loaderHint.setMaxWidth(560);
         VBox loaderTitleBox = new VBox(3, loaderTitle, loaderHint);
+
+        // 版本名称：可自定义，留空自动命名
+        versionNameField.getStyleClass().add("settings-field");
+        versionNameField.setPromptText("留空自动命名，例如 1.21.11 或 1.21.11-Fabric 0.16.14");
+        versionNameField.setPrefWidth(320);
+        Label nameLabel = new Label("版本名称");
+        nameLabel.getStyleClass().add("settings-label");
+        HBox nameRow = new HBox(10, nameLabel, versionNameField);
+        nameRow.setAlignment(Pos.CENTER_LEFT);
 
         rows.put(LoaderType.FABRIC, new LoaderRow(LoaderType.FABRIC, "轻量，兼容绝大多数现代模组",
                 controller, new RowHandler()));
@@ -345,7 +375,7 @@ public final class VanillaDownloadPane extends StackPane {
         bottom.setAlignment(Pos.CENTER);
         bottom.getStyleClass().add("config-bottom");
 
-        level2.getChildren().addAll(top, loaderTitleBox, loaderScroll, bottom);
+        level2.getChildren().addAll(top, loaderTitleBox, nameRow, loaderScroll, bottom);
         level2.getStyleClass().add("download-level");
         level2.getStyleClass().add("config-pane");
     }
@@ -679,6 +709,7 @@ public final class VanillaDownloadPane extends StackPane {
         pendingType = null;
         pendingVersion = null;
         pendingOptiFine = null;
+        versionNameField.clear();
         configVersion.setText(mcVersion);
         fabricApiRow.setVisible(false);
         fabricApiRow.setManaged(false);

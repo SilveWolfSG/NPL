@@ -22,6 +22,7 @@ import com.yjx.launcher.net.Http;
 import com.yjx.launcher.net.MojangSource;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -173,6 +174,54 @@ public final class LauncherService implements AutoCloseable {
     /** 某个 MC 版本下可选的加载器版本（已按推荐优先排序）。 */
     public List<LoaderVersion> listLoaderVersions(LoaderType type, String mcVersion) throws IOException {
         return loaderService.listVersions(type, mcVersion);
+    }
+
+    /**
+     * 把已安装版本重命名为自定义名称（重名自动追加 (1)、(2)…），返回最终 id。
+     *
+     * <p>版本目录、版本 JSON（文件名 + id 字段）、版本 jar 一起改名；libraries / assets
+     * 是全局共享的，不动。</p>
+     */
+    public String renameVersion(String fromId, String toId) throws IOException {
+        String base = toId == null ? "" : toId.strip();
+        if (base.isEmpty() || base.equals(fromId)) {
+            return fromId;
+        }
+        Path versionsDir = paths.versions();
+        Path fromDir = versionsDir.resolve(fromId);
+        if (!Files.isDirectory(fromDir)) {
+            throw new IOException("版本不存在：" + fromId);
+        }
+        // 目标重名 → 自动加 (1)…
+        String target = base;
+        int suffix = 1;
+        while (Files.exists(versionsDir.resolve(target))) {
+            target = base + " (" + suffix + ")";
+            suffix++;
+        }
+        Path toDir = versionsDir.resolve(target);
+        Files.move(fromDir, toDir);
+        // 版本 JSON：改文件名 + id 字段（jar 字段指向旧 id 时一起改）
+        Path oldJson = toDir.resolve(fromId + ".json");
+        Path newJson = toDir.resolve(target + ".json");
+        if (Files.isRegularFile(oldJson)) {
+            String text = Files.readString(oldJson, StandardCharsets.UTF_8);
+            com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(text).getAsJsonObject();
+            obj.addProperty("id", target);
+            if (obj.has("jar") && obj.get("jar").isJsonPrimitive()
+                    && fromId.equals(obj.get("jar").getAsString())) {
+                obj.addProperty("jar", target);
+            }
+            String pretty = new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(obj);
+            Files.writeString(newJson, pretty, StandardCharsets.UTF_8);
+            Files.deleteIfExists(oldJson);
+        }
+        // 版本 jar 跟 id 同名
+        Path oldJar = toDir.resolve(fromId + ".jar");
+        if (Files.isRegularFile(oldJar)) {
+            Files.move(oldJar, toDir.resolve(target + ".jar"));
+        }
+        return target;
     }
 
     /** 某个 MC 版本可用的 OptiFine 列表（BMCLAPI 镜像）。 */
