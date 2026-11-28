@@ -278,6 +278,8 @@ final class LoaderRow extends VBox {
         chosenVersion = null;
         clearButton.setVisible(false);
         clearButton.setManaged(false);
+        // 清掉列表选中项：否则「取消/互斥解除后点回同一版本」不触发选中变化
+        list.getSelectionModel().clearSelection();
         if (versions.isEmpty()) {
             markUnavailable();
             return;
@@ -306,6 +308,7 @@ final class LoaderRow extends VBox {
         incompatible = true;
         chosenVersion = null;
         collapse();
+        list.getSelectionModel().clearSelection();
         chevron.setVisible(false);
         clearButton.setVisible(false);
         clearButton.setManaged(false);

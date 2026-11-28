@@ -636,12 +636,14 @@ public final class VersionSettingsPage extends VBox {
             setOptionsEnabled(overrideCheck.isSelected());
             if (overrideCheck.isSelected()) {
                 // 以当前控件值（含全局继承值）为起点落一份完整快照
+                VersionSettings.setGlobalOnly(version == null ? null : version.id(), false);
                 VersionSettings.save(version == null ? null : version.id(), currentOptions());
             } else {
-                // 取消勾选 = 删除快照，回到跟随全局。
+                // 取消勾选 = 删除快照 + 记「跟随全局」标记，回到跟随全局。
                 // 注意：这里不能再走 refreshOptions()——它发现无快照会自动补一份，
                 // 导致「取消勾选」看起来无效。
                 VersionSettings.clear(version == null ? null : version.id());
+                VersionSettings.setGlobalOnly(version == null ? null : version.id(), true);
                 syncingOptions = true;
                 try {
                     applyOptions(LaunchSettings.load(), false);
@@ -1163,8 +1165,9 @@ public final class VersionSettingsPage extends VBox {
         try {
             LaunchSettings.Values effective = VersionSettings.resolve(id, LaunchSettings.load());
             boolean overridden = VersionSettings.hasOverrides(id);
-            if (!overridden) {
-                // 默认开启版本级独立设置：第一次打开版本设置时以全局值为基准落一份快照
+            if (!overridden && !VersionSettings.isGlobalOnly(id)) {
+                // 默认开启版本级独立设置：第一次打开版本设置时以全局值为基准落一份快照。
+                // 用户手动取消过（isGlobalOnly）就不再自动补。
                 VersionSettings.save(id, effective);
                 overridden = true;
             }

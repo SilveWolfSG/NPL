@@ -47,6 +47,38 @@ public final class VersionSettings {
     }
 
     /**
+     * 用户是否手动选择了「跟随全局」（取消独立设置）。
+     *
+     * <p>默认行为是「独立设置」：第一次打开版本设置时自动落一份快照。用户点 × 取消后
+     * 会写这个标记，之后打开版本设置不会再自动补快照，直到用户手动重新勾选。</p>
+     */
+    public static boolean isGlobalOnly(String versionId) {
+        return versionId != null && Files.isRegularFile(globalOnlyFile(versionId));
+    }
+
+    /** 记录 / 清除「跟随全局」标记。 */
+    public static void setGlobalOnly(String versionId, boolean globalOnly) {
+        if (versionId == null) {
+            return;
+        }
+        try {
+            Path flag = globalOnlyFile(versionId);
+            if (globalOnly) {
+                Files.createDirectories(flag.getParent());
+                Files.writeString(flag, "global", StandardCharsets.UTF_8);
+            } else {
+                Files.deleteIfExists(flag);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // 标记写不进去最坏情况是下次打开又被自动补快照，不阻塞使用
+        }
+    }
+
+    private static Path globalOnlyFile(String versionId) {
+        return dir().resolve("global-" + sanitize(versionId) + ".flag");
+    }
+
+    /**
      * 合并出该版本实际生效的启动设置：版本快照优先，缺键继承全局。
      * 没有单独设置时直接返回全局值。
      */

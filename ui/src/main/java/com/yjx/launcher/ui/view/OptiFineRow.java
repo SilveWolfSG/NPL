@@ -164,6 +164,7 @@ final class OptiFineRow extends VBox {
         incompatible = true;
         chosen = null;
         collapse();
+        list.getSelectionModel().clearSelection();
         chevron.setVisible(false);
         clearButton.setVisible(false);
         clearButton.setManaged(false);
@@ -179,6 +180,7 @@ final class OptiFineRow extends VBox {
         }
         incompatible = false;
         header.setDisable(false);
+        list.getSelectionModel().clearSelection();
         setOpacity(1.0);
         if (versions.isEmpty()) {
             markUnavailable();
