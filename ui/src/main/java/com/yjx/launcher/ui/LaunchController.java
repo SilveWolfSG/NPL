@@ -671,8 +671,7 @@ public final class LaunchController implements AutoCloseable {
                                          Consumer<String> onInstalled) {
         AtomicReference<String> stageText = new AtomicReference<>("准备安装整合包…");
         try {
-            String packId = new com.yjx.launcher.modpack.ModpackInstaller(svc)
-                    .installMrpack(file, listener(ui, gen, stageText));
+            String packId = svc.installModpack(file, listener(ui, gen, stageText));
             fxIf(gen, () -> ui.showFinished("整合包安装完成：" + packId, true));
             if (onInstalled != null) {
                 fxIf(gen, () -> onInstalled.accept(packId));

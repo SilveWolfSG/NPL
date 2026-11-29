@@ -51,6 +51,11 @@ public final class VersionMerger {
         merged.defaultUserJvm = pickDefaultUserJvm(child, parent);
         out.arguments = merged;
 
+        // 老版本（1.12.2 及更早）没有 arguments，启动参数在 minecraftArguments 字符串里：
+        // 子版本没覆盖时继承父版本的。
+        out.minecraftArguments = child.minecraftArguments != null && !child.minecraftArguments.isBlank()
+                ? child.minecraftArguments : parent.minecraftArguments;
+
         return out;
     }
 

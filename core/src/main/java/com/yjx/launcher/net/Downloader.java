@@ -9,6 +9,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -192,14 +193,33 @@ public final class Downloader implements AutoCloseable {
         }
         Files.createDirectories(t.target().getParent());
         Path part = t.target().resolveSibling(t.target().getFileName() + ".part");
-        Files.deleteIfExists(part);
+        // ===== 断点续传：已有的 .part 不丢，用 Range 请求从断点继续 =====
+        long existing = Files.isRegularFile(part) ? Files.size(part) : 0;
+        long expected = t.size();
+        if (existing > 0 && expected > 0 && existing == expected) {
+            // .part 已经完整（上次下完但没来得及改名）：直接校验复用，不再请求网络
+            if (t.sha1() == null || t.sha1().equalsIgnoreCase(sha1Of(part))) {
+                Files.move(part, t.target(), StandardCopyOption.REPLACE_EXISTING);
+                return 1;
+            }
+            Files.deleteIfExists(part);
+            existing = 0;
+        }
+        if (existing > 0 && (expected <= 0 || existing > expected)) {
+            // 没有大小信息、或 .part 比预期还大：断点不可信，清掉重下
+            Files.deleteIfExists(part);
+            existing = 0;
+        }
+        boolean resumed = existing > 0;
 
-        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(URI.create(url))
                 .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .timeout(java.time.Duration.ofMinutes(5))
-                .header("User-Agent", "NullPointerLauncher/0.1.0 (self-use launcher)")
-                .GET()
-                .build();
+                .header("User-Agent", "NullPointerLauncher/0.1.0 (self-use launcher)");
+        if (resumed) {
+            requestBuilder.header("Range", "bytes=" + existing + "-");
+        }
+        HttpRequest req = requestBuilder.GET().build();
 
         // 重定向 Location 里带未编码空格时（实测 mod.mcimirror.top 对 "Chat Reporting Helper.zip"
         // 就返回 Location: .../Chat Reporting Helper.zip），JDK 的 RedirectFilter 会抛
@@ -259,8 +279,13 @@ public final class Downloader implements AutoCloseable {
         watchdog.setDaemon(true);
         watchdog.start();
         // 分块拷贝（而不是 in.transferTo）：每个分块检查一次取消，
-        // 否则几百 MB 的资源包要等整个文件下完才停得下来
-        try (InputStream in = body; OutputStream out = Files.newOutputStream(part)) {
+        // 否则几百 MB 的资源包要等整个文件下完才停得下来。
+        // 206 = 服务器接受了 Range，追加写；200 = 不支持续传，从头覆盖写。
+        boolean append = resumed && resp.statusCode() == 206;
+        try (InputStream in = body;
+             OutputStream out = append
+                     ? Files.newOutputStream(part, StandardOpenOption.APPEND)
+                     : Files.newOutputStream(part)) {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) >= 0) {
@@ -276,7 +301,7 @@ public final class Downloader implements AutoCloseable {
         }
 
         if (cancelled) {
-            Files.deleteIfExists(part);
+            // 保留 .part：取消不是失败，下次可以从断点继续
             throw new InterruptedException("下载已取消");
         }
         if (t.sha1() != null) {

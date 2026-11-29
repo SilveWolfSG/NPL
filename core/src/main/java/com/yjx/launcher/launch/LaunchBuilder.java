@@ -172,6 +172,16 @@ public final class LaunchBuilder {
 
         List<String> jvmArgs = ArgumentResolver.resolve(json.arguments == null ? null : json.arguments.jvm,
                 env, features, vars);
+        // 老版本（1.12.2 及更早）的 JSON 没有 arguments.jvm：classpath 和 natives 路径要自己补，
+        // 否则启动时找不到主类 / 原生库（新版的 -cp 写在 arguments.jvm 里）
+        boolean legacyArguments = json.arguments == null
+                || json.arguments.jvm == null || json.arguments.jvm.isEmpty();
+        if (legacyArguments) {
+            jvmArgs.add("-Djava.library.path=" + vars.get("natives_directory"));
+            jvmArgs.add("-Dorg.lwjgl.librarypath=" + vars.get("natives_directory"));
+            jvmArgs.add("-cp");
+            jvmArgs.add(vars.get("classpath"));
+        }
         cmd.addAll(jvmArgs);
         cmd.add("-Xmx" + options.maxMemoryMb() + "m");
 
@@ -183,8 +193,21 @@ public final class LaunchBuilder {
 
         cmd.add(json.mainClass);
 
-        List<String> gameArgs = ArgumentResolver.resolve(json.arguments == null ? null : json.arguments.game,
-                env, features, vars);
+        List<String> gameArgs;
+        if (json.arguments != null && json.arguments.game != null && !json.arguments.game.isEmpty()) {
+            gameArgs = ArgumentResolver.resolve(json.arguments.game, env, features, vars);
+        } else if (json.minecraftArguments != null && !json.minecraftArguments.isBlank()) {
+            // 老版本（1.12.2 及更早）：启动参数是空格分隔的字符串，逐个 token 替换占位符
+            gameArgs = new ArrayList<>();
+            for (String token : splitArguments(json.minecraftArguments)) {
+                String resolved = ArgumentResolver.substitute(token, vars);
+                if (resolved != null && !resolved.isEmpty()) {
+                    gameArgs.add(resolved);
+                }
+            }
+        } else {
+            gameArgs = List.of();
+        }
         cmd.addAll(gameArgs);
 
         // 设置面板里的自定义游戏参数（支持 ${game_directory} 等变量），追加到末尾

@@ -29,6 +29,12 @@ public class VersionJson {
     public Arguments arguments;
     public Logging logging;
 
+    /**
+     * 1.12.2 及更早版本的启动参数：空格分隔的字符串（{@code --username ${auth_player_name} ...}）。
+     * 新版 JSON 改用 {@code arguments.game} 数组，老版本只有这个字段。
+     */
+    public String minecraftArguments;
+
     /** 合并后的版本通常为 null；若存在则需先合并父版本。 */
     public String inheritsFrom;
 

@@ -40,8 +40,28 @@ public final class ModpackInstaller {
     private final LauncherService service;
     private final Gson gson = new Gson();
 
+    /** 取消标志：UI 取消安装时置位，各阶段检查后抛 InterruptedException。 */
+    private volatile boolean cancelled;
+    /** 当前文件下载器（取消时通知它停）。 */
+    private volatile Downloader activeDownloader;
+
     public ModpackInstaller(LauncherService service) {
         this.service = service;
+    }
+
+    /** 取消安装：停止当前下载，后续阶段检查到取消后抛 InterruptedException。 */
+    public void cancel() {
+        cancelled = true;
+        Downloader downloader = activeDownloader;
+        if (downloader != null) {
+            downloader.cancel();
+        }
+    }
+
+    private void checkCancelled() throws InterruptedException {
+        if (cancelled) {
+            throw new InterruptedException("整合包安装已取消");
+        }
     }
 
     /** 安装 .mrpack，返回新版本 id。 */
@@ -79,6 +99,7 @@ public final class ModpackInstaller {
             }
 
             String baseId;
+            checkCancelled();
             if (loaderType == null) {
                 if (!service.isInstalled(mcVersion)) {
                     service.install(mcVersion, cb);
@@ -88,6 +109,7 @@ public final class ModpackInstaller {
                 cb.onStage("loader", "安装 " + loaderType.displayName() + " " + loaderVersion);
                 baseId = service.installLoader(loaderType, mcVersion, loaderVersion, cb);
             }
+            checkCancelled();
 
             String packName = str(index, "name");
             if (packName == null || packName.isBlank()) {
@@ -140,14 +162,22 @@ public final class ModpackInstaller {
             }
             if (!tasks.isEmpty()) {
                 cb.onStage("files", "下载 " + tasks.size() + " 个整合包文件");
-                // 整合包的 files 通常几十到几百个，8 线程足够；16 线程让大包更快
+                checkCancelled();
+                // 整合包的 files 通常几十到几百个，16 线程让大包更快
                 try (Downloader downloader = new Downloader(new Http(), 16)) {
-                    downloader.downloadAll(tasks, cb::onProgress);
+                    activeDownloader = downloader;
+                    try {
+                        downloader.downloadAll(tasks, cb::onProgress);
+                    } finally {
+                        activeDownloader = null;
+                    }
                 }
+                checkCancelled();
             }
 
             // 解压 overrides/ 与 client-overrides/
             cb.onStage("overrides", "解压 overrides");
+            checkCancelled();
             extractOverrides(zip, packDir);
             // 版本 JSON 必须最后落盘：先写的话，下载/解压失败会留下「已安装」的幽灵版本
             // （isInstalled 只看 JSON 在不在）

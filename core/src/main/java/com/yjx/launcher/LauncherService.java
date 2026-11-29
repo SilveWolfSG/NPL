@@ -121,12 +121,18 @@ public final class LauncherService implements AutoCloseable {
 
     /** 当前在跑的安装器（取消安装用）。 */
     private volatile Installer activeInstaller;
+    /** 当前在跑的整合包安装器（取消安装用）。 */
+    private volatile com.yjx.launcher.modpack.ModpackInstaller activeModpack;
 
     /** 取消当前安装/下载；没有在跑的任务时是空操作。 */
     public void cancelInstall() {
         Installer installer = activeInstaller;
         if (installer != null) {
             installer.cancel();
+        }
+        com.yjx.launcher.modpack.ModpackInstaller modpack = activeModpack;
+        if (modpack != null) {
+            modpack.cancel();
         }
         // Forge / NeoForge 是外部 installer 进程，不属于 Installer，要单独停
         loaderService.cancel();
@@ -154,6 +160,20 @@ public final class LauncherService implements AutoCloseable {
             return installer.install(versionId, adapter);
         } finally {
             activeInstaller = null;
+        }
+    }
+
+    /** 安装整合包（.mrpack）；内部登记安装器，让 {@link #cancelInstall()} 能停它。 */
+    public String installModpack(Path file, Listener listener) throws Exception {
+        com.yjx.launcher.modpack.ModpackInstaller installer =
+                new com.yjx.launcher.modpack.ModpackInstaller(this);
+        activeModpack = installer;
+        try {
+            return installer.installMrpack(file, listener);
+        } finally {
+            if (activeModpack == installer) {
+                activeModpack = null;
+            }
         }
     }
 
@@ -276,8 +296,13 @@ public final class LauncherService implements AutoCloseable {
         cb.onStage("loader", "获取 " + type.displayName() + " " + loaderVersion + " 安装清单");
         VersionJson child = loaderService.fetchProfile(type, mcVersion, loaderVersion, cb::onStage);
         // 重名保护：目标 id 已存在（重复装同一个加载器版本）时自动加 (1)/(2)，
-        // 否则第二次装会直接覆盖第一次，用户分不清哪个是新的
+        // 但先复用：同 MC + 同加载器版本已经装过（例如重复导入同一个整合包）时
+        // 直接返回已有版本，不再重复下载、也不再新建 "(1)" 版本。
         String baseId = child.id;
+        if (isInstalled(baseId)) {
+            cb.onStage("loader", "已存在 " + baseId + "，直接复用");
+            return baseId;
+        }
         String newId = baseId;
         int suffix = 1;
         while (isInstalled(newId)) {
