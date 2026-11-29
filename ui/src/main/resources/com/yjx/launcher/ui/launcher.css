@@ -1719,6 +1719,24 @@
     -fx-font-size: 11px;
 }
 
+/* 崩溃弹窗：结论大标题 + 等宽日志 */
+.crash-cause {
+    -fx-text-fill: -np-danger-text;
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+}
+
+.crash-log {
+    -fx-font-family: "Consolas", "Courier New", monospace;
+    -fx-font-size: 11px;
+    -fx-text-fill: -np-text;
+    -fx-background-color: -np-card-2;
+    -fx-control-inner-background: -np-card-2;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+}
+
 /* ===== 披风对话框 ===== */
 .cape-card {
     -fx-background-color: -np-card-2;

@@ -5,6 +5,7 @@ import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.auth.OfflineAccountHistory;
+import com.yjx.launcher.crash.CrashAnalyzer;
 import com.yjx.launcher.launch.LaunchBuilder;
 import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.ui.auth.LoginDialog;
@@ -18,6 +19,7 @@ import com.yjx.launcher.ui.config.UiTheme;
 import com.yjx.launcher.ui.config.VersionSettings;
 import com.yjx.launcher.ui.view.AccountPane;
 import com.yjx.launcher.ui.view.CapeDialog;
+import com.yjx.launcher.ui.view.CrashReportDialog;
 import com.yjx.launcher.ui.view.DownloadCenterView;
 import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.LaunchBar;
@@ -353,6 +355,7 @@ public final class AppShell extends StackPane {
         controller.setLaunchOptionsFactory(this::launchOptions);
         controller.setOnGameStarted(this::onGameStarted);
         controller.setOnGameExited(this::onGameExited);
+        controller.setOnCrashReport(this::showCrashReport);
 
         account.setGameDir(controller.gameDir().toString());
         account.setGameDirSupplier(() -> controller.gameDir());
@@ -1601,6 +1604,28 @@ public final class AppShell extends StackPane {
             stage.toFront();
         }
         Platform.setImplicitExit(true);
+    }
+
+    /**
+     * 游戏异常退出（退出码非 0）：弹出崩溃分析。
+     *
+     * <p>结论 + 建议 + 日志片段；「保存完整日志」会生成带版本 / Java / 内存 /
+     * Mod 列表的完整报告文件，玩家直接发给别人就能排查。</p>
+     */
+    private void showCrashReport(CrashAnalyzer.Analysis analysis) {
+        if (analysis == null) {
+            return;
+        }
+        CrashReportDialog dialog = new CrashReportDialog(window(), analysis, () -> {
+            try {
+                String versionId = selected == null ? "" : selected.id();
+                return CrashAnalyzer.saveFullLog(controller.gameDirOf(versionId), analysis,
+                        versionId, System.getProperty("java.version"), controller.memoryMb());
+            } catch (IOException e) {
+                return null;
+            }
+        });
+        dialog.show();
     }
 
     /** 窗口是启动器为了启动游戏自己藏起来的（LauncherApp 的 onHidden 据此跳过 controller.close）。 */

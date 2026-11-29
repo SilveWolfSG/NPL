@@ -127,6 +127,12 @@ public final class LaunchController implements AutoCloseable {
     /** 用户在启动阶段点了取消：进程一出来立刻杀掉（见 {@link #terminate()}）。 */
     private volatile boolean terminateRequested;
 
+    /**
+     * 用户主动点了「结束游戏」/启动阶段取消：进程被杀导致的非 0 退出码不算崩溃，
+     * 不能弹崩溃分析（否则点一下取消就误报）。
+     */
+    private volatile boolean userStoppedGame;
+
     private volatile Path gameDir;
     private volatile LauncherService service;
 
@@ -197,6 +203,12 @@ public final class LaunchController implements AutoCloseable {
     }
 
     // ===== 披风（官方 Minecraft 披风，正版账号）=====
+
+    /** 某个版本实际作为游戏目录的路径（版本隔离时是 versions/&lt;id&gt;，否则根目录）。 */
+    public Path gameDirOf(String versionId) {
+        LauncherService current = service;
+        return current == null ? gameDir : current.gameDirOf(versionId);
+    }
 
     /**
      * 取一个可用的 Minecraft access token：先走 {@code ensureMicrosoftAccount} 续期
@@ -284,6 +296,15 @@ public final class LaunchController implements AutoCloseable {
     /** 游戏进程已退出（JavaFX 线程回调，参数是退出码）：启动器据此重新显示。 */
     public void setOnGameExited(IntConsumer action) {
         this.onGameExited = action == null ? code -> {
+        } : action;
+    }
+
+    /** 游戏异常退出（退出码非 0）时的崩溃分析结果回调（JavaFX 线程）。 */
+    private Consumer<com.yjx.launcher.crash.CrashAnalyzer.Analysis> onCrashReport = analysis -> {
+    };
+
+    public void setOnCrashReport(Consumer<com.yjx.launcher.crash.CrashAnalyzer.Analysis> action) {
+        this.onCrashReport = action == null ? analysis -> {
         } : action;
     }
 
@@ -951,6 +972,7 @@ public final class LaunchController implements AutoCloseable {
             return;
         }
         terminateRequested = false;
+        userStoppedGame = false;
         long gen = generation.get();
         LauncherService svc = service;
         Path dir = gameDir;
@@ -982,6 +1004,7 @@ public final class LaunchController implements AutoCloseable {
                 if (terminateRequested) {
                     // 用户在启动阶段就点了取消：不进运行态，进程一出来立刻杀掉
                     terminateRequested = false;
+                    userStoppedGame = true;
                     killProcess(process);
                 } else {
                     fxIf(gen, () -> {
@@ -990,7 +1013,7 @@ public final class LaunchController implements AutoCloseable {
                         onGameStarted.accept(process);
                     });
                 }
-                watchGame(process, ui, gen);
+                watchGame(process, ui, gen, versionId);
             } catch (Throwable t) {
                 if (isCancelled(t)) {
                     // 安装/下载阶段被用户取消：显示「已取消」，别当成启动故障
@@ -1063,8 +1086,8 @@ public final class LaunchController implements AutoCloseable {
         }
     }
 
-    /** 监视游戏进程：退出后才释放 busy 并刷新状态。 */
-    private void watchGame(Process process, LaunchUi ui, long gen) {
+    /** 监视游戏进程：退出后才释放 busy 并刷新状态；非 0 退出码做崩溃分析。 */
+    private void watchGame(Process process, LaunchUi ui, long gen, String versionId) {
         Thread watcher = new Thread(() -> {
             int code;
             try {
@@ -1076,11 +1099,28 @@ public final class LaunchController implements AutoCloseable {
             }
             busy.set(false);
             gameProcess = null;
+            // 用户主动结束游戏（点「结束游戏」/启动阶段取消）导致的非 0 退出码不算崩溃
+            boolean stoppedByUser = userStoppedGame;
+            userStoppedGame = false;
             fxIf(gen, () -> {
                 // 先把启动器窗口放回来（隐藏模式），再刷新状态文字
                 onGameExited.accept(code);
-                ui.showFinished("游戏已退出（退出码 " + code + "）", true);
+                ui.showFinished(stoppedByUser
+                        ? "已结束游戏"
+                        : "游戏已退出（退出码 " + code + "）", true);
             });
+            if (code != 0 && !stoppedByUser) {
+                // 非 0 退出：读 crash-report / latest.log 分析原因，弹窗告诉用户大概哪里出了问题
+                try {
+                    LauncherService current = service;
+                    Path crashDir = current == null ? gameDir : current.gameDirOf(versionId);
+                    com.yjx.launcher.crash.CrashAnalyzer.Analysis analysis =
+                            com.yjx.launcher.crash.CrashAnalyzer.analyze(crashDir);
+                    fxIf(gen, () -> onCrashReport.accept(analysis));
+                } catch (Throwable ignored) {
+                    // 分析失败不影响正常显示
+                }
+            }
         }, "ylauncher-game-watch");
         watcher.setDaemon(true);
         watcher.start();
@@ -1126,6 +1166,7 @@ public final class LaunchController implements AutoCloseable {
             return;
         }
         terminateRequested = false;
+        userStoppedGame = true;
         killProcess(p);
     }
 
