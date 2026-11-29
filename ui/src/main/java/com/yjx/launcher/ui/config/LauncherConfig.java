@@ -512,23 +512,31 @@ public final class LauncherConfig {
     }
 
     /**
-     * 首次运行时的建议游戏目录：**启动器本体所在的盘**（如程序放在 D 盘 → {@code D:\NPL}），
-     * 自动创建。这样「装哪个盘 / 放哪个盘，游戏文件就收纳在哪个盘」，
-     * 不再默认塞进 C 盘的用户目录。
+     * 首次运行时的建议游戏目录：**启动器安装目录下的 {@code .minecraft} 子目录**，
+     * 自动创建。程序文件（app / runtime / exe）和游戏数据（versions / saves / mods）
+     * 分开放，升级覆盖安装时不会混在一起。
      *
-     * <p>程序在 C 盘、或取不到位置时回退默认目录 {@code ~/.nullpointer/.minecraft}。</p>
+     * <p>程序在 C 盘、或取不到安装位置（开发环境）时回退默认目录
+     * {@code ~/.nullpointer/.minecraft}。</p>
      */
     public static Path suggestedGameDir() {
         try {
             Path codePath = Paths.get(LauncherConfig.class.getProtectionDomain()
                     .getCodeSource().getLocation().toURI());
             Path dir = Files.isDirectory(codePath) ? codePath : codePath.getParent();
-            Path root = dir == null ? null : dir.getRoot();
-            if (root != null) {
-                String rootText = root.toString().toLowerCase(java.util.Locale.ROOT);
-                boolean onC = rootText.startsWith("c:") || rootText.startsWith("c/");
+            // jpackage app-image 结构：<安装目录>/app/lib/ui-0.1.0.jar
+            // → lib 的父是 app，app 的父才是安装目录；不是这个结构（开发版）就不猜
+            Path programDir = null;
+            if (dir != null && "lib".equals(String.valueOf(dir.getFileName()))) {
+                Path appDir = dir.getParent();
+                programDir = appDir == null ? null : appDir.getParent();
+            }
+            if (programDir != null) {
+                Path root = programDir.getRoot();
+                String rootText = root == null ? "" : root.toString().toLowerCase(java.util.Locale.ROOT);
+                boolean onC = rootText.startsWith("c:");
                 if (!onC) {
-                    Path npl = root.resolve("NPL");
+                    Path npl = programDir.resolve(".minecraft");
                     Files.createDirectories(npl);
                     return npl;
                 }
