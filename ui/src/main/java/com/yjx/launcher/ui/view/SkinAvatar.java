@@ -56,6 +56,13 @@ public final class SkinAvatar {
         for (int x = 0; x < size; x++) {
             for (int y = 0; y < size; y++) {
                 int argb = reader.getArgb(8 + x, 8 + y);
+                // 帽子层（hat layer）叠在头部正面之上：皮肤里的帽层是透明背景，
+                // 只叠 alpha > 0 的像素。PCL 的头像就是这个效果（耳机 / 头盔 / 发饰都在帽层），
+                // 看起来比纯头部有立体感
+                int hat = reader.getArgb(40 + x, 8 + y);
+                if ((hat >>> 24) > 0) {
+                    argb = hat;
+                }
                 for (int dx = 0; dx < scale; dx++) {
                     for (int dy = 0; dy < scale; dy++) {
                         writer.setArgb(x * scale + dx, y * scale + dy, argb);

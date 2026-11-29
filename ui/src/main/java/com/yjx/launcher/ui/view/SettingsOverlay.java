@@ -182,7 +182,11 @@ public final class SettingsOverlay extends StackPane {
                 divider(),
                 buildJvmSection(),
                 divider(),
-                buildGameArgsSection());
+                buildGameArgsSection(),
+                divider(),
+                buildGpuSection(),
+                divider(),
+                buildLanguageSection());
         VBox accountPage = new VBox(6,
                 buildDownloadSourceSection(),
                 divider(),
@@ -191,8 +195,6 @@ public final class SettingsOverlay extends StackPane {
                 buildWindowSection(),
                 divider(),
                 buildLauncherBehaviorSection(),
-                divider(),
-                buildGpuSection(),
                 divider(),
                 buildBackgroundSection(),
                 divider(),
@@ -434,6 +436,22 @@ public final class SettingsOverlay extends StackPane {
         HBox backgroundRow = row(10, changeBackground, resetBackground);
 
         return new VBox(4, title, backgroundRow);
+    }
+
+    /** 语言：新下载的版本自动设成简体中文（默认开）。 */
+    private VBox buildLanguageSection() {
+        Label title = sectionTitle("语言");
+
+        javafx.scene.control.CheckBox chineseCheck =
+                new javafx.scene.control.CheckBox("新下载版本默认简体中文");
+        chineseCheck.getStyleClass().add("settings-check");
+        chineseCheck.setSelected(com.yjx.launcher.ui.config.LauncherConfig.defaultChinese());
+        chineseCheck.setOnAction(e -> {
+            com.yjx.launcher.ui.config.LauncherConfig.saveDefaultChinese(chineseCheck.isSelected());
+        });
+        Label hint = hint("新下载的版本自动把游戏目录 options.txt 的语言设成简体中文，"
+                + "第一次启动就是中文（不会先弹语言选择界面）。已安装的旧版本不受影响。");
+        return new VBox(4, title, chineseCheck, hint);
     }
 
     private VBox buildThemeSection() {

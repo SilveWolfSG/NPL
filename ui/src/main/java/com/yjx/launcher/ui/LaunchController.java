@@ -2,6 +2,7 @@ package com.yjx.launcher.ui;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.AccountStore;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.install.Installer;
@@ -13,6 +14,7 @@ import com.yjx.launcher.mod.ResourceSearcher;
 import com.yjx.launcher.mod.ResourceType;
 import com.yjx.launcher.mod.SearchQuery;
 import com.yjx.launcher.net.Http;
+import com.yjx.launcher.skin.SkinCapeApi;
 import javafx.application.Platform;
 
 import java.io.IOException;
@@ -184,6 +186,54 @@ public final class LaunchController implements AutoCloseable {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /** 新版本默认简体中文：给该版本实际游戏目录的 options.txt 补 lang 键（设置里可关）。 */
+    public void applyChineseLanguage(String versionId) {
+        LauncherService current = service;
+        if (current != null) {
+            current.ensureChineseLanguage(versionId);
+        }
+    }
+
+    // ===== 披风（官方 Minecraft 披风，正版账号）=====
+
+    /**
+     * 取一个可用的 Minecraft access token：先走 {@code ensureMicrosoftAccount} 续期
+     * （refresh_token 换新 access token 并写回 AccountStore），过期令牌不会直接拿去用。
+     *
+     * <p>披风接口和启动游戏走同一套续期，隔天打开启动器直接点披风也不会 401。</p>
+     */
+    private String freshMinecraftToken() throws Exception {
+        LauncherService current = service;
+        if (current == null) {
+            throw new IllegalStateException("启动器还没准备好");
+        }
+        String currentClientId = clientId();
+        if (currentClientId == null || currentClientId.isBlank()) {
+            throw new IllegalStateException("没有配置 client_id，无法刷新正版令牌");
+        }
+        current.ensureMicrosoftAccount(currentClientId);
+        AccountStore.StoredAccount stored = AccountStore.load();
+        if (stored == null || stored.accessToken() == null || stored.accessToken().isBlank()) {
+            throw new IllegalStateException("还没有登录正版账号");
+        }
+        return stored.accessToken();
+    }
+
+    /** 列出正版账号拥有的披风（同步阻塞，调用方放后台线程）。 */
+    public List<SkinCapeApi.Cape> fetchCapes() throws Exception {
+        return SkinCapeApi.list(freshMinecraftToken());
+    }
+
+    /** 穿上指定披风（同步阻塞，调用方放后台线程）。 */
+    public void showCape(String capeId) throws Exception {
+        SkinCapeApi.show(freshMinecraftToken(), capeId);
+    }
+
+    /** 脱下当前披风（同步阻塞，调用方放后台线程）。 */
+    public void hideCape() throws Exception {
+        SkinCapeApi.hide(freshMinecraftToken());
     }
 
     /**

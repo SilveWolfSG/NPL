@@ -342,6 +342,19 @@ public final class LauncherConfig {
         put(KEY_OFFLINE_USERNAME, name);
     }
 
+    /**
+     * 首次运行：配置里还没有游戏目录 / 历史 / 离线用户名（全新安装）。
+     *
+     * <p>启动器会先弹「欢迎」向导，让用户自己选游戏目录、自己起离线名，
+     * 而不是直接拿 Windows 用户名 + 往 C 盘塞一个隐藏目录。</p>
+     */
+    public static boolean isFirstRun() {
+        Map<String, String> all = readAll();
+        return !all.containsKey(KEY_GAME_DIR)
+                && !all.containsKey(KEY_GAME_DIR_HISTORY)
+                && !all.containsKey(KEY_OFFLINE_USERNAME);
+    }
+
     /** 记录最大内存（MB）；写入失败只影响下次启动。 */
     public static void saveMemoryMb(int mb) {
         if (mb > 0) {
@@ -399,6 +412,19 @@ public final class LauncherConfig {
 
     public static void savePreferOffline(boolean preferOffline) {
         put(KEY_PREFER_OFFLINE, preferOffline ? "true" : null);
+    }
+
+    /** 新下载版本默认简体中文（默认开启：默认值就是「开」，只有关掉才写 false）。 */
+    private static final String KEY_DEFAULT_CHINESE = "defaultChinese";
+
+    /** 新下载的版本是否自动设成简体中文（写 gameDir 的 options.txt）。 */
+    public static boolean defaultChinese() {
+        String value = readAll().get(KEY_DEFAULT_CHINESE);
+        return value == null || !"false".equalsIgnoreCase(value.strip());
+    }
+
+    public static void saveDefaultChinese(boolean enabled) {
+        put(KEY_DEFAULT_CHINESE, enabled ? null : "false");
     }
 
     /** 远程配置地址：用户设置里填的非空值优先（方便测试），否则用代码里的常量。 */
@@ -486,8 +512,45 @@ public final class LauncherConfig {
     }
 
     /**
-     * 启动时解析游戏目录：-D 覆盖 &gt; 配置文件（路径必须存在）&gt; 默认目录。
-     * 默认目录会被自动创建。
+     * 首次运行时的建议游戏目录：**启动器本体所在的盘**（如程序放在 D 盘 → {@code D:\NPL}），
+     * 自动创建。这样「装哪个盘 / 放哪个盘，游戏文件就收纳在哪个盘」，
+     * 不再默认塞进 C 盘的用户目录。
+     *
+     * <p>程序在 C 盘、或取不到位置时回退默认目录 {@code ~/.nullpointer/.minecraft}。</p>
+     */
+    public static Path suggestedGameDir() {
+        try {
+            Path codePath = Paths.get(LauncherConfig.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toURI());
+            Path dir = Files.isDirectory(codePath) ? codePath : codePath.getParent();
+            Path root = dir == null ? null : dir.getRoot();
+            if (root != null) {
+                String rootText = root.toString().toLowerCase(java.util.Locale.ROOT);
+                boolean onC = rootText.startsWith("c:") || rootText.startsWith("c/");
+                if (!onC) {
+                    Path npl = root.resolve("NPL");
+                    Files.createDirectories(npl);
+                    return npl;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 取不到程序位置（或被安全策略挡了）就回退默认目录
+        }
+        Path fallback = defaultGameDir();
+        try {
+            Files.createDirectories(fallback);
+        } catch (IOException | RuntimeException ignored) {
+            // 创建失败留给 LauncherService 在安装时报错
+        }
+        return fallback;
+    }
+
+    /**
+     * 启动时解析游戏目录：-D 覆盖 &gt; 配置文件（路径必须存在）&gt; 历史目录 &gt; 默认目录。
+     *
+     * <p>没有 {@code gameDir} 键（老配置 / 被手动清理）时优先用 {@code gameDirHistory}
+     * 里第一个仍存在的目录：直接退回默认目录会让用户以为版本全丢了，而历史里通常
+     * 记着他真正在用的 .minecraft。默认目录只作为最后的兜底（自动创建）。</p>
      */
     public static Path resolveGameDir() {
         String override = System.getProperty(SYSTEM_PROPERTY);
@@ -497,6 +560,11 @@ public final class LauncherConfig {
         Path saved = savedGameDir();
         if (saved != null) {
             return saved;
+        }
+        for (Path historyDir : gameDirHistory()) {
+            if (Files.isDirectory(historyDir)) {
+                return historyDir;
+            }
         }
         Path fallback = defaultGameDir();
         try {

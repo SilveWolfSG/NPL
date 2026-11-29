@@ -17,6 +17,7 @@ import com.yjx.launcher.ui.config.MemoryPlanner;
 import com.yjx.launcher.ui.config.UiTheme;
 import com.yjx.launcher.ui.config.VersionSettings;
 import com.yjx.launcher.ui.view.AccountPane;
+import com.yjx.launcher.ui.view.CapeDialog;
 import com.yjx.launcher.ui.view.DownloadCenterView;
 import com.yjx.launcher.ui.view.EasterEggDialog;
 import com.yjx.launcher.ui.view.LaunchBar;
@@ -113,6 +114,8 @@ public final class AppShell extends StackPane {
     private OfflineHistoryDialog historyDialog;
     /** 离线皮肤对话框（左栏「皮肤」入口）。 */
     private SkinDialog skinDialog;
+    /** 披风对话框（左栏「披风」入口，正版账号）。 */
+    private CapeDialog capeDialog;
     /**
      * 离线账号历史：记录用过的所有离线用户名。
      *
@@ -206,6 +209,15 @@ public final class AppShell extends StackPane {
             pendingSelectId = id;
             showHome();
             reloadInstalled();
+            // 新下载的版本默认简体中文（设置 → 外观与行为里可关）：
+            // 写 options.txt 的 lang 键，第一次启动游戏直接中文，不弹语言选择界面
+            if (LauncherConfig.defaultChinese()) {
+                String versionId = id;
+                Thread worker = new Thread(
+                        () -> controller.applyChineseLanguage(versionId), "npl-lang-default");
+                worker.setDaemon(true);
+                worker.start();
+            }
         });
         // 整合包：导入 .mrpack → 后台安装（进度走下载抽屉）
         downloadCenter.setOnImportModpack(path -> {
@@ -322,6 +334,8 @@ public final class AppShell extends StackPane {
         account.setOnEditOfflineUsername(this::openRenameDialog);
         account.setOnOpenOfflineHistory(this::openOfflineHistory);
         account.setOnOpenSkin(this::openSkinDialog);
+        account.setOnOpenProfile(this::openMojangProfile);
+        account.setOnOpenCape(this::openCapeDialog);
         controller.loadSavedAccount(this::restoreSavedAccount);
 
         // ===== 设置浮层 =====
@@ -651,6 +665,11 @@ public final class AppShell extends StackPane {
         if (selected != null) {
             LauncherConfig.saveSelectedVersion(selected.id());
         }
+        // 版本选择抽屉开着时，切目录 / 列表刷新后同步重建内容。
+        // 否则抽屉里还停留在打开那一刻的快照，空目录切回有版本的目录后仍显示「没有版本」
+        if (versionDrawer.isOpen()) {
+            versionDrawer.setContent(buildVersionPickerPane());
+        }
     }
 
     private void installedError(String message) {
@@ -723,7 +742,21 @@ public final class AppShell extends StackPane {
             versionDrawer.close();
             return;
         }
-        versionDrawer.setContent(buildVersionPickerPane());
+        try {
+            versionDrawer.setContent(buildVersionPickerPane());
+        } catch (RuntimeException e) {
+            // 兜底：配置里路径异常 / 读取失败时也要能打开抽屉切回有效目录，
+            // 否则用户会卡在空目录里点什么都不动
+            javafx.scene.layout.VBox fallback = new javafx.scene.layout.VBox(12);
+            fallback.setPadding(new javafx.geometry.Insets(16));
+            javafx.scene.control.Label label = new javafx.scene.control.Label(
+                    "读取版本列表失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            label.setWrapText(true);
+            javafx.scene.control.Button back = new javafx.scene.control.Button("切回默认游戏目录");
+            back.setOnAction(ev -> switchGameDir(LauncherConfig.defaultGameDir()));
+            fallback.getChildren().addAll(label, back);
+            versionDrawer.setContent(fallback);
+        }
         openDrawer(versionDrawer, "版本选择");
     }
 
@@ -783,10 +816,9 @@ public final class AppShell extends StackPane {
             }
             dirRow.setMaxWidth(Double.MAX_VALUE);
             dirRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-            dirRow.setOnAction(e -> {
-                versionDrawer.close();
-                switchGameDir(dir);
-            });
+            // 切目录时抽屉保持打开，由 renderInstalled 重建内容（旧写法先 close 会闪一下，
+            // 而且再打开时可能还没加载完，出现「有版本却显示没有」）
+            dirRow.setOnAction(e -> switchGameDir(dir));
             dirList.getChildren().add(dirRow);
         }
         javafx.scene.control.Button addDir = new javafx.scene.control.Button("添加已有文件夹");
@@ -803,8 +835,11 @@ public final class AppShell extends StackPane {
         versionTitle.getStyleClass().add("settings-section-title");
         javafx.scene.layout.VBox list = new javafx.scene.layout.VBox(8);
         if (installed.isEmpty()) {
-            javafx.scene.control.Label empty = new javafx.scene.control.Label("还没有安装任何版本");
+            javafx.scene.control.Label empty = new javafx.scene.control.Label(
+                    "这个目录里还没有安装任何版本。\n点上面「游戏目录」里的其他目录切回去，"
+                            + "或点「添加已有文件夹」选一个带版本的 .minecraft。");
             empty.getStyleClass().add("settings-hint");
+            empty.setWrapText(true);
             list.getChildren().add(empty);
         } else {
             for (LauncherService.InstalledVersion version : installed) {
@@ -843,7 +878,6 @@ public final class AppShell extends StackPane {
         }
         java.io.File chosen = chooser.showDialog(getScene() == null ? null : getScene().getWindow());
         if (chosen != null) {
-            versionDrawer.close();
             switchGameDir(chosen.toPath());
         }
     }
@@ -1184,6 +1218,33 @@ public final class AppShell extends StackPane {
         skinDialog = new SkinDialog(window(), controller, () -> installed);
         skinDialog.show();
         return skinDialog;
+    }
+
+    /**
+     * 正版「改皮肤 · 改名」：浏览器打开 Minecraft 官网个人资料页
+     * （改皮肤 / 改名 / 管理官方披风都在这里）。
+     */
+    private void openMojangProfile() {
+        openUrl("https://www.minecraft.net/zh-hans/profile");
+        account.setHint("已在浏览器打开 Minecraft 官网（改皮肤 / 改名 / 披风）");
+    }
+
+    /**
+     * 正版「披风」：打开启动器内的披风切换对话框。
+     *
+     * <p>官方披风走 {@code api.minecraftservices.com}（见 {@link com.yjx.launcher.skin.SkinCapeApi}），
+     * 点一下就能换，不用去网页。</p>
+     */
+    private void openCapeDialog() {
+        if (!account.isMicrosoftLoggedIn()) {
+            account.setHint("换披风需要先登录正版账号");
+            return;
+        }
+        if (capeDialog != null && capeDialog.stage().isShowing()) {
+            return;
+        }
+        capeDialog = new CapeDialog(window(), controller);
+        capeDialog.show();
     }
 
     // ===== 微软正版登录 =====

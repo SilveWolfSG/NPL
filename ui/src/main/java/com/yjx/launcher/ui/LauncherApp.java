@@ -5,6 +5,7 @@ import com.yjx.launcher.ui.config.LauncherConfig;
 import com.yjx.launcher.ui.config.UiTheme;
 import com.yjx.launcher.ui.preview.PreviewCapture;
 import com.yjx.launcher.ui.view.AccountPane;
+import com.yjx.launcher.ui.view.FirstRunDialog;
 import com.yjx.launcher.ui.view.TitleBar;
 import com.yjx.launcher.ui.view.WindowResize;
 import javafx.application.Application;
@@ -44,7 +45,10 @@ public class LauncherApp extends Application {
         // 无边框：标题栏自绘，窗口圆角/阴影需要透明背景
         stage.initStyle(StageStyle.TRANSPARENT);
 
-        Path gameDir = LauncherConfig.resolveGameDir();
+        // 首次运行：游戏目录按「启动器所在的盘」自动定（放在 D 盘就收纳到 D:\NPL），
+        // 不再默认塞 C 盘用户目录；离线名字等用户自己起
+        boolean firstRun = LauncherConfig.isFirstRun();
+        Path gameDir = firstRun ? LauncherConfig.suggestedGameDir() : LauncherConfig.resolveGameDir();
         int memoryMb = LauncherConfig.savedMemoryMb(LaunchController.DEFAULT_MEMORY_MB);
         // 离线用户名：优先 launcher.properties 的 offlineUsername，没有才回退 user.name
         String offlineName = LauncherConfig.offlineUsername();
@@ -133,6 +137,20 @@ public class LauncherApp extends Application {
         stage.show();
 
         shell.start();
+
+        // 首次运行（全新安装）：目录已经按安装盘自动定好，只让用户自己起个离线名。
+        // 不再默认用 Windows 用户名当离线账号
+        if (firstRun) {
+            FirstRunDialog guide = new FirstRunDialog(stage, gameDir);
+            guide.showAndWait();
+            LauncherConfig.saveGameDir(gameDir);
+            if (guide.chosenName() != null && !guide.chosenName().isBlank()) {
+                controller.setOfflineUsername(guide.chosenName());
+                LauncherConfig.saveOfflineUsername(guide.chosenName());
+                account.setOfflineUser(guide.chosenName());
+                account.setHint("欢迎，离线名字：" + guide.chosenName());
+            }
+        }
 
         if (PreviewCapture.offlineHistoryEnabled()) {
             PreviewCapture.runOfflineHistoryPreview(stage, shell, PreviewCapture.outputDir());

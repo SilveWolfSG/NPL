@@ -268,11 +268,9 @@
     -fx-alignment: center;
 }
 
-/* 正版身份：头像描一圈绿边，切换时有明确反馈 */
+/* 正版身份：PCL 风格头像（无描边，纯皮肤头部 + 帽子层叠加） */
 .avatar-premium {
-    -fx-border-color: -np-success;
-    -fx-border-width: 2;
-    -fx-border-radius: 12;
+    -fx-background-radius: 12;
 }
 
 .account-name {
@@ -1709,6 +1707,47 @@
     -fx-text-fill: -np-text;
     -fx-font-size: 17px;
     -fx-font-weight: bold;
+}
+
+.dialog-subtitle {
+    -fx-text-fill: -np-text-muted;
+    -fx-font-size: 12px;
+}
+
+.dialog-status {
+    -fx-text-fill: -np-text-dim;
+    -fx-font-size: 11px;
+}
+
+/* ===== 披风对话框 ===== */
+.cape-card {
+    -fx-background-color: -np-card-2;
+    -fx-background-radius: 10;
+    -fx-border-color: -np-border;
+    -fx-border-radius: 10;
+    -fx-cursor: hand;
+}
+
+.cape-card:hover {
+    -fx-border-color: -np-accent;
+}
+
+.cape-name {
+    -fx-text-fill: -np-text;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+}
+
+.cape-state {
+    -fx-font-size: 10px;
+}
+
+.cape-state-active {
+    -fx-text-fill: -np-success-text;
+}
+
+.cape-state-idle {
+    -fx-text-fill: -np-text-dim;
 }
 
 .dialog-hint {

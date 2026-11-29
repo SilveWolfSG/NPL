@@ -696,6 +696,64 @@ public final class LauncherService implements AutoCloseable {
         return resolveGameDir(versionId);
     }
 
+    /**
+     * 新下载版本的「默认简体中文」：给该版本实际游戏目录的 {@code options.txt}
+     * 补上 {@code lang} 键（已有 lang 设置就不动，避免覆盖用户自己的选择）。
+     *
+     * <p>写进去之后第一次启动游戏就是中文，不会先弹语言选择界面。
+     * 版本隔离下写 {@code versions/<id>/options.txt}，纯原版写 .minecraft 根目录。</p>
+     *
+     * @return true 表示已设置或本来就有；false 表示 IO 失败（不阻断安装流程）
+     */
+    public boolean ensureChineseLanguage(String versionId) {
+        try {
+            Path gameDir = gameDirOf(versionId);
+            Files.createDirectories(gameDir);
+            Path options = gameDir.resolve("options.txt");
+            String langCode = chineseLangCode(versionId);
+            String line = "lang:" + langCode;
+            // 1.12 及以前的游戏按平台默认编码（中文 Windows 是 GBK）写 options.txt，
+            // 用 UTF-8 硬读遇到中文（资源包名/服务器名）会 MalformedInputException；
+            // 老版本用默认编码读写，新版本用 UTF-8
+            java.nio.charset.Charset charset =
+                    "zh_CN".equals(langCode) ? java.nio.charset.Charset.defaultCharset()
+                            : StandardCharsets.UTF_8;
+            if (Files.isRegularFile(options)) {
+                List<String> lines = Files.readAllLines(options, charset);
+                for (String existing : lines) {
+                    if (existing.startsWith("lang:")) {
+                        return true; // 用户已经设置过语言，不覆盖
+                    }
+                }
+                lines.add(line);
+                Files.write(options, lines, charset);
+            } else {
+                Files.write(options, List.of(line), charset);
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** 1.13 起语言码是 {@code zh_cn}，更早是 {@code zh_CN}。 */
+    private static String chineseLangCode(String versionId) {
+        String id = versionId == null ? "" : versionId.strip();
+        // 从版本名里找 "1.x"：1.12.2 / 1.20.1-Fabric 0.15.11 / 2b2t-1.12.2 都能判对；
+        // 26.x 新版本号、快照、自定义名都按新版本处理（zh_cn）
+        java.util.regex.Matcher matcher =
+                java.util.regex.Pattern.compile("(?<!\\d)1\\.(\\d+)").matcher(id);
+        if (matcher.find()) {
+            try {
+                int minor = Integer.parseInt(matcher.group(1));
+                return minor < 13 ? "zh_CN" : "zh_cn";
+            } catch (NumberFormatException ignored) {
+                // 解析不出来就走默认
+            }
+        }
+        return "zh_cn";
+    }
+
     // ===== 微软正版账号 =====
 
     /** 微软登录器。client_id 来自用户自己注册的 Azure 公共客户端应用。 */

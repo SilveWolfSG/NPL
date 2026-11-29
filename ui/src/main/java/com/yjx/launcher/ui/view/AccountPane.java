@@ -90,6 +90,8 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private final Button downloadButton = new Button("下载中心");
     /** 账号区下方的「皮肤」入口（离线皮肤对话框）。 */
     private final Button skinButton = new Button("皮肤");
+    /** 账号区下方的「披风」入口（正版账号在启动器里直接换披风）。 */
+    private final Button capeButton = new Button("披风");
 
     private final BooleanProperty busy = new SimpleBooleanProperty(false);
     private ObservableValue<Boolean> busyAll = busy;
@@ -129,6 +131,12 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private Runnable onOpenOfflineHistory = () -> {
     };
     private Runnable onOpenSkin = () -> {
+    };
+    /** 正版：「改皮肤 · 改名」→ 打开微软 / Minecraft 官网。 */
+    private Runnable onOpenProfile = () -> {
+    };
+    /** 正版：「披风」→ 打开披风切换对话框。 */
+    private Runnable onOpenCape = () -> {
     };
     private int avatarClicks;
     private long lastAvatarClickAt;
@@ -171,14 +179,16 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         avatar.setPickOnBounds(true);
         avatar.setOnMouseClicked(e -> registerAvatarClick());
         // 正版头像：叠在首字母上面，有皮肤图时显示
-        avatarImage.setFitWidth(64);
-        avatarImage.setFitHeight(64);
+        // 尺寸必须和 avatar（68x68）一致：比容器小会露出底下 .avatar 的渐变背景，
+        // 看起来就是头像外面一圈「蓝边」（之前的绿边是 border，现在 border 没了变渐变漏出）
+        avatarImage.setFitWidth(68);
+        avatarImage.setFitHeight(68);
         avatarImage.setPreserveRatio(false);
         // 关掉插值：8x8 的皮肤头要放大成像素块才清晰（开了平滑会糊成一团）
         avatarImage.setSmooth(false);
         avatarImage.setVisible(false);
         // PCL 同款：方形小圆角，不用圆形裁剪
-        javafx.scene.shape.Rectangle clip = new javafx.scene.shape.Rectangle(64, 64);
+        javafx.scene.shape.Rectangle clip = new javafx.scene.shape.Rectangle(68, 68);
         clip.setArcWidth(12);
         clip.setArcHeight(12);
         avatarImage.setClip(clip);
@@ -216,15 +226,30 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         HBox stateRow = new HBox(6, state, stateSpacer, historyButton, editOfflineButton);
         stateRow.setAlignment(Pos.CENTER_LEFT);
 
-        // 账号区下方：离线皮肤入口。皮肤是「这个身份长什么样」，和账号信息放一起最顺手
+        // 账号区下方：皮肤 / 披风入口，两个按钮各占一半（与「设置」同宽）
+        // 正版：皮肤按钮改为「改皮肤 · 改名」跳官网，披风按钮在启动器里直接换
+        // 离线：皮肤按钮打开离线皮肤对话框，披风按钮隐藏（官方披风只属于正版账号）
         skinButton.getStyleClass().add("ghost-button");
         skinButton.setMaxWidth(Double.MAX_VALUE);
         skinButton.setTooltip(new Tooltip("离线皮肤：1.19.2 及以前用资源包覆盖默认皮肤，"
                 + "1.19.3 及以上需要 CustomSkinLoader"));
-        skinButton.setOnAction(e -> onOpenSkin.run());
-        HBox skinRow = new HBox(skinButton);
+        skinButton.setOnAction(e -> {
+            if (microsoft) {
+                onOpenProfile.run();
+            } else {
+                onOpenSkin.run();
+            }
+        });
+        capeButton.getStyleClass().add("ghost-button");
+        capeButton.setMaxWidth(Double.MAX_VALUE);
+        capeButton.setTooltip(new Tooltip("在启动器里更换 Minecraft 官方披风（需要正版登录）"));
+        capeButton.setOnAction(e -> onOpenCape.run());
+        capeButton.setDisable(true);
+        capeButton.setOpacity(0.45);
+        HBox skinRow = new HBox(8, skinButton, capeButton);
         skinRow.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(skinButton, Priority.ALWAYS);
+        HBox.setHgrow(capeButton, Priority.ALWAYS);
 
         buildLaunchBox();
         buildStatusBox();
@@ -420,6 +445,15 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         loginButton.setManaged(!microsoft);
         logoutButton.setVisible(microsoft);
         logoutButton.setManaged(microsoft);
+        // 正版：皮肤按钮改成「改皮肤 · 改名」跳官网；披风按钮只在正版显示（离线没有官方披风）
+        skinButton.setText(microsoft ? "改皮肤 · 改名" : "皮肤");
+        skinButton.setTooltip(new Tooltip(microsoft
+                ? "在浏览器打开 Minecraft 官网（改皮肤 / 改名 / 披风）"
+                : "离线皮肤：1.19.2 及以前用资源包覆盖默认皮肤，1.19.3 及以上需要 CustomSkinLoader"));
+        capeButton.setVisible(microsoft);
+        capeButton.setManaged(microsoft);
+        capeButton.setDisable(!microsoft);
+        capeButton.setOpacity(microsoft ? 1 : 0.45);
         refreshControls();
     }
 
@@ -538,6 +572,18 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
      */
     public void setOnOpenSkin(Runnable action) {
         this.onOpenSkin = action == null ? () -> {
+        } : action;
+    }
+
+    /** 正版「改皮肤 · 改名」入口：打开 Minecraft 官网（浏览器）。 */
+    public void setOnOpenProfile(Runnable action) {
+        this.onOpenProfile = action == null ? () -> {
+        } : action;
+    }
+
+    /** 正版「披风」入口：打开披风切换对话框。 */
+    public void setOnOpenCape(Runnable action) {
+        this.onOpenCape = action == null ? () -> {
         } : action;
     }
 
@@ -820,7 +866,9 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     private void refreshControls() {
         boolean blocked = Boolean.TRUE.equals(busyAll.getValue());
         launchButton.setDisable(blocked || selected == null);
-        pickVersionButton.setDisable(blocked || installed.isEmpty());
+        // 「版本选择」永远不因为「没装版本」而锁死：换游戏目录的入口就在这个抽屉里，
+        // 锁住会让用户卡在空目录里（点了没反应，又没法切回有版本的目录）
+        pickVersionButton.setDisable(blocked);
         versionSettingsButton.setDisable(blocked || selected == null);
         loginButton.setDisable(blocked);
         logoutButton.setDisable(blocked);
