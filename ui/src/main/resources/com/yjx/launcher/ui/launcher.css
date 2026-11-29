@@ -1500,6 +1500,11 @@
     -fx-font-size: 11px;
 }
 
+.login-copied {
+    -fx-text-fill: -np-success-text;
+    -fx-font-size: 11px;
+}
+
 .login-cancel-button {
     -fx-background-color: -np-card-3;
     -fx-text-fill: -np-text;

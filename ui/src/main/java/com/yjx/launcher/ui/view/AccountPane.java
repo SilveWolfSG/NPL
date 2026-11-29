@@ -118,6 +118,10 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
     };
     private Runnable onLogout = () -> {
     };
+    private Runnable onSwitchToPremium = () -> {
+    };
+    private Runnable onSwitchToOffline = () -> {
+    };
     private Runnable onEasterEgg = () -> {
     };
     private Runnable onEditOfflineUsername = () -> {
@@ -137,9 +141,15 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
         setAlignment(Pos.TOP_CENTER);
 
         // ===== 顶部：正版 / 离线 标签 + 登录入口 =====
+        // 标签可点击：正版 ↔ 离线热切换（正版令牌保留，不用重新登录）
         premiumTag.getStyleClass().addAll("mode-tag", "mode-tag-disabled");
-        premiumTag.setTooltip(new Tooltip("登录微软账号后显示正版身份"));
+        premiumTag.setTooltip(new Tooltip("点「正版」切回正版身份（已保存的令牌直接生效）"));
+        premiumTag.setCursor(javafx.scene.Cursor.HAND);
+        premiumTag.setOnMouseClicked(e -> onSwitchToPremium.run());
         offlineTag.getStyleClass().addAll("mode-tag", "mode-tag-active");
+        offlineTag.setTooltip(new Tooltip("点「离线」切到离线身份（正版账号保留，可随时切回）"));
+        offlineTag.setCursor(javafx.scene.Cursor.HAND);
+        offlineTag.setOnMouseClicked(e -> onSwitchToOffline.run());
         loginButton.getStyleClass().add("account-login-button");
         loginButton.setTooltip(new Tooltip("使用微软账号登录（需要先在设置里填写 client_id）"));
         loginButton.setOnAction(e -> onLogin.run());
@@ -487,6 +497,18 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
 
     public void setOnLogout(Runnable action) {
         this.onLogout = action == null ? () -> {
+        } : action;
+    }
+
+    /** 「正版」标签点击：切回正版身份（无参；AppShell 判断是否已登录过）。 */
+    public void setOnSwitchToPremium(Runnable action) {
+        this.onSwitchToPremium = action == null ? () -> {
+        } : action;
+    }
+
+    /** 「离线」标签点击：切到离线身份（保留正版令牌）。 */
+    public void setOnSwitchToOffline(Runnable action) {
+        this.onSwitchToOffline = action == null ? () -> {
         } : action;
     }
 

@@ -64,10 +64,14 @@ public final class LoginDialog {
     private final Label titleLabel = new Label("微软账号登录");
     private final Label hintLabel = new Label("正在连接微软服务器…");
     private final Label codeLabel = new Label("------");
+    private final Label copiedLabel = new Label();
+    private final Button copyButton = new Button("复制代码");
     private final Label statusLabel = new Label("正在获取设备码…");
     private final Label detailLabel = new Label();
     private final Button openButton = new Button("打开浏览器");
     private final Button cancelButton = new Button("取消");
+    /** 「已复制」提示的消失计时器（连续点击时重置）。 */
+    private PauseTransition copiedTimer;
 
     public LoginDialog(Window owner, Flow flow, Consumer<AccountInfo> onSuccess) {
         this.flow = flow;
@@ -171,6 +175,13 @@ public final class LoginDialog {
         codeLabel.setTooltip(new Tooltip("点击复制设备码"));
         codeLabel.setOnMouseClicked(e -> copyCode());
 
+        copiedLabel.getStyleClass().add("login-copied");
+        copiedLabel.setVisible(false);
+        copiedLabel.setManaged(false);
+
+        copyButton.getStyleClass().add("ghost-button");
+        copyButton.setOnAction(e -> copyCode());
+
         statusLabel.getStyleClass().add("login-status");
         statusLabel.setWrapText(true);
         statusLabel.setMaxWidth(460);
@@ -193,7 +204,13 @@ public final class LoginDialog {
         HBox buttons = new HBox(10, openButton, spacer, cancelButton);
         buttons.setAlignment(Pos.CENTER_LEFT);
 
-        VBox root = new VBox(14, titleLabel, hintLabel, codeLabel, statusLabel, detailLabel, buttons);
+        // 设备码 + 「复制代码」按钮同一行；「已复制」提示单独一行，轮询状态覆盖不到它
+        HBox codeRow = new HBox(10, codeLabel, copyButton);
+        codeRow.setAlignment(Pos.CENTER_LEFT);
+        HBox copiedRow = new HBox(10, copiedLabel);
+        copiedRow.setAlignment(Pos.CENTER_LEFT);
+
+        VBox root = new VBox(14, titleLabel, hintLabel, codeRow, copiedRow, statusLabel, detailLabel, buttons);
         root.getStyleClass().add("login-root");
         root.setPadding(new Insets(24));
         return root;
@@ -215,7 +232,7 @@ public final class LoginDialog {
                 ClipboardContent content = new ClipboardContent();
                 content.putString(code.userCode());
                 Clipboard.getSystemClipboard().setContent(content);
-                detailLabel.setText("设备码已自动复制，浏览器打开后直接粘贴即可");
+                showCopied("设备码已自动复制到剪贴板");
             }
         } catch (RuntimeException ignored) {
             // 剪贴板不可用不影响主流程
@@ -231,7 +248,23 @@ public final class LoginDialog {
         ClipboardContent content = new ClipboardContent();
         content.putString(code.userCode());
         Clipboard.getSystemClipboard().setContent(content);
-        detailLabel.setText("设备码已复制到剪贴板");
+        showCopied("已复制到剪贴板");
+    }
+
+    /** 显示「已复制」绿色提示，2 秒后自动隐藏（连续复制会重置计时）。 */
+    private void showCopied(String text) {
+        copiedLabel.setText(text);
+        copiedLabel.setVisible(true);
+        copiedLabel.setManaged(true);
+        if (copiedTimer != null) {
+            copiedTimer.stop();
+        }
+        copiedTimer = new PauseTransition(Duration.seconds(2));
+        copiedTimer.setOnFinished(e -> {
+            copiedLabel.setVisible(false);
+            copiedLabel.setManaged(false);
+        });
+        copiedTimer.play();
     }
 
     private void openVerificationPage() {

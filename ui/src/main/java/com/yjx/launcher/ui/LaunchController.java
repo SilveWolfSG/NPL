@@ -162,6 +162,30 @@ public final class LaunchController implements AutoCloseable {
         return username;
     }
 
+    /** 用户是否主动选择了离线身份（正版令牌保留，可随时切回）。 */
+    private volatile boolean preferOffline;
+
+    public void setPreferOffline(boolean preferOffline) {
+        this.preferOffline = preferOffline;
+    }
+
+    public boolean preferOffline() {
+        return preferOffline;
+    }
+
+    /** 读本地保存的正版账号（不刷新令牌，热切换用）；没有登录过返回 null。 */
+    public AccountInfo savedMicrosoftAccount() {
+        LauncherService current = service;
+        if (current == null) {
+            return null;
+        }
+        try {
+            return current.savedAccount();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /**
      * 下一次启动会用的账号身份（不联网，只按本地账号文件判断）。
      *
@@ -949,6 +973,10 @@ public final class LaunchController implements AutoCloseable {
      * 不需要重启启动器，也不需要手动清缓存。</p>
      */
     private AccountInfo resolveAccount(LaunchUi ui, Consumer<String> onNotice, long gen, LauncherService svc) {
+        // 热切换：用户主动选了「离线身份」时，即使本地有正版令牌也用离线启动
+        if (preferOffline) {
+            return AccountInfo.offline(username);
+        }
         AccountInfo saved = null;
         try {
             saved = svc.savedAccount();

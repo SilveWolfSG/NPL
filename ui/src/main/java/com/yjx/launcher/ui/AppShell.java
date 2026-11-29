@@ -312,8 +312,12 @@ public final class AppShell extends StackPane {
         // client_id 的配置入口和登录流程改造等用户拿到 Azure client_id 后再接
         // （见 README 待办）；这里先保证入口不崩、提示明确。
         controller.setClientIdSupplier(LauncherConfig::microsoftClientId);
+        // 热切换：身份偏好持久化（正版令牌保留，随时切回）
+        controller.setPreferOffline(LauncherConfig.preferOffline());
         account.setOnLogin(this::startMicrosoftLogin);
         account.setOnLogout(this::logoutMicrosoft);
+        account.setOnSwitchToPremium(this::switchAccountToPremium);
+        account.setOnSwitchToOffline(this::switchAccountToOffline);
         account.setOnEasterEgg(this::showEasterEgg);
         account.setOnEditOfflineUsername(this::openRenameDialog);
         account.setOnOpenOfflineHistory(this::openOfflineHistory);
@@ -1190,8 +1194,44 @@ public final class AppShell extends StackPane {
             account.setOfflineUser(controller.username());
             return;
         }
+        if (LauncherConfig.preferOffline()) {
+            // 正版账号已保存，但用户上次切到了离线身份 —— 保留令牌，左栏显示离线
+            account.setOfflineUser(controller.username());
+            account.setHint("正版账号已保存（" + saved.username() + "），当前为离线身份，点「正版」可切回");
+            return;
+        }
         account.setMicrosoftAccount(saved);
         account.setHint("已登录正版：" + saved.username());
+    }
+
+    /** 切到离线身份：保留正版令牌，下次启动游戏立即用离线身份。 */
+    private void switchAccountToOffline() {
+        if (!account.isMicrosoftLoggedIn()) {
+            account.setHint("当前已经是离线身份");
+            return;
+        }
+        controller.setPreferOffline(true);
+        LauncherConfig.savePreferOffline(true);
+        account.setOfflineUser(controller.username());
+        account.setHint("已切换为离线身份 " + controller.username()
+                + "（正版账号保留，点「正版」随时切回）");
+    }
+
+    /** 切回正版身份：用本地已保存的令牌，无需重新登录。 */
+    private void switchAccountToPremium() {
+        if (account.isMicrosoftLoggedIn()) {
+            account.setHint("当前已经是正版身份");
+            return;
+        }
+        AccountInfo saved = controller.savedMicrosoftAccount();
+        if (saved == null || !saved.isMicrosoft()) {
+            account.setHint("还没有登录过正版，点「正版登录」开始登录");
+            return;
+        }
+        controller.setPreferOffline(false);
+        LauncherConfig.savePreferOffline(false);
+        account.setMicrosoftAccount(saved);
+        account.setHint("已切换为正版身份 " + saved.username() + "（下次启动游戏使用正版）");
     }
 
     /** 左栏「正版登录」入口（预览脚本也会直接调用，验证无 client_id 时的降级）。 */
@@ -1228,6 +1268,9 @@ public final class AppShell extends StackPane {
         loginDialog = new LoginDialog(window(), flow, saved -> {
             // 热切换：登录成功后左栏立刻变正版身份；LaunchController 下次启动会重新读
             // account.json（resolveAccount 没有缓存），所以不用重启就能用正版启动。
+            // 同时把身份偏好切回正版，避免登录完仍是离线偏好。
+            controller.setPreferOffline(false);
+            LauncherConfig.savePreferOffline(false);
             account.setMicrosoftAccount(saved);
             account.setHint("已登录正版：" + saved.username() + "，下次启动游戏立即使用正版身份");
         });
@@ -1237,6 +1280,8 @@ public final class AppShell extends StackPane {
     /** 退出正版登录：删本地账号、左栏回到离线身份（游戏仍可用离线启动）。 */
     private void logoutMicrosoft() {
         controller.logout();
+        controller.setPreferOffline(true);
+        LauncherConfig.savePreferOffline(true);
         account.setOfflineUser(controller.username());
         account.setHint("已退出正版登录，当前离线身份 " + controller.username()
                 + "（下次启动游戏立即用离线身份）");

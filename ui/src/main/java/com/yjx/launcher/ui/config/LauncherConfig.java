@@ -388,6 +388,19 @@ public final class LauncherConfig {
     /** 远程配置地址（公开 JSON）；为空表示不检查。 */
     private static final String KEY_REMOTE_CONFIG_URL = "remoteConfigUrl";
 
+    /** 账号身份偏好：true = 正版账号已登录但当前用离线身份（热切换）。 */
+    private static final String KEY_PREFER_OFFLINE = "preferOffline";
+
+    /** 当前是否偏好离线身份（正版令牌仍然保留，可随时切回）。 */
+    public static boolean preferOffline() {
+        String value = readAll().get(KEY_PREFER_OFFLINE);
+        return value != null && "true".equalsIgnoreCase(value.strip());
+    }
+
+    public static void savePreferOffline(boolean preferOffline) {
+        put(KEY_PREFER_OFFLINE, preferOffline ? "true" : null);
+    }
+
     /** 远程配置地址：用户设置里填的非空值优先（方便测试），否则用代码里的常量。 */
     public static String remoteConfigUrl() {
         String value = readAll().get(KEY_REMOTE_CONFIG_URL);
