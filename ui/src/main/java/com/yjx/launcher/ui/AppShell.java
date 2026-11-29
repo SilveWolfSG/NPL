@@ -353,6 +353,95 @@ public final class AppShell extends StackPane {
 
         showHome();
         updateBusy();
+        checkRemoteConfig();
+    }
+
+    // ===== 远程投送（公告 / 新版本提示）=====
+
+    /** 后台拉远程配置；失败静默，不影响启动和离线使用。 */
+    private void checkRemoteConfig() {
+        String url = LauncherConfig.remoteConfigUrl();
+        if (url == null || url.isBlank()) {
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            com.yjx.launcher.remote.RemoteConfig.Config config = null;
+            try {
+                config = com.yjx.launcher.remote.RemoteConfig.fetch(
+                        new com.yjx.launcher.net.Http(), url);
+            } catch (Throwable ignored) {
+                // 网络失败：下面走缓存
+            }
+            if (config != null) {
+                com.yjx.launcher.remote.RemoteConfig.saveCache(
+                        com.yjx.launcher.AppPaths.configDir(), config);
+            } else {
+                // 拉不到就用上次缓存（离线也能看到上一次的公告）
+                config = com.yjx.launcher.remote.RemoteConfig.loadCache(
+                        com.yjx.launcher.AppPaths.configDir());
+            }
+            final com.yjx.launcher.remote.RemoteConfig.Config result = config;
+            javafx.application.Platform.runLater(() -> applyRemoteConfig(result));
+        }, "remote-config");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** 应用远程配置：显示第一条未过期公告 + 新版本提示。 */
+    private void applyRemoteConfig(com.yjx.launcher.remote.RemoteConfig.Config config) {
+        if (config == null) {
+            return;
+        }
+        if (config.announcements() != null) {
+            for (com.yjx.launcher.remote.RemoteConfig.Announcement announcement : config.announcements()) {
+                if (announcement.title() == null || announcement.title().isBlank()
+                        || announcement.expired()) {
+                    continue;
+                }
+                String text = announcement.content() == null || announcement.content().isBlank()
+                        ? announcement.title()
+                        : announcement.title() + "：" + announcement.content();
+                account.setHint(text);
+                break;
+            }
+        }
+        com.yjx.launcher.remote.RemoteConfig.UpdateInfo update = config.update();
+        if (com.yjx.launcher.remote.RemoteConfig.needsUpdate(
+                LauncherConfig.APP_VERSION, update)) {
+            showUpdateDialog(update);
+        }
+    }
+
+    /** 新版本提示：只提示 + 打开下载页，不自动下载/替换（KAMUCL 式）。 */
+    private void showUpdateDialog(com.yjx.launcher.remote.RemoteConfig.UpdateInfo update) {
+        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(
+                javafx.scene.control.Alert.AlertType.INFORMATION);
+        alert.initOwner(getScene() == null ? null : getScene().getWindow());
+        alert.setTitle("发现新版本");
+        alert.setHeaderText("NPL " + update.latest() + " 已发布（当前 " + LauncherConfig.APP_VERSION + "）");
+        alert.setContentText(update.notes() == null ? "" : update.notes());
+        javafx.scene.control.ButtonType download = new javafx.scene.control.ButtonType(
+                "前往下载", javafx.scene.control.ButtonBar.ButtonData.YES);
+        alert.getButtonTypes().setAll(download, javafx.scene.control.ButtonType.CLOSE);
+        alert.showAndWait().ifPresent(button -> {
+            if (button == download && update.downloadUrl() != null) {
+                openUrl(update.downloadUrl());
+            }
+        });
+    }
+
+    /** 用系统浏览器打开链接（只允许 http/https）。 */
+    private static void openUrl(String url) {
+        if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+            return;
+        }
+        try {
+            if (java.awt.Desktop.isDesktopSupported()) {
+                java.awt.Desktop.getDesktop().browse(java.net.URI.create(url));
+            }
+        } catch (Exception ignored) {
+            // 打不开浏览器不影响启动器
+        }
     }
 
     // ===== 启动流程 =====

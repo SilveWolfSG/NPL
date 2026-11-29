@@ -380,6 +380,35 @@ public final class LauncherConfig {
         }
     }
 
+    /**
+     * 启动器版本号（远程更新提示用）。
+     */
+    public static final String APP_VERSION = "0.1.0";
+
+    /** 远程配置地址（公开 JSON）；为空表示不检查。 */
+    private static final String KEY_REMOTE_CONFIG_URL = "remoteConfigUrl";
+
+    /** 远程配置地址：用户设置里填的非空值优先（方便测试），否则用代码里的常量。 */
+    public static String remoteConfigUrl() {
+        String value = readAll().get(KEY_REMOTE_CONFIG_URL);
+        if (value != null && !value.isBlank()) {
+            return value.strip();
+        }
+        return REMOTE_CONFIG_URL.isBlank() ? "" : REMOTE_CONFIG_URL.strip();
+    }
+
+    public static void saveRemoteConfigUrl(String url) {
+        put(KEY_REMOTE_CONFIG_URL, url == null ? null : url.strip());
+    }
+
+    /**
+     * 内置远程配置地址（公开的 JSON，放公告 / 新版本信息）。
+     *
+     * <p>留空时不在启动器里检查；填上之后所有用户共享同一份配置。
+     * 建议放一个公开仓库的 raw 地址（如 GitHub 的 raw.githubusercontent.com）。</p>
+     */
+    public static final String REMOTE_CONFIG_URL = "";
+
     public static String microsoftClientId() {
         String value = readAll().get(KEY_MICROSOFT_CLIENT_ID);
         if (value != null && !value.isBlank()) {
