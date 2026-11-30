@@ -10,8 +10,40 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location $root
 
-$env:JAVA_HOME = 'D:\dev\java17'
-$env:Path = "D:\dev\java17\bin;D:\dev\gradle-8.14.3\bin;" + $env:Path
+# ===== Java / Gradle 路径：自动探测（不写死，换目录后照样能打包）=====
+# Java：环境变量 JAVA_HOME → 常见位置（D:\java17 / D:\dev\java17 / Program Files）
+if (-not $env:JAVA_HOME -or -not (Test-Path (Join-Path $env:JAVA_HOME 'bin\java.exe'))) {
+    $env:JAVA_HOME = $null
+    foreach ($candidate in @('D:\java17', 'D:\dev\java17',
+            'C:\Program Files\Java\jdk-17', 'C:\Program Files\Eclipse Adoptium')) {
+        if (Test-Path (Join-Path $candidate 'bin\java.exe')) {
+            $env:JAVA_HOME = $candidate
+            break
+        }
+    }
+}
+if (-not $env:JAVA_HOME -or -not (Test-Path (Join-Path $env:JAVA_HOME 'bin\java.exe'))) {
+    throw '找不到 Java 17：请设置 JAVA_HOME，或把 Java 装到 D:\java17'
+}
+
+# Gradle：常见目录 → PATH 里的 gradle
+$gradleBin = $null
+foreach ($g in @('D:\gradle-8.14.3\bin', 'D:\dev\gradle-8.14.3\bin')) {
+    if (Test-Path (Join-Path $g 'gradle.bat')) {
+        $gradleBin = $g
+        break
+    }
+}
+if (-not $gradleBin) {
+    $cmd = Get-Command gradle -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $gradleBin = Split-Path $cmd.Source -Parent
+    } else {
+        throw '找不到 Gradle：请把 Gradle 加到 PATH，或放到 D:\gradle-8.14.3'
+    }
+}
+$env:Path = "$env:JAVA_HOME\bin;$gradleBin;" + $env:Path
+
 
 $AppName = 'NPL'
 $AppVersion = '0.1.1'
