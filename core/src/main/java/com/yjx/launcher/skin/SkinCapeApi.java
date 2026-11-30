@@ -39,7 +39,7 @@ public final class SkinCapeApi {
 
     private static final String PROFILE_URL = "https://api.minecraftservices.com/minecraft/profile";
     private static final String CAPE_ACTIVE_URL = PROFILE_URL + "/capes/active";
-    private static final String USER_AGENT = "NullPointerLauncher/0.1.0 (self-use launcher)";
+    private static final String USER_AGENT = "NullPointerLauncher/0.1.1 (self-use launcher)";
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15))

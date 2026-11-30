@@ -396,7 +396,7 @@ public final class LauncherConfig {
     /**
      * 启动器版本号（远程更新提示用）。
      */
-    public static final String APP_VERSION = "0.1.0";
+    public static final String APP_VERSION = "0.1.1";
 
     /** 远程配置地址（公开 JSON）；为空表示不检查。 */
     private static final String KEY_REMOTE_CONFIG_URL = "remoteConfigUrl";
@@ -524,12 +524,18 @@ public final class LauncherConfig {
             Path codePath = Paths.get(LauncherConfig.class.getProtectionDomain()
                     .getCodeSource().getLocation().toURI());
             Path dir = Files.isDirectory(codePath) ? codePath : codePath.getParent();
-            // jpackage app-image 结构：<安装目录>/app/lib/ui-0.1.0.jar
-            // → lib 的父是 app，app 的父才是安装目录；不是这个结构（开发版）就不猜
+            // jpackage app-image 结构：<安装目录>/app/ui-0.1.1.jar（jar 平铺在 app 目录）
+            // 老版本 jpackage 是 <安装目录>/app/lib/ui-0.1.1.jar，两种都兼容；
+            // 不是这个结构（开发版）就不猜
             Path programDir = null;
-            if (dir != null && "lib".equals(String.valueOf(dir.getFileName()))) {
-                Path appDir = dir.getParent();
-                programDir = appDir == null ? null : appDir.getParent();
+            if (dir != null) {
+                String dirName = String.valueOf(dir.getFileName()).toLowerCase(java.util.Locale.ROOT);
+                if ("app".equals(dirName)) {
+                    programDir = dir.getParent();
+                } else if ("lib".equals(dirName)) {
+                    Path appDir = dir.getParent();
+                    programDir = appDir == null ? null : appDir.getParent();
+                }
             }
             if (programDir != null) {
                 Path root = programDir.getRoot();

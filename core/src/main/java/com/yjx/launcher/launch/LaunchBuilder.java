@@ -250,7 +250,7 @@ public final class LaunchBuilder {
 
         // 启动器标识
         vars.put("launcher_name", "NullPointerLauncher");
-        vars.put("launcher_version", "0.1.0");
+        vars.put("launcher_version", "0.1.1");
 
         // classpath
         StringBuilder cp = new StringBuilder();

@@ -39,7 +39,7 @@ public final class JreDownloader {
     private static final String ADOPTIUM_URL =
             "https://api.adoptium.net/v3/binary/latest/%d/ga/windows/x64/jre/hotspot/normal/eclipse";
 
-    private static final String USER_AGENT = "NullPointerLauncher/0.1.0 (self-use launcher)";
+    private static final String USER_AGENT = "NullPointerLauncher/0.1.1 (self-use launcher)";
 
     private JreDownloader() {
     }

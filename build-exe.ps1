@@ -14,11 +14,11 @@ $env:JAVA_HOME = 'D:\dev\java17'
 $env:Path = "D:\dev\java17\bin;D:\dev\gradle-8.14.3\bin;" + $env:Path
 
 $AppName = 'NPL'
-$AppVersion = '0.1.0'
+$AppVersion = '0.1.1'
 $Vendor = 'YJX'
 $DistDir = Join-Path $root 'dist'
 $InputDir = Join-Path $root 'ui\build\install\ui\lib'
-$MainJar = 'ui-0.1.0.jar'
+$MainJar = 'ui-0.1.1.jar'
 $MainClass = 'com.yjx.launcher.ui.Launcher'
 $IconPath = Join-Path $root 'assets\app.ico'
 

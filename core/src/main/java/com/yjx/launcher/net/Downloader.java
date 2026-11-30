@@ -215,7 +215,7 @@ public final class Downloader implements AutoCloseable {
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(URI.create(url))
                 .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .timeout(java.time.Duration.ofMinutes(5))
-                .header("User-Agent", "NullPointerLauncher/0.1.0 (self-use launcher)");
+                .header("User-Agent", "NullPointerLauncher/0.1.1 (self-use launcher)");
         if (resumed) {
             requestBuilder.header("Range", "bytes=" + existing + "-");
         }
