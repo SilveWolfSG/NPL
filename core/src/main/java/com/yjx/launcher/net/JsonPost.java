@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -26,52 +27,67 @@ public final class JsonPost {
 
     /** application/x-www-form-urlencoded 提交，返回解析后的 JSON（不校验状态码）。 */
     public static JsonObject postForm(Http http, String url, String body) throws IOException {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
-                .header("User-Agent", USER_AGENT)
+        return postForm(http, url, body, TIMEOUT_SECONDS);
+    }
+
+    static JsonObject postForm(Http http, String url, String body, long timeoutSeconds) throws IOException {
+        HttpRequest req = newBuilder(url, timeoutSeconds)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
-        return parseJson(send(http, req));
+        return parseJson(send(http, req, url, timeoutSeconds));
     }
 
     /** application/json 提交，返回原始响应体。 */
     public static String postJson(Http http, String url, String jsonBody) throws IOException {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
-                .header("User-Agent", USER_AGENT)
+        return postJson(http, url, jsonBody, TIMEOUT_SECONDS);
+    }
+
+    static String postJson(Http http, String url, String jsonBody, long timeoutSeconds) throws IOException {
+        HttpRequest req = newBuilder(url, timeoutSeconds)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                 .build();
-        return send(http, req);
+        return send(http, req, url, timeoutSeconds);
     }
 
     /** 带 Authorization: Bearer 的 GET，返回 JSON。 */
     public static JsonObject getWithBearer(Http http, String url, String bearer) throws IOException {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
-                .header("User-Agent", USER_AGENT)
+        HttpRequest req = newBuilder(url, TIMEOUT_SECONDS)
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer " + bearer)
                 .GET()
                 .build();
-        return parseJson(send(http, req));
+        return parseJson(send(http, req, url, TIMEOUT_SECONDS));
     }
 
-    private static String send(Http http, HttpRequest req) throws IOException {
+    private static HttpRequest.Builder newBuilder(String url, long timeoutSeconds) throws IOException {
+        try {
+            return HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(timeoutSeconds))
+                    .header("User-Agent", USER_AGENT);
+        } catch (IllegalArgumentException e) {
+            // URI.create 的异常消息里带原始 URL（可能含签名 / token），转成脱敏的 IOException，不挂原始 cause
+            throw new IOException("无效的请求地址: " + UrlRedactor.redact(url)
+                    + " (" + e.getClass().getSimpleName() + ")",
+                    UrlRedactor.safeCause(url, e));
+        }
+    }
+
+    private static String send(Http http, HttpRequest req, String url, long timeoutSeconds) throws IOException {
         try {
             HttpResponse<String> resp = http.raw()
                     .sendAsync(req, HttpResponse.BodyHandlers.ofString())
-                    .orTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
                     .get();
             int code = resp.statusCode();
             // 微软 device_code 流程用 400 + JSON 里的 error 字段表达「还没授权」，
             // 所以非 2xx 也把 body 交给调用方判断，只有 body 为空才当失败。
             String body = resp.body();
             if (body == null || body.isBlank()) {
-                throw new IOException("HTTP " + code + "（响应为空）: " + req.uri());
+                throw new IOException("HTTP " + code + "（响应为空）: " + UrlRedactor.redact(url));
             }
             return body;
         } catch (InterruptedException e) {
@@ -79,13 +95,15 @@ public final class JsonPost {
             throw new IOException("请求被中断", e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
-            if (cause instanceof TimeoutException) {
-                throw new IOException("请求超时(" + TIMEOUT_SECONDS + "s): " + req.uri());
+            if (cause instanceof TimeoutException || cause instanceof HttpTimeoutException) {
+                throw new IOException("请求超时(" + timeoutSeconds + "s): " + UrlRedactor.redact(url));
             }
             if (cause instanceof IOException io) {
-                throw io;
+                throw UrlRedactor.sanitize(io, url);
             }
-            throw new IOException(cause.toString(), cause);
+            throw new IOException("请求失败: " + UrlRedactor.redact(url)
+                    + " (" + cause.getClass().getSimpleName() + ")",
+                    UrlRedactor.safeCause(url, cause));
         }
     }
 

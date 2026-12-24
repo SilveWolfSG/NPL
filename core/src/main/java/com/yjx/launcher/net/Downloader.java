@@ -88,12 +88,21 @@ public final class Downloader implements AutoCloseable {
     private final java.util.Set<InputStream> activeBodies = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
+     * 「置取消位」与「最终替换文件」共用的锁。临界区里只做一次本地的 rename，
+     * 不会等网络，所以 cancel() 从这里经过时最多只等这一小下。
+     */
+    private final Object finishLock = new Object();
+
+    /**
      * 取消下载：在途任务读到下一个分块就会抛 {@link InterruptedException}。
      * 同时打断阻塞在 HTTP 建连 / 响应头等待上的工作线程，并关闭正在读取的响应体，
      * 这样取消不需要等连接超时（最长 5 分钟）或空闲看门狗（30 秒）才生效。
      */
     public void cancel() {
-        cancelled = true;
+        synchronized (finishLock) {
+            cancelled = true;
+        }
+        // 打断和关流都放在锁外：这些操作可能涉及 IO，不能占着 finishLock 做
         for (Thread t : workers) {
             t.interrupt();
         }
@@ -110,8 +119,27 @@ public final class Downloader implements AutoCloseable {
         return cancelled;
     }
 
+    /** 取消标志或线程中断位任意一个成立都按取消处理。 */
+    private boolean cancelRequested() {
+        return cancelled || Thread.currentThread().isInterrupted();
+    }
+
+    /** 校验通过后把 .part 换成正式文件；与 cancel() 串行，取消先生效时保留 .part、不动 target。 */
+    private void promotePart(Path part, Path target) throws IOException, InterruptedException {
+        synchronized (finishLock) {
+            if (cancelRequested()) {
+                throw new InterruptedException("下载已取消");
+            }
+            Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
     /** 下载全部任务，返回实际下载（非跳过）的数量。 */
     public int downloadAll(List<Task> tasks, ProgressListener listener) throws Exception {
+        if (cancelled) {
+            // 开始前就已经取消：一个任务也不提交，直接按取消结束
+            throw new InterruptedException("下载已取消");
+        }
         if (tasks.isEmpty()) {
             return 0;
         }
@@ -124,6 +152,8 @@ public final class Downloader implements AutoCloseable {
         for (Task t : tasks) {
             futures.add(pool.submit(() -> {
                 Thread worker = Thread.currentThread();
+                // 线程池会复用线程：先清掉可能残留的中断位，免得刚开跑就以为自己被取消了
+                Thread.interrupted();
                 workers.add(worker);
                 try {
                     if (cancelled) {
@@ -135,6 +165,8 @@ public final class Downloader implements AutoCloseable {
                     }
                 } finally {
                     workers.remove(worker);
+                    // 取消可能刚好落在任务收尾阶段，还给线程池之前把中断位清掉
+                    Thread.interrupted();
                     int d = done.incrementAndGet();
                     cb.onProgress(d, total, t.label());
                 }
@@ -204,26 +236,92 @@ public final class Downloader implements AutoCloseable {
                 try {
                     long headMs = fetchOnce(t, candidate);
                     DownloadSource.recordSourceSuccess(candidate, headMs);
-                    return;
-                } catch (IOException e) {
-                    last = e;
-                    DownloadSource.recordSourceFailure(candidate);
-                    if (cancelled) {
-                        // 取消时关闭响应体会让 read 抛 IOException；这不是源失败，不要继续重试
+                    if (cancelRequested()) {
+                        // 文件已经完整校验并落盘，这次成功照实记录；但整体仍按取消结束
                         throw new InterruptedException("下载已取消");
                     }
+                    return;
+                } catch (InterruptedException e) {
+                    // 取消不是源失败：不记失败、不重试、不换候选源
+                    throw e;
+                } catch (IOException e) {
+                    if (cancelRequested()) {
+                        // 取消时关流或打断线程会让读/连接抛 IOException，不能把健康源记成失败
+                        throw new InterruptedException("下载已取消");
+                    }
+                    last = e;
+                    DownloadSource.recordSourceFailure(candidate);
                     if (attempt < attempts) {
-                        Thread.sleep(800L * attempt);
+                        try {
+                            Thread.sleep(800L * attempt);
+                        } catch (InterruptedException ie) {
+                            // 退避等待期间被取消：立刻结束，不再继续下一次尝试
+                            throw new InterruptedException("下载已取消");
+                        }
                     }
                 }
             }
         }
-        throw last == null ? new IOException("download failed: " + t.url()) : last;
+        throw last == null ? new IOException("download failed: " + UrlRedactor.redact(t.url())) : last;
+    }
+
+    /** Content-Range: bytes start-end/total；total 为 * 时记 -1。 */
+    private record ContentRange(long start, long end, long total) {
+
+        static ContentRange parse(String header) {
+            if (header == null) {
+                return null;
+            }
+            java.util.regex.Matcher m = CONTENT_RANGE.matcher(header.strip());
+            if (!m.matches()) {
+                return null;
+            }
+            try {
+                long start = Long.parseLong(m.group(1));
+                long end = Long.parseLong(m.group(2));
+                long total = "*".equals(m.group(3)) ? -1 : Long.parseLong(m.group(3));
+                // 起点不能大于终点；总长已知时终点必须落在总长之内
+                if (start > end || (total >= 0 && end >= total)) {
+                    return null;
+                }
+                return new ContentRange(start, end, total);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+    }
+
+    private static final java.util.regex.Pattern CONTENT_RANGE =
+            java.util.regex.Pattern.compile("(?i)bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)");
+
+    /** 解析 Content-Length；缺失、非法或负数一律当作未知（-1）。 */
+    private static long parseContentLength(HttpResponse<?> resp) {
+        String raw = resp.headers().firstValue("Content-Length").orElse(null);
+        if (raw == null) {
+            return -1;
+        }
+        try {
+            long len = Long.parseLong(raw.strip());
+            return len >= 0 ? len : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static void closeQuietly(InputStream in) {
+        if (in == null) {
+            return;
+        }
+        try {
+            in.close();
+        } catch (IOException ignored) {
+            // 清理失败不盖掉真正的错误
+        }
     }
 
     /** 单个 URL 的一次下载尝试；成功返回「从发起到拿到响应头」的耗时（毫秒），用于源性能学习。 */
     private long fetchOnce(Task t, String url) throws IOException, InterruptedException {
-        if (cancelled) {
+        if (cancelRequested()) {
             throw new InterruptedException("下载已取消");
         }
         Path parent = t.target().getParent();
@@ -237,7 +335,7 @@ public final class Downloader implements AutoCloseable {
         if (existing > 0 && expected > 0 && existing == expected) {
             // .part 已经完整（上次下完但没来得及改名）：直接校验复用，不再请求网络
             if (t.sha1() == null || t.sha1().equalsIgnoreCase(sha1Of(part))) {
-                Files.move(part, t.target(), StandardCopyOption.REPLACE_EXISTING);
+                promotePart(part, t.target());
                 return 1;
             }
             Files.deleteIfExists(part);
@@ -265,9 +363,11 @@ public final class Downloader implements AutoCloseable {
         } catch (InterruptedException e) {
             throw e;
         } catch (IOException e) {
-            throw e;
+            throw UrlRedactor.sanitize(e, url);
         } catch (RuntimeException e) {
-            throw new IOException("请求失败: " + url + " (" + e + ")", e);
+            throw new IOException("请求失败: " + UrlRedactor.redact(url)
+                    + " (" + e.getClass().getSimpleName() + ")",
+                    UrlRedactor.safeCause(url, e));
         }
         // 说明：上面的 RuntimeException 兜底覆盖两类情况：
         // 1) URL 本身不合法（含未编码空格/中文等，URI.create 抛 IllegalArgumentException）；
@@ -275,8 +375,10 @@ public final class Downloader implements AutoCloseable {
         //    "Chat Reporting Helper.zip" 返回的 Location 就带空格），JDK 的 RedirectFilter
         //    会抛 IllegalArgumentException。它不是 IOException，不转成 IOException 的话
         //    fetch() 的「重试 3 次 + 官方回退」全都接不住，整个安装会被未检查异常直接中断。
+        // 注意：原始异常的消息里可能带完整 URL，所以只保留异常类型；cause 仅在确认不含敏感串时保留。
         long headMs = Math.max(1, (System.nanoTime() - started) / 1_000_000);
-        if (resp.statusCode() / 100 != 2) {
+        int status = resp.statusCode();
+        if (status / 100 != 2) {
             // ofInputStream 的 body 是一条活着的连接：非 2xx 分支也必须关掉，
             // 否则每个 404/403 资源 ×3 次重试都会漏一条连接，最终把连接池耗光
             // （表现为后续请求无限挂起）。close 失败不影响抛给调用方的错误。
@@ -285,13 +387,35 @@ public final class Downloader implements AutoCloseable {
             } catch (IOException ignored) {
                 // 关闭失败就算了，不能让清理异常盖掉真正的 HTTP 错误
             }
-            if (resp.statusCode() == 416 && resumed) {
+            if (status == 416 && resumed) {
                 // 本地 .part 长度让服务器无法满足 Range（例如远端文件比版本 JSON 声明的小）：
                 // 断点作废，删掉 .part 让下一次重试从 0 开始；否则会一直带着 Range 撞 416。
                 Files.deleteIfExists(part);
-                throw new IOException("HTTP 416 for " + url + "（断点失效，将从头重下）");
+                throw new IOException("HTTP 416 for " + UrlRedactor.redact(url) + "（断点失效，将从头重下）");
             }
-            throw new IOException("HTTP " + resp.statusCode() + " for " + url);
+            throw new IOException("HTTP " + status + " for " + UrlRedactor.redact(url));
+        }
+
+        // 响应声明的大小：Task.size 缺失（<=0）时用它推断期望的最终文件大小，检测传输被截断
+        long declaredTotal = -1;
+        if (status == 206) {
+            String header = resp.headers().firstValue("Content-Range").orElse(null);
+            ContentRange range = ContentRange.parse(header);
+            // 206 必须带合法的 Content-Range，且起点就是本次请求的断点（没发 Range 时断点是 0），
+            // 总长已知时还要和 Task.size 对得上；否则数据会被拼到错误的偏移上，宁可删掉 .part 从头再来
+            boolean valid = range != null
+                    && range.start() == existing
+                    && (expected <= 0 || range.total() < 0 || range.total() == expected);
+            if (!valid) {
+                closeQuietly(resp.body());
+                Files.deleteIfExists(part);
+                throw new IOException("Content-Range 与本地断点不匹配: " + UrlRedactor.redact(url)
+                        + " existing=" + existing + " header=" + (header == null ? "<缺失>" : header.strip()));
+            }
+            // total 已知用 total；为 * 时用「终点 + 1」作为至少应有的最终大小
+            declaredTotal = range.total() >= 0 ? range.total() : range.end() + 1;
+        } else if (status == 200) {
+            declaredTotal = parseContentLength(resp);
         }
         // ===== 响应体读超时守卫 =====
         // HttpRequest.timeout 只覆盖到「响应头返回」；响应体读取本身没有超时，网络卡住时
@@ -305,15 +429,11 @@ public final class Downloader implements AutoCloseable {
                 new java.util.concurrent.atomic.AtomicBoolean(false);
         final InputStream body = resp.body();
         activeBodies.add(body);
-        if (cancelled) {
+        if (cancelRequested()) {
             // cancel() 可能刚好发生在响应头拿到之后、登记之前：这里补一次检查，
             // 避免刚登记的响应体被 cancel() 漏掉而一直卡在读上
             activeBodies.remove(body);
-            try {
-                body.close();
-            } catch (IOException ignored) {
-                // 交给下面的取消异常
-            }
+            closeQuietly(body);
             throw new InterruptedException("下载已取消");
         }
         Thread watchdog = new Thread(() -> {
@@ -338,20 +458,28 @@ public final class Downloader implements AutoCloseable {
             }
         }, "npl-download-idle-watchdog");
         watchdog.setDaemon(true);
-        watchdog.start();
+        try {
+            watchdog.start();
+        } catch (RuntimeException | Error e) {
+            // 看门狗没起来也要把响应流归还给连接池，不能让 activeBodies 里留一条没人管的连接
+            activeBodies.remove(body);
+            closeQuietly(body);
+            throw e;
+        }
         // 分块拷贝（而不是 in.transferTo）：每个分块检查一次取消，
         // 否则几百 MB 的资源包要等整个文件下完才停得下来。
         // 206 = 服务器接受了 Range，追加写；200 = 不支持续传，从头覆盖写。
-        boolean append = resumed && resp.statusCode() == 206;
+        boolean append = resumed && status == 206;
         try (InputStream in = body;
              OutputStream out = append
                      ? Files.newOutputStream(part, StandardOpenOption.APPEND)
-                     : Files.newOutputStream(part)) {
+                     : Files.newOutputStream(part, StandardOpenOption.CREATE,
+                             StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) >= 0) {
                 lastReadAt.set(System.nanoTime());
-                if (cancelled) {
+                if (cancelRequested()) {
                     throw new InterruptedException("下载已取消");
                 }
                 out.write(buffer, 0, read);
@@ -362,27 +490,28 @@ public final class Downloader implements AutoCloseable {
             activeBodies.remove(body);
         }
 
-        if (cancelled) {
+        if (cancelRequested()) {
             // 保留 .part：取消不是失败，下次可以从断点继续
             throw new InterruptedException("下载已取消");
         }
         long actualSize = Files.size(part);
-        if (expected > 0 && actualSize != expected) {
+        long verifySize = expected > 0 ? expected : declaredTotal;
+        if (verifySize > 0 && actualSize != verifySize) {
             // 没有 SHA1 的资源（例如 installer jar）以前完全不校验，连接提前断开时
             // read 正常返回 -1，半截文件会被当成下载成功落盘。大小不符一律算失败重下。
             Files.deleteIfExists(part);
-            throw new IOException("Size mismatch for " + url + " expected=" + expected
+            throw new IOException("Size mismatch for " + UrlRedactor.redact(url) + " expected=" + verifySize
                     + " actual=" + actualSize);
         }
         if (t.sha1() != null) {
             String actual = sha1Of(part);
             if (!t.sha1().equalsIgnoreCase(actual)) {
                 Files.deleteIfExists(part);
-                throw new IOException("SHA1 mismatch for " + url
+                throw new IOException("SHA1 mismatch for " + UrlRedactor.redact(url)
                         + " expected=" + t.sha1() + " actual=" + actual);
             }
         }
-        Files.move(part, t.target(), StandardCopyOption.REPLACE_EXISTING);
+        promotePart(part, t.target());
         return headMs;
     }
 

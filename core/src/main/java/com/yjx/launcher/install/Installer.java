@@ -12,6 +12,7 @@ import com.yjx.launcher.net.Downloader;
 import com.yjx.launcher.net.DownloadSource;
 import com.yjx.launcher.net.Http;
 import com.yjx.launcher.net.MojangSource;
+import com.yjx.launcher.net.UrlRedactor;
 import com.yjx.launcher.util.ZipExtractor;
 
 import java.io.IOException;
@@ -150,7 +151,7 @@ public final class Installer implements AutoCloseable {
         // 必须判空：否则 gson().toJson(null) 会把字符串 "null" 写进版本 JSON 落盘，
         // 后续 json.downloads / json.libraries 访问才会 NPE，排查时看到的是一个内容为 null 的文件
         if (json == null) {
-            throw new IOException("版本 JSON 解析失败（空响应）: " + entry.id + " @ " + entry.url);
+            throw new IOException("版本 JSON 解析失败（空响应）: " + entry.id + " @ " + UrlRedactor.redact(entry.url));
         }
 
         // 版本 JSON 的落盘推迟到 doInstall 全部下载成功之后（见 doInstall 尾部）：
@@ -255,7 +256,7 @@ public final class Installer implements AutoCloseable {
             // 空响应 → null，不判空的话下一行 index.objects 直接 NPE
             if (index == null) {
                 throw new IOException("资源索引解析失败（空响应）: " + json.assetIndex.id
-                        + " @ " + json.assetIndex.url);
+                        + " @ " + UrlRedactor.redact(json.assetIndex.url));
             }
             if (index.objects != null) {
                 List<Downloader.Task> assetTasks = new ArrayList<>(index.objects.size());

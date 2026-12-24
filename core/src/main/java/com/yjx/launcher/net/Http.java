@@ -5,6 +5,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -19,8 +20,15 @@ public final class Http {
     private static final long REQUEST_TIMEOUT_SECONDS = 45;
 
     private final HttpClient client;
+    private final long requestTimeoutSeconds;
 
     public Http() {
+        this(REQUEST_TIMEOUT_SECONDS);
+    }
+
+    /** 包内可见：测试里用较短超时覆盖超时分支，生产默认始终是 45 秒。 */
+    Http(long requestTimeoutSeconds) {
+        this.requestTimeoutSeconds = requestTimeoutSeconds;
         this.client = HttpClient.newBuilder()
                 // 强制 HTTP/1.1：libraries.minecraft.net 走 HTTP/2 时会协商成功但不发数据，
                 // 表现为 .part 恒为 0 字节、无超时地挂起。curl 能下正是因为走了 1.1。
@@ -37,7 +45,8 @@ public final class Http {
     public byte[] getBytes(String url) throws IOException {
         HttpResponse<byte[]> resp = sendWithRetry(url);
         if (resp.statusCode() / 100 != 2) {
-            throw new IOException("HTTP " + resp.statusCode() + " for " + url);
+            // 错误提示只展示脱敏后的地址，查询串里的签名 / token 不进日志
+            throw new IOException("HTTP " + resp.statusCode() + " for " + UrlRedactor.redact(url));
         }
         return resp.body();
     }
@@ -67,7 +76,7 @@ public final class Http {
         for (int attempt = 1; attempt <= 3; attempt++) {
             try {
                 HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                        .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
+                        .timeout(Duration.ofSeconds(requestTimeoutSeconds))
                         .header("User-Agent", USER_AGENT)
                         .GET()
                         .build();
@@ -75,29 +84,34 @@ public final class Http {
                 // 用 sendAsync + orTimeout：某些站点（Cloudflare 对 Java TLS 指纹）
                 // 会让同步 send 卡在等待永不返回，普通 timeout 也不生效。
                 return client.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray())
-                        .orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .orTimeout(requestTimeoutSeconds, TimeUnit.SECONDS)
                         .get();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("interrupted", e);
             } catch (IllegalArgumentException e) {
                 // URL 非法（未编码空格、非法字符等）重试也不会变好，直接转成 IOException
-                throw new IOException("无效的请求地址: " + url + " (" + e.getMessage() + ")", e);
+                // 原始异常消息里带完整地址（可能含查询串），只保留异常类型；cause 确认干净才挂
+                throw new IOException("无效的请求地址: " + UrlRedactor.redact(url)
+                        + " (" + e.getClass().getSimpleName() + ")",
+                        UrlRedactor.safeCause(url, e));
             } catch (ExecutionException e) {
                 Throwable cause = e.getCause() == null ? e : e.getCause();
-                if (cause instanceof TimeoutException) {
-                    last = new IOException("请求超时(" + REQUEST_TIMEOUT_SECONDS + "s): " + url);
+                if (cause instanceof TimeoutException || cause instanceof HttpTimeoutException) {
+                    last = new IOException("请求超时(" + requestTimeoutSeconds + "s): " + UrlRedactor.redact(url));
                 } else if (cause instanceof IOException io) {
-                    last = io;
+                    last = UrlRedactor.sanitize(io, url);
                 } else {
-                    last = new IOException(cause.toString(), cause);
+                    last = new IOException("请求失败: " + UrlRedactor.redact(url)
+                            + " (" + cause.getClass().getSimpleName() + ")",
+                            UrlRedactor.safeCause(url, cause));
                 }
             }
             if (attempt < 3) {
                 sleep(400L * attempt);
             }
         }
-        throw last == null ? new IOException("unknown failure for " + url) : last;
+        throw last == null ? new IOException("unknown failure for " + UrlRedactor.redact(url)) : last;
     }
 
     /** orTimeout 之后底层请求可能仍占着连接，尽力让出。 */

@@ -1,6 +1,7 @@
 package com.yjx.launcher.env;
 
 import com.yjx.launcher.AppPaths;
+import com.yjx.launcher.net.UrlRedactor;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -230,10 +231,19 @@ public final class JreDownloader {
                     .GET()
                     .build();
         } catch (RuntimeException e) {
-            throw new IOException("无效的下载地址: " + url + " (" + e.getMessage() + ")", e);
+            // 原始异常消息里可能带完整地址（含查询串），只保留异常类型；cause 确认干净才挂
+            throw new IOException("无效的下载地址: " + UrlRedactor.redact(url)
+                    + " (" + e.getClass().getSimpleName() + ")",
+                    UrlRedactor.safeCause(url, e));
         }
 
-        HttpResponse<InputStream> resp = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> resp;
+        try {
+            resp = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
+        } catch (IOException e) {
+            // 网络异常的消息里偶尔会带原始地址，过一遍脱敏
+            throw UrlRedactor.sanitize(e, url);
+        }
         if (resp.statusCode() / 100 != 2) {
             // 非 2xx 时响应体也是一条活连接，必须关掉
             try (InputStream body = resp.body()) {
@@ -242,7 +252,7 @@ public final class JreDownloader {
                 // 关不掉也不影响抛给调用方的 HTTP 状态
             }
             throw new IOException("下载 Java " + featureVersion + " 失败：HTTP " + resp.statusCode()
-                    + " (" + url + ")");
+                    + " (" + UrlRedactor.redact(url) + ")");
         }
         long total = resp.headers().firstValueAsLong("content-length").orElse(-1);
         Path part = target.resolveSibling(target.getFileName() + ".part");
@@ -303,7 +313,7 @@ public final class JreDownloader {
         if (total > 0 && done != total) {
             Files.deleteIfExists(part);
             throw new IOException("Java " + featureVersion + " 下载不完整：期望 " + total
-                    + " 字节，实际 " + done + " 字节 (" + url + ")");
+                    + " 字节，实际 " + done + " 字节 (" + UrlRedactor.redact(url) + ")");
         }
         Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
     }
