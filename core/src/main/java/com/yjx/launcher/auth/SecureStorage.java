@@ -15,7 +15,10 @@ import java.util.Locale;
  * <p>只在 Windows 上可用；其它系统或 DPAPI 调用失败时抛 {@link AccountStoreException}，
  * 由调用方明确提示用户，<b>不会</b>退回到明文。</p>
  */
-final class SecureStorage {
+final class SecureStorage implements AccountCipher {
+
+    /** 正式使用的系统安全存储（Windows DPAPI）。 */
+    static final SecureStorage DPAPI = new SecureStorage();
 
     private SecureStorage() {
     }
@@ -27,7 +30,8 @@ final class SecureStorage {
     }
 
     /** 用 DPAPI 加密（按当前用户）。失败抛受检异常，绝不返回明文。 */
-    static byte[] protect(byte[] plain) throws AccountStoreException {
+    @Override
+    public byte[] protect(byte[] plain) throws AccountStoreException {
         if (plain == null || plain.length == 0) {
             throw new AccountStoreException(AccountStoreException.Reason.ENCRYPT_FAILED,
                     "账号凭据加密失败：没有可加密的内容（不会以明文保存）");
@@ -54,7 +58,8 @@ final class SecureStorage {
     }
 
     /** 用 DPAPI 解密。失败抛受检异常并带可读原因。 */
-    static byte[] unprotect(byte[] blob) throws AccountStoreException {
+    @Override
+    public byte[] unprotect(byte[] blob) throws AccountStoreException {
         if (blob == null || blob.length == 0) {
             throw new AccountStoreException(AccountStoreException.Reason.DECRYPT_FAILED,
                     "解密账号凭据失败：密文为空，请重新登录");

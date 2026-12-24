@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
@@ -1514,15 +1515,15 @@ public final class LaunchController implements AutoCloseable {
         }
     }
 
-    /** 退出正版登录：删本地账号文件。 */
-    public void logout() {
+    /**
+     * 退出正版登录：删本地账号文件。
+     *
+     * @throws AccountStoreException 删除账号文件失败；账号可能还在，调用方不能按「已退出」处理
+     */
+    public void logout() throws AccountStoreException {
         LauncherService current = service;
         if (current != null) {
-            try {
-                current.logout();
-            } catch (RuntimeException ignored) {
-                // 删不掉文件也只是下次还要登录
-            }
+            current.logout();
         }
     }
 
@@ -1538,6 +1539,15 @@ public final class LaunchController implements AutoCloseable {
 
     public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken token) throws Exception {
         return service.completeMicrosoftLogin(clientId, token);
+    }
+
+    /**
+     * 同 {@link #completeMicrosoftLogin(String, MicrosoftToken)}，额外传入本次登录的取消检查：
+     * 登录对话框关闭 / 取消后，晚到的结果不再写回账号文件。
+     */
+    public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken token,
+                                              BooleanSupplier cancelled) throws Exception {
+        return service.completeMicrosoftLogin(clientId, token, cancelled);
     }
 
     @Override

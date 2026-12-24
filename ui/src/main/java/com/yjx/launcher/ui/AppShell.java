@@ -3,6 +3,7 @@ package com.yjx.launcher.ui;
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.AccountStore;
+import com.yjx.launcher.auth.AccountStoreException;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.auth.OfflineAccountHistory;
@@ -45,12 +46,14 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.stage.WindowEvent;
 import javafx.util.Duration;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 应用外壳：左侧栏（账号 + 启动区 + 版本选择，固定 360px） / 右侧整块留给背景图 /
@@ -113,6 +116,8 @@ public final class AppShell extends StackPane {
     private LauncherService.InstalledVersion selected;
     private String pendingSelectId;
     private LoginDialog loginDialog;
+    /** 当前这一次正版登录的令牌；对话框关闭 / 取消 / 被新登录替换 / 退出登录后作废。 */
+    private LoginAttempt activeLogin;
     private RenameDialog renameDialog;
     private OfflineHistoryDialog historyDialog;
     /** 离线皮肤对话框（左栏「皮肤」入口）。 */
@@ -1340,6 +1345,12 @@ public final class AppShell extends StackPane {
         if (loginDialog != null && loginDialog.isShowing()) {
             return;
         }
+        // 上一次对话框已经关闭 / 取消，或者旧后台线程还卡在网络请求上：先作废旧尝试
+        if (activeLogin != null) {
+            activeLogin.cancel();
+        }
+        LoginAttempt attempt = new LoginAttempt();
+        activeLogin = attempt;
         LoginDialog.Flow flow = new LoginDialog.Flow() {
             @Override
             public MicrosoftAuth.DeviceCode requestDeviceCode() throws Exception {
@@ -1353,10 +1364,18 @@ public final class AppShell extends StackPane {
 
             @Override
             public AccountInfo complete(MicrosoftAuth.DeviceCode code, MicrosoftToken token) throws Exception {
-                return controller.completeMicrosoftLogin(clientId, token);
+                if (attempt.isCancelled()) {
+                    throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
+                            "login_cancelled", "登录已取消，本次获取的账号未保存");
+                }
+                // 取消检查一路带到落盘前：关闭窗口后旧线程即使已经换完令牌，也不会写回账号文件
+                return controller.completeMicrosoftLogin(clientId, token, attempt::isCancelled);
             }
         };
-        loginDialog = new LoginDialog(window(), flow, saved -> {
+        LoginDialog dialog = new LoginDialog(window(), flow, saved -> {
+            if (attempt.isCancelled() || activeLogin != attempt) {
+                return;
+            }
             // 热切换：登录成功后左栏立刻变正版身份；LaunchController 下次启动会重新读
             // account.json（resolveAccount 没有缓存），所以不用重启就能用正版启动。
             // 同时把身份偏好切回正版，避免登录完仍是离线偏好。
@@ -1365,17 +1384,43 @@ public final class AppShell extends StackPane {
             account.setMicrosoftAccount(saved);
             account.setHint("已登录正版：" + saved.username() + "，下次启动游戏立即使用正版身份");
         });
-        loginDialog.show();
+        // LoginDialog 自己已在 onHidden 里停止轮询；这里再挂一个监听，窗口隐藏（关闭 / 取消 / 成功后自动关窗）时作废本次登录
+        dialog.stage().addEventHandler(WindowEvent.WINDOW_HIDDEN, e -> attempt.cancel());
+        loginDialog = dialog;
+        dialog.show();
     }
 
     /** 退出正版登录：删本地账号、左栏回到离线身份（游戏仍可用离线启动）。 */
     private void logoutMicrosoft() {
-        controller.logout();
+        if (activeLogin != null) {
+            activeLogin.cancel();
+        }
+        try {
+            controller.logout();
+        } catch (AccountStoreException e) {
+            // 账号文件没删掉：不能切离线偏好，不能显示已退出，左栏保持已登录并给出原因
+            account.setHint("退出登录失败：" + e.getMessage()
+                    + "（账号文件未能删除，下次启动可能仍会自动登录，请重试）");
+            return;
+        }
         controller.setPreferOffline(true);
         LauncherConfig.savePreferOffline(true);
         account.setOfflineUser(controller.username());
         account.setHint("已退出正版登录，当前离线身份 " + controller.username()
                 + "（下次启动游戏立即用离线身份）");
+    }
+
+    /** 一次微软登录的令牌：对话框关闭 / 取消 / 被新登录替换 / 退出登录时作废，晚到的结果不能再保存或改界面。 */
+    private static final class LoginAttempt {
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+
+        void cancel() {
+            cancelled.set(true);
+        }
+
+        boolean isCancelled() {
+            return cancelled.get();
+        }
     }
 
     private Window window() {

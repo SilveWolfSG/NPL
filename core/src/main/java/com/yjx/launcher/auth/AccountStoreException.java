@@ -24,7 +24,11 @@ public final class AccountStoreException extends Exception {
         /** 读账号文件失败。 */
         READ_FAILED,
         /** 账号文件里的保护格式不是当前版本认识的。 */
-        UNSUPPORTED_FORMAT
+        UNSUPPORTED_FORMAT,
+        /** 要保存的账号数据不完整或不合法（例如缺少名称、UUID 或微软账号没有任何令牌）。 */
+        INVALID_ACCOUNT,
+        /** 登出时删除账号文件失败（文件被占用、只读等），已保存的凭据可能仍在。 */
+        CLEAR_FAILED
     }
 
     private final Reason reason;

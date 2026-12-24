@@ -161,7 +161,8 @@ public final class MicrosoftAuth {
             }
             // 轮询途中的网络抖动 / 网关错误页不是「登录失败」：返回 Pending 让上层按间隔重试，
             // 直到设备码过期；原因写进 reason，界面可见，不吞掉
-            return new Pending("网络或微软服务暂时不可用，稍后自动重试：" + shortReason(e));
+            return new Pending("网络或微软服务暂时不可用，稍后自动重试："
+                    + shortReason(e, deviceCode));
         }
 
         if (json.has("access_token")) {
@@ -190,7 +191,10 @@ public final class MicrosoftAuth {
                     new Failed("client_id 无效或未配置为公共客户端（" + error + "），请检查设置里的 Azure 应用 ID");
             case "temporarily_unavailable", "server_error" ->
                     new Pending("微软登录服务暂时不可用，稍后自动重试");
-            default -> new Failed("登录失败：" + error + " " + shortText(str(json, "error_description"), 200));
+            default -> {
+                String desc = shortText(redactSecrets(str(json, "error_description"), deviceCode), 200);
+                yield new Failed(redactSecrets("登录失败：" + error + " " + desc, deviceCode));
+            }
         };
     }
 
@@ -217,10 +221,10 @@ public final class MicrosoftAuth {
         try {
             json = postFormRaw(TOKEN_URL, body);
         } catch (IOException e) {
-            throw transportError("微软登录服务暂时不可用，无法续期", e);
+            throw transportError("微软登录服务暂时不可用，无法续期", e, refreshToken);
         }
         if (json.has("error")) {
-            throw tokenError(json);
+            throw tokenError(json, refreshToken);
         }
         String access = str(json, "access_token");
         if (access == null || access.isBlank()) {
@@ -272,7 +276,8 @@ public final class MicrosoftAuth {
             // 错误响应没有 DisplayClaims：下面统一按失败处理并带出原因，不再抛 NPE
         }
         if (xblToken == null || xblToken.isBlank() || userHash == null || userHash.isBlank()) {
-            throw new AuthException(AuthErrorKind.OTHER, null, describeXboxLiveError(xbl));
+            throw new AuthException(AuthErrorKind.OTHER, null,
+                    describeXboxLiveError(xbl, msToken.accessToken(), msToken.refreshToken()));
         }
 
         // 4. XSTS
@@ -289,7 +294,8 @@ public final class MicrosoftAuth {
         JsonObject xsts = postJson(XSTS_URL, xstsReq);
         String xstsToken = str(xsts, "Token");
         if (xstsToken == null || xstsToken.isBlank()) {
-            throw new AuthException(AuthErrorKind.OTHER, str(xsts, "XErr"), describeXstsError(xsts));
+            throw new AuthException(AuthErrorKind.OTHER, str(xsts, "XErr"),
+                    describeXstsError(xsts, msToken.accessToken(), msToken.refreshToken(), xblToken));
         }
 
         // 5. Minecraft access token
@@ -307,7 +313,8 @@ public final class MicrosoftAuth {
             if (detail == null || detail.isBlank()) {
                 detail = mc.toString();
             }
-            detail = shortText(detail, 300);
+            detail = shortText(redactSecrets(detail,
+                    msToken.accessToken(), msToken.refreshToken(), xstsToken), 300);
             throw new AuthException(AuthErrorKind.OTHER, str(mc, "error"),
                     "兑换 Minecraft 令牌失败：" + detail);
         }
@@ -321,7 +328,8 @@ public final class MicrosoftAuth {
         try {
             profile = getJson(MC_PROFILE_URL, mcToken);
         } catch (IOException e) {
-            throw transportError("读取 Minecraft 游戏档案失败", e);
+            throw transportError("读取 Minecraft 游戏档案失败", e,
+                    msToken.refreshToken(), mcToken);
         }
         String uuid = str(profile, "id");
         String name = str(profile, "name");
@@ -330,8 +338,11 @@ public final class MicrosoftAuth {
             if (err != null && !"NOT_FOUND".equalsIgnoreCase(err)) {
                 // 401 Unauthorized / 403 等不是「没买游戏」，不要把原因误报成未购买
                 String em = str(profile, "errorMessage");
+                String safeEm = em == null || em.isBlank() ? ""
+                        : shortText(redactSecrets(em,
+                        msToken.accessToken(), msToken.refreshToken(), mcToken), 200);
                 throw new AuthException(AuthErrorKind.OTHER, err,
-                        "读取 Minecraft 游戏档案失败：" + err + (em == null || em.isBlank() ? "" : " " + shortText(em, 200)));
+                        "读取 Minecraft 游戏档案失败：" + err + (safeEm.isEmpty() ? "" : " " + safeEm));
             }
             // 没有档案通常是「这个微软账号没买过 Minecraft」
             throw new AuthException(AuthErrorKind.OTHER, err,
@@ -377,13 +388,16 @@ public final class MicrosoftAuth {
         return json;
     }
 
-    /** 把微软 OAuth 的 error JSON 转成带分类的异常（不发请求体，不会带出 refresh_token）。 */
-    private static AuthException tokenError(JsonObject json) {
+    /**
+     * 把微软 OAuth 的 error JSON 转成带分类的异常（不发请求体，不会带出 refresh_token）。
+     * secrets 是调用方已知的敏感值，若服务端描述意外回显了就抹掉。
+     */
+    static AuthException tokenError(JsonObject json, String... secrets) {
         String error = str(json, "error");
         if (error == null || error.isBlank()) {
             error = "unknown_error";
         }
-        String desc = shortText(str(json, "error_description"), 200);
+        String desc = shortText(redactSecrets(str(json, "error_description"), secrets), 200);
         AuthErrorKind kind;
         String message;
         switch (error) {
@@ -408,11 +422,52 @@ public final class MicrosoftAuth {
                 message = "微软返回错误：" + error + (desc.isEmpty() ? "" : " " + desc);
             }
         }
-        return new AuthException(kind, error, message);
+        return new AuthException(kind, error, redactSecrets(message, secrets));
     }
 
-    private static AuthException transportError(String prefix, IOException e) {
-        return new AuthException(AuthErrorKind.TRANSIENT, null, prefix + "：" + shortReason(e), e);
+    private static AuthException transportError(String prefix, IOException e, String... secrets) {
+        String reason = shortReason(e, secrets);
+        if (secrets == null || secrets.length == 0) {
+            return new AuthException(AuthErrorKind.TRANSIENT, null, prefix + "：" + reason, e);
+        }
+        // 网络异常原文可能带响应片段或请求信息；传了敏感值时只保留去掉敏感值后的原因，避免 cause 再泄露
+        IOException safeCause = new IOException(reason);
+        safeCause.setStackTrace(e.getStackTrace());
+        return new AuthException(AuthErrorKind.TRANSIENT, null, prefix + "：" + reason, safeCause);
+    }
+
+    /** 敏感值至少要这么长才参与整段匹配，避免把普通短词误伤。 */
+    private static final int REDACT_MIN_SECRET_LENGTH = 4;
+    /** 文本已经被截断过时，残留的敏感值前缀至少要有这么长才处理，避免误伤普通文字。 */
+    private static final int REDACT_MIN_PARTIAL_LENGTH = 8;
+
+    /**
+     * 把已知的敏感值从错误文案里抹掉（服务端错误描述或代理错误页偶尔会回显请求内容）。
+     * 太短的值不处理，避免把普通文字误替换掉；即使传入的文本已经被截断过，
+     * 也会把末尾残留的敏感值前缀一并抹掉，防止截断切在敏感值中间时漏出前缀。
+     */
+    static String redactSecrets(String text, String... secrets) {
+        if (text == null || secrets == null) {
+            return text;
+        }
+        String cleaned = text;
+        for (String secret : secrets) {
+            if (secret == null || secret.length() < REDACT_MIN_SECRET_LENGTH) {
+                continue;
+            }
+            if (cleaned.contains(secret)) {
+                cleaned = cleaned.replace(secret, "***");
+            }
+            // 防御已经被截断的文本：从长到短匹配敏感值的开头片段，命中就替换掉
+            int maxPrefix = Math.min(secret.length() - 1, cleaned.length());
+            for (int len = maxPrefix; len >= REDACT_MIN_PARTIAL_LENGTH; len--) {
+                String prefix = secret.substring(0, len);
+                if (cleaned.contains(prefix)) {
+                    cleaned = cleaned.replace(prefix, "***");
+                }
+            }
+        }
+        return cleaned;
     }
 
     private JsonObject postFormRaw(String url, String body) throws IOException {
@@ -449,16 +504,16 @@ public final class MicrosoftAuth {
         return com.yjx.launcher.net.JsonPost.getWithBearer(http, url, bearer);
     }
 
-    private static String describeXstsError(JsonObject xsts) {
+    private static String describeXstsError(JsonObject xsts, String... secrets) {
         String xerr = str(xsts, "XErr");
         String msg = str(xsts, "Message");
         if (msg == null) {
             msg = str(xsts, "message");
         }
-        return describeXboxFailure(xerr, msg, "XSTS 授权失败");
+        return describeXboxFailure(xerr, msg, "XSTS 授权失败", secrets);
     }
 
-    private static String describeXboxLiveError(JsonObject xbl) {
+    private static String describeXboxLiveError(JsonObject xbl, String... secrets) {
         String code = str(xbl, "XErr");
         if (code == null) {
             code = str(xbl, "code");
@@ -470,20 +525,22 @@ public final class MicrosoftAuth {
         if (msg == null) {
             msg = str(xbl, "errorMessage");
         }
-        return describeXboxFailure(code, msg, "Xbox Live 认证失败");
+        return describeXboxFailure(code, msg, "Xbox Live 认证失败", secrets);
     }
 
-    private static String describeXboxFailure(String code, String message, String fallback) {
+    private static String describeXboxFailure(String code, String message, String fallback, String... secrets) {
         String mapped = mapXboxCode(code);
         if (mapped != null) {
             return mapped;
         }
         StringBuilder sb = new StringBuilder(fallback);
-        if (code != null && !code.isBlank()) {
-            sb.append("（code=").append(code).append("）");
+        String safeCode = redactSecrets(code, secrets);
+        if (safeCode != null && !safeCode.isBlank()) {
+            sb.append("（code=").append(safeCode).append("）");
         }
-        if (message != null && !message.isBlank()) {
-            sb.append("：").append(shortText(message, 200));
+        String safeMessage = shortText(redactSecrets(message, secrets), 200);
+        if (!safeMessage.isEmpty()) {
+            sb.append("：").append(safeMessage);
         }
         return sb.toString();
     }
@@ -542,13 +599,13 @@ public final class MicrosoftAuth {
         }
     }
 
-    /** 异常消息压成一行并限长，用于状态文字里展示原因（不含请求体、不含令牌）。 */
-    private static String shortReason(Throwable e) {
+    /** 异常消息压成一行并限长，用于状态文字里展示原因（不含请求体、不含令牌）；先对完整原文脱敏再截断。 */
+    private static String shortReason(Throwable e, String... secrets) {
         String msg = e == null ? null : e.getMessage();
         if (msg == null || msg.isBlank()) {
             return e == null ? "未知错误" : e.getClass().getSimpleName();
         }
-        return shortText(msg, 140);
+        return shortText(redactSecrets(msg, secrets), 140);
     }
 
     private static String shortText(String s, int max) {

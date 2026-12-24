@@ -37,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 
 /**
  * 给 UI / CLI 共用的门面：列版本、判断已安装、安装、启动。
@@ -1111,26 +1112,38 @@ public final class LauncherService implements AutoCloseable {
     // ===== 微软正版账号 =====
 
     /**
-     * 账号续期 / 登录落盘 / 登出的全局互斥锁。
+     * 账号续期的全局互斥锁（包住 ensureMicrosoftAccount 的「读 → 判断 → 刷新 → 写回」）。
      *
      * <p>account.json 全 JVM 只有一份（~/.nullpointer），而续期可能同时被启动游戏（worker 线程）
-     * 和披风对话框（自己的后台线程）触发，登录完成又在 LoginDialog 的线程上。没有互斥时
-     * 两边会拿同一个 refresh_token 并发去换新令牌（refresh_token 轮换后旧的可能失效），
-     * 或者旧续期晚到一步把刚登录的新账号覆盖掉。这里用类级锁把整段「读 → 判断 → 刷新 → 写回」
-     * 串行化：后到的线程直接读到前一次刚写回的新令牌，不会重复刷新；多个 LauncherService
-     * 实例（切换游戏目录会重建）也共用这一把锁。</p>
+     * 和披风对话框（自己的后台线程）触发。没有互斥时两边会拿同一个 refresh_token 并发去换新令牌
+     * （refresh_token 轮换后旧的可能失效），旧续期晚到一步还可能把新登录的账号覆盖掉。这里用
+     * 类级锁把续期串行化：后到的线程直接读到前一次刚写回的新令牌，不会重复刷新；多个
+     * LauncherService 实例（切换游戏目录会重建）也共用这一把锁。</p>
+     *
+     * <p>登录完成与登出不拿这把锁：它们可能要等网络，而登录对话框的收尾不应被旧账号的慢续期
+     * 堵住，界面线程上的退出登录也不能等网络。它们与续期通过下面的代次校验在落盘阶段串行。</p>
      */
     private static final Object ACCOUNT_LOCK = new Object();
 
     /**
-     * 登出代次锁。<b>logout() 不拿 {@link #ACCOUNT_LOCK}</b>：退出登录在 JavaFX 线程上调用，
-     * 不能让它等后台正在进行的网络续期（慢网络下会卡住界面）。登出改为递增代次并清文件；
-     * 续期 / 登录只在代次没变时写回（检查和写入与登出互斥），所以「续期期间点了退出登录」
-     * 时旧结果会被丢弃、不会把刚删掉的账号又写回去。
+     * 账号代次锁：保护 {@link #accountEpoch} / {@link #accountLoginGeneration}，并串行化所有
+     * 账号文件写入（续期写回、登录落盘、登出删除）。
+     *
+     * <p><b>logout() 不拿 {@link #ACCOUNT_LOCK}</b>：退出登录在 JavaFX 线程上调用，不能让它等后台
+     * 正在进行的网络续期（慢网络下会卡住界面）。登出递增 {@link #accountEpoch} 并清文件；新登录
+     * 落盘后递增 {@link #accountLoginGeneration}。续期 / 登录只在各自开始时记下的代次都没变时
+     * 才写回（检查和写入在同一把锁里，与登出 / 新登录落盘互斥），所以「续期期间点了退出登录」
+     * 或「旧续期还在跑时登录了新账号」时，旧结果都会被丢弃，不会覆盖新账号或把已登出的账号写回。</p>
      */
     private static final Object EPOCH_LOCK = new Object();
     /** 每次登出递增；续期 / 登录开始时记下，写回前比对。 */
     private static long accountEpoch;
+    /** 每次新登录落盘成功递增；开始得更早的续期 / 登录不能再用旧结果覆盖新账号。 */
+    private static long accountLoginGeneration;
+
+    /** 一次续期 / 登录开始时记下的账号代次。 */
+    private record AccountVersion(long epoch, long loginGeneration) {
+    }
 
     /** 微软登录器。client_id 来自用户自己注册的 Azure 公共客户端应用。 */
     public MicrosoftAuth microsoftAuth(String clientId) {
@@ -1157,16 +1170,17 @@ public final class LauncherService implements AutoCloseable {
      * 确保拿到可用的正版账号：必要时用 refresh_token 静默续期（不打扰用户）。
      *
      * <p>单飞：整段流程在 {@link #ACCOUNT_LOCK} 内，并发调用只会刷新一次；后到的线程重新读盘，
-     * 看到刚写回的新令牌（acquiredAt 是刚才）就直接返回。登录完成 / 登出也持同一把锁，
-     * 不会出现旧续期覆盖新登录、或续期把已登出的账号又写回去。</p>
+     * 看到刚写回的新令牌（acquiredAt 是刚才）就直接返回。登录完成 / 登出不拿这把锁，
+     * 而是通过 {@link #EPOCH_LOCK} 下的代次校验在落盘阶段与续期串行，不会出现旧续期覆盖新登录、
+     * 或续期把已登出的账号又写回去。</p>
      *
-     * @return 可用账号；null 表示从没登录过
+     * @return 可用账号；null 表示从没登录过、期间已登出，或没有可用凭据
      * @throws AccountStoreException 账号文件读取 / 解密失败，或刷新成功后凭据保存失败
      * @throws MicrosoftAuth.AuthException 续期被微软拒绝（授权失效 / client_id 配置 / 网络等）
      */
     public AccountInfo ensureMicrosoftAccount(String clientId) throws Exception {
         synchronized (ACCOUNT_LOCK) {
-            long epoch = accountEpoch();
+            AccountVersion version = accountVersion();
             AccountStore.LoadResult loaded = AccountStore.load();
             AccountStore.StoredAccount stored = loaded.account();
             if (stored == null) {
@@ -1182,14 +1196,26 @@ public final class LauncherService implements AutoCloseable {
             long age = System.currentTimeMillis() - stored.acquiredAtMillis();
             if (hasAccess && age < 12 * 3600_000L) {
                 // 读盘期间用户刚好退出登录：不能再把旧账号交出去
-                return sameEpoch(epoch) ? AccountStore.toAccountInfo(stored) : null;
+                return sameVersion(version) ? AccountStore.toAccountInfo(stored) : accountAfterChange();
             }
             if (!hasRefresh) {
                 // 没有 refresh_token 也没法续期：有 access_token 就先用着，否则交给上层当未登录处理
-                return hasAccess && sameEpoch(epoch) ? AccountStore.toAccountInfo(stored) : null;
+                if (!hasAccess) {
+                    return null;
+                }
+                return sameVersion(version) ? AccountStore.toAccountInfo(stored) : accountAfterChange();
             }
             MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
-            MicrosoftToken refreshed = auth.refresh(stored.refreshToken());
+            MicrosoftToken refreshed;
+            try {
+                refreshed = auth.refresh(stored.refreshToken());
+            } catch (Exception e) {
+                // 续期失败前账号已经被登出 / 换了新账号：旧账号的错误不该再报给调用方
+                if (!sameVersion(version)) {
+                    return accountAfterChange();
+                }
+                throw e;
+            }
             MinecraftSession session;
             try {
                 session = auth.loginToMinecraft(refreshed);
@@ -1199,44 +1225,65 @@ public final class LauncherService implements AutoCloseable {
                 String rotated = refreshed.refreshToken();
                 if (rotated != null && !rotated.isBlank() && !rotated.equals(stored.refreshToken())) {
                     try {
-                        saveUnlessLoggedOut(epoch, new AccountStore.StoredAccount(stored.type(), stored.name(),
+                        saveRefreshUnlessStale(version, new AccountStore.StoredAccount(stored.type(), stored.name(),
                                 stored.uuid(), stored.accessToken(), rotated, stored.xuid(),
                                 stored.acquiredAtMillis()));
                     } catch (Exception saveError) {
                         e.addSuppressed(saveError);
                     }
                 }
+                if (!sameVersion(version)) {
+                    return accountAfterChange();
+                }
                 throw e;
             }
-            if (!saveUnlessLoggedOut(epoch, AccountStore.fromSession(session))) {
-                // 续期期间用户点了退出登录：丢弃这次结果，不能把旧账号写回去
-                return null;
+            try {
+                if (!saveRefreshUnlessStale(version, AccountStore.fromSession(session))) {
+                    // 续期期间用户点了退出登录（返回 null），或者已经登录了新账号（返回新账号）
+                    return accountAfterChange();
+                }
+            } catch (AccountStoreException e) {
+                // refresh_token 已经被微软轮换，这次没保存成功的话旧值可能已失效，必须明确告知
+                throw new AccountStoreException(e.reason(),
+                        "刷新后的凭据未能保存，可能需要重新登录：" + e.getMessage(), e);
             }
             return AccountInfo.microsoft(session);
         }
     }
 
-    private static long accountEpoch() {
+    private static AccountVersion accountVersion() {
         synchronized (EPOCH_LOCK) {
-            return accountEpoch;
+            return new AccountVersion(accountEpoch, accountLoginGeneration);
         }
     }
 
-    private static boolean sameEpoch(long epoch) {
+    private static boolean sameVersion(AccountVersion version) {
         synchronized (EPOCH_LOCK) {
-            return accountEpoch == epoch;
+            return accountEpoch == version.epoch && accountLoginGeneration == version.loginGeneration;
         }
     }
 
     /**
-     * 只有从 epoch 到现在没有发生过登出，才把账号写回（检查与写入在同一把锁里，和 logout 互斥）。
-     *
-     * @return false 表示期间已登出，本次结果已丢弃、没有写盘
+     * 续期期间账号状态变了：以当前磁盘为准重读并返回仍保存的账号，不让调用方拿着旧账号继续启动。
      */
-    private static boolean saveUnlessLoggedOut(long epoch, AccountStore.StoredAccount account)
+    private static AccountInfo accountAfterChange() {
+        synchronized (EPOCH_LOCK) {
+            // 以当前磁盘为准，涵盖登出后又登录新账号的情形；登出已删掉文件时读不到账号，自然返回 null
+            AccountStore.StoredAccount current = AccountStore.load().account();
+            return current == null ? null : AccountStore.toAccountInfo(current);
+        }
+    }
+
+    /**
+     * 只有从续期开始到现在既没登出、也没新登录落盘，才把续期结果写回
+     * （检查与写入在同一把锁里，和 logout / 新登录落盘互斥）。
+     *
+     * @return false 表示期间账号状态已变，本次结果已丢弃、没有写盘
+     */
+    private static boolean saveRefreshUnlessStale(AccountVersion version, AccountStore.StoredAccount account)
             throws AccountStoreException {
         synchronized (EPOCH_LOCK) {
-            if (accountEpoch != epoch) {
+            if (accountEpoch != version.epoch || accountLoginGeneration != version.loginGeneration) {
                 return false;
             }
             AccountStore.save(account);
@@ -1246,26 +1293,75 @@ public final class LauncherService implements AutoCloseable {
 
     /** 设备码授权完成后收尾：换 MC 令牌、取档案、落盘。 */
     public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken msToken) throws Exception {
-        // 与续期共用一把锁：登录落盘完成前，任何续期都不能读旧账号并写回；
-        // 登录完成后，等待中的续期会读到新账号（刚写回，12 小时内无需刷新）而直接返回。
-        synchronized (ACCOUNT_LOCK) {
-            long epoch = accountEpoch();
-            MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
-            MinecraftSession session = auth.loginToMinecraft(msToken);
-            if (!saveUnlessLoggedOut(epoch, AccountStore.fromSession(session))) {
+        return completeMicrosoftLogin(clientId, msToken, null);
+    }
+
+    /**
+     * 同 {@link #completeMicrosoftLogin(String, MicrosoftToken)}，额外接受一个取消检查。
+     *
+     * <p>换取 MC 令牌的网络请求不持 {@link #ACCOUNT_LOCK}：旧账号的慢续期不会堵住这次登录，
+     * 只有最后落盘时在 {@link #EPOCH_LOCK} 内与续期写回 / 登出 / 其它登录串行。落盘前会检查
+     * 取消状态和开始时记下的代次：对话框关闭 / 取消、期间退出登录、或者已经有更新的登录落盘，
+     * 这次结果都不会写回。</p>
+     *
+     * @param cancelled 返回 true 表示本次登录已被取消；null 视为未取消
+     */
+    public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken msToken,
+                                              BooleanSupplier cancelled) throws Exception {
+        AccountVersion version = accountVersion();
+        if (isCancelled(cancelled)) {
+            throw loginCancelled();
+        }
+        MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
+        MinecraftSession session = auth.loginToMinecraft(msToken);
+        synchronized (EPOCH_LOCK) {
+            if (isCancelled(cancelled)) {
+                throw loginCancelled();
+            }
+            if (accountEpoch != version.epoch) {
                 // 换取令牌期间用户点了退出登录：不保存这次登录结果
                 throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
                         "logged_out_during_login", "登录期间已退出登录，本次账号未保存，请重新登录");
             }
+            if (accountLoginGeneration != version.loginGeneration) {
+                // 期间已有另一次登录落盘：较早开始的这次不能把新账号覆盖掉
+                throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
+                        "login_superseded", "已有新的登录完成，本次登录结果未保存");
+            }
+            AccountStore.save(AccountStore.fromSession(session));
+            // 取消/关窗可能恰好落在上一次检查之后、save 完成之前：落盘后仍持锁再查一次，
+            // 已取消就先把刚写入的账号清掉再报取消，clear 失败则如实抛出，不谎称已取消成功
+            if (isCancelled(cancelled)) {
+                // 先递增代次，让开始得更早、还在网络请求中的续期 / 登录也全部失效
+                accountLoginGeneration++;
+                AccountStore.clear();
+                throw loginCancelled();
+            }
+            // 让所有开始得更早、还在网络请求中的续期 / 登录在写回前发现自己已经过期
+            accountLoginGeneration++;
             return AccountInfo.microsoft(session);
         }
     }
 
-    /** 登出，清除本地账号。 */
-    public void logout() {
+    private static boolean isCancelled(BooleanSupplier cancelled) {
+        return cancelled != null && cancelled.getAsBoolean();
+    }
+
+    private static MicrosoftAuth.AuthException loginCancelled() {
+        return new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
+                "login_cancelled", "登录已取消，本次获取的账号未保存");
+    }
+
+    /**
+     * 登出，清除本地账号。
+     *
+     * @throws AccountStoreException 删除账号文件失败；此时本地凭据可能还在，调用方不能当成已退出
+     */
+    public void logout() throws AccountStoreException {
         // 不拿 ACCOUNT_LOCK：后台正在网络续期时，界面线程上的退出登录也不能卡住。
-        // 递增代次 + 清文件在同一把锁里，与续期 / 登录的写回互斥：
+        // 先递增代次再清文件，二者在同一把锁里，与续期 / 登录的写回互斥：
         // 先登出 → 之后的写回被丢弃；先写回 → 随后的 clear 把它删掉。
+        // clear 失败抛异常时代次也已经递增，锁由 synchronized 正常释放，旧续期仍不会写回。
         synchronized (EPOCH_LOCK) {
             accountEpoch++;
             AccountStore.clear();
