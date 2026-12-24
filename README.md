@@ -1,52 +1,76 @@
 # NPL — NullPointer Launcher
 
-自用的 Minecraft Java 版第三方启动器（Java 17 + JavaFX）。
+自用的 Minecraft Java 版第三方启动器（Java 17 + JavaFX，GPL-3.0）。
 
-目标：**在没有官方启动入口的现在，依旧能自主下载、安装并启动游戏**——原版、加载器、整合包、Mod，一条龙。
+目标：**在没有官方启动入口的情况下，依旧能自主下载、安装并启动游戏**——原版、加载器、整合包、Mod，一条龙。
 
-- 直连 Mojang 官方源（`piston-meta` / `piston-data` / `libraries.minecraft.net`），国内实测可用
-- 同时内置镜像回退（BMCLAPI / Modrinth / CurseForge 镜像），下载慢或不通时自动切
-- 离线 / 微软正版登录、多版本隔离、整合包一键安装
+- 原版 / 镜像双源：默认 BMCLAPI 镜像优先，失败回退 Mojang 官方；也可固定官方源或自定义根
+- Mod 源：Modrinth / CurseForge 镜像，Mod 与整合包在线搜索、分类筛选、一键安装
+- 离线 / 微软正版登录（设备码流程）、离线正版热切换、披风切换、崩溃分析
 
 ## 功能
 
 ### 下载与安装
 | 功能 | 状态 |
 |---|---|
-| 版本清单拉取与解析（927 个版本） | ✅ |
+| 版本清单拉取与解析（正式版按大版本分组，快照 / 远古 / 愚人节版分组） | ✅ |
 | 版本 JSON 解析（arguments / libraries / rules） | ✅ |
 | 平台规则判定（os / arch / versionRange / features） | ✅ |
-| 多线程下载 + SHA1 校验 + 断点跳过 | ✅ |
+| 多线程下载 + SHA1 校验 + 断点续传（`.part` 保留，Range 206 续传） | ✅ |
+| 下载源：原版源与 Mod 源分开配置（AUTO 镜像优先回退官方 / 官方 / 自定义） | ✅ |
+| 下载源学习式排序（成功率 EWMA + 失败冷却 15s） | ✅ |
+| 响应体 30s 空闲超时 watchdog + 原子写文件（临时文件 + 改名） | ✅ |
 | libraries 解析与 classpath 组装 | ✅ |
+| 老版本 `minecraftArguments` 格式启动参数组装（1.12.2 及更早） | ✅ |
 | 老版本 natives 解压 | ✅ |
 | assets 索引与对象下载 | ✅ |
 | Java 运行时自动选择 / 缺失时自动下载 Temurin | ✅ |
-| 原版下载（正式版按大版本分组 1.20 / 1.21 / 26.3…） | ✅ |
-| 自定义版本名称（留空自动命名，重名自动 `(1)`） | ✅ |
-| Fabric 安装与启动 | ✅ |
+| 原版下载（正式版大版本分组 1.20 / 1.21 / 26.3…，可自定义版本名） | ✅ |
+| Fabric 安装与启动（自动勾选 Fabric API，可移除） | ✅ |
 | Forge / NeoForge 自动安装（官方 installer + 镜像 + 预下载依赖） | ✅ |
 | OptiFine（BMCLAPI 查版本 → 官方安装器） | 🟡 安装器 GUI 内点 Install |
-| 整合包安装（Modrinth `.mrpack`，overrides / client-overrides） | ✅ |
-| 资源搜索：Modrinth + CurseForge 镜像双源 | ✅ |
-| 数据包 / 资源包 / 光影包 | 🟡 数据包已接入，资源包/光影包稍后 |
+| 整合包安装（Modrinth `.mrpack`，overrides / client-overrides，可取消） | ✅ |
+| 整合包在线搜索与安装（Modrinth 搜索、分类 / 版本 / 加载器筛选） | ✅ |
+| Mod 搜索与下载（Modrinth + CurseForge 镜像双源、分类筛选、依赖信息展示） | ✅ |
+| 数据包 / 资源包 / 光影包 | ❌ 尚未接入（底层有类型 / 分类定义，下载中心仅占位提示） |
 
 ### 账号
 | 功能 | 状态 |
 |---|---|
-| 离线账号（UUID 生成、历史记录、本地皮肤） | ✅ |
-| 微软正版登录（设备码流程） | 🟡 代码完成，需 Azure 应用的 client_id |
-| 正版头像（读玩家皮肤，离线显示默认史蒂夫头） | ✅ |
+| 离线账号（UUID 生成、历史记录、切换、本地皮肤） | ✅ |
+| 离线皮肤（1.19.2 及以前：资源包覆盖；1.19.3+ 需 CustomSkinLoader，可自动安装） | ✅ |
+| 微软正版登录（OAuth 设备码流程：MS → Xbox Live → XSTS → Minecraft） | ✅ 需有效 client_id（见下方「client_id」） |
+| 正版 / 离线热切换（保留令牌，偏好持久化，无需重新登录） | ✅ |
+| 正版头像（皮肤头部 + 帽子层叠加，方形圆角） | ✅ |
+| 披风切换（官方披风：列出 / 穿上 / 不穿披风，令牌自动续期） | ✅ |
+| 改皮肤 / 改名（打开 Minecraft 官网个人资料页） | ✅ |
+| 退出登录 / 清除本地账号 | ✅ |
+
+### 体验
+| 功能 | 状态 |
+|---|---|
+| 崩溃分析弹窗（退出码非 0 时自动分析 crash-reports / latest.log） | ✅ |
+| 崩溃结论覆盖：内存不足 / Java 版本 / Mod 重复 / 缺前置 / Mod 崩溃 / 缺类 / 版本不匹配 / 不兼容 / 未知 | ✅ |
+| 崩溃弹窗「保存完整日志」（含版本 / Java / 内存 / 系统 / 报告原文 / Mod 列表）与「复制错误信息」 | ✅ |
+| 用户主动结束游戏 / 取消启动不误报崩溃 | ✅ |
+| 新下载版本默认简体中文（写 options.txt，不覆盖已有语言设置；设置里可关） | ✅ |
+| 远程公告与新版本提示（固定 JSON，只提示并打开下载页，不自动更新） | ✅ |
 
 ### 界面
-- 左栏承载交互，右侧整块留给背景图（自定义壁纸 + 焦点/缩放调节）
-- 启动页：正版/离线标签、头像、名字、大「启动游戏」按钮、版本选择/版本设置、游戏目录、设置/下载中心
-- 全屏抽屉：版本选择、设置、下载中心、版本设置（右侧滑入，果冻弹入 + 顶替擦除）
-- 下载中心：原版游戏（最新版本卡片 + 正式版大版本分组 + 快照/远古/愚人节组）、Mod、整合包
-- 加载器选择：默认纯原版，点开才选版本；Fabric / Forge / NeoForge / OptiFine 互斥灰显（「与 X 不兼容」）；Fabric API 自动勾选可移除
-- 版本设置：概览（图标/描述/收藏/快捷方式）、启动参数（版本独立设置默认开启）、Mod 管理（图标/启用禁用/删除/更新）
-- 设置：启动参数 / 下载与账号 / 外观与行为 三页分类
+- 左栏承载交互，右侧留给背景：无内置壁纸，默认是跟随主题 / 强调色的渐变（浅色淡蓝紫、深色暗调），也可自选壁纸并调焦点 / 缩放
+- 启动页：正版 / 离线标签（可点击热切换）、头像、名字、大「启动游戏」按钮、版本选择 / 版本设置、游戏目录、设置 / 下载中心
+- 右侧抽屉：版本选择、下载中心、版本设置、设置（果冻弹入 + 顶替擦除）
+- 下载中心：原版游戏（最新版本卡片 + 大版本分组）、Mod、整合包
+- 加载器选择：默认纯原版，点开才选版本；Fabric / Forge / NeoForge / OptiFine 互斥灰显；Fabric API 自动勾选
+- 版本选择抽屉：游戏目录历史（添加已有文件夹、导入整合包）、已安装版本列表；空目录时也可打开并切回其他目录
+- 版本设置：概览（图标 / 描述 / 收藏 / 快捷方式）、启动参数（版本独立设置默认开启）、Mod 管理（图标 / 启用禁用 / 删除 / 更新）
+- 设置三页：启动参数（内存 / GC / JVM / 游戏参数 / 显卡 / 语言）、下载与账号（下载源 / client_id）、外观与行为（窗口 / 可见性 / 优先级 / 背景 / 主题）
+- 主题：浅色 / 深色 + 6 个预设强调色 / 自定义强调色，切换即时生效
+- 首次运行（全新配置）只弹一个小窗让用户自己起离线名字；游戏目录自动确定
 
 ## 构建
+
+需要 JDK 17 与 Gradle 8.x；`build-exe.ps1` 自动探测 Java / Gradle（`JAVA_HOME` → 常见目录 → `PATH`）。
 
 ```powershell
 # 编译
@@ -55,49 +79,51 @@ gradle :ui:compileJava
 # 运行界面
 gradle :ui:run
 
-# 打包免安装 exe（产物 dist\NPL\，约 142 MB，内置裁剪 JRE）
+# 打包免安装版（产物 dist\NPL\，约 142 MB，内置裁剪后的 JRE）
 powershell -ExecutionPolicy Bypass -File build-exe.ps1
 ```
 
-产物 `dist\NPL\NPL.exe` 双击即可运行，**不依赖 JAVA_HOME / Gradle**。
+产物 `dist\NPL\NPL.exe` 双击即可运行，**不依赖 JAVA_HOME / Gradle**。安装包（`.exe`）使用 `jpackage --type exe` 另行生成，未包含在本脚本中。
 
 ### client_id 构建注入（正版登录用）
 
-正版登录需要 Azure 应用注册的公共客户端 client_id（免费，5 分钟）：
+正版登录需要 Azure 应用注册的**公共客户端** client_id（免费，无 client_secret）：
 
 1. 打开 [portal.azure.com](https://portal.azure.com) → 应用注册 → 新注册
-2. 账户类型选「任何组织目录中的账户和个人 Microsoft 账户」
-3. 复制「应用程序(客户端) ID」；「身份验证」→ 底部「允许公共客户端流」→ 是
-4. 把 ID 写进 `secrets\client-id.txt`（一行文本，已 gitignore），或设置环境变量 `NPL_CLIENT_ID`
-5. 跑 `build-exe.ps1`：ID 在打包时注入，**源码仓库里不会出现**；打包结束自动清理
+2. 支持的帐户类型选「个人 Microsoft 帐户」；重定向 URI 留空
+3. 复制「应用程序(客户端) ID」；进入「Authentication」→ 允许公共客户端流（Allow public client flows）= 是 → 保存
+4. 把 ID 写进 `secrets\client-id.txt`（一行文本，已 gitignore），或设置环境变量 `NPL_CLIENT_ID`；也可以在启动器的设置里直接填
+5. 跑 `build-exe.ps1`：ID 只在打包时注入进 exe，**源码仓库里不会出现**；打包结束自动清理临时文件
 
-> 没有 client_id 时正版登录按钮会提示；离线账号不受影响。
+> ⚠️ **Mojang AppID 审核**：Minecraft 服务端对 `login_with_xbox` 有应用白名单，新注册的 Azure 应用即使上述配置全对，也会在兑换 Minecraft 令牌时报 `403 Invalid app registration`，必须向 Mojang [提交 AppID 审核](https://aka.ms/mce-reviewappid)（每周审核一次）通过后才可用。
 
 ## 模块结构
 
 ```
 NPL/
-├── core/   纯逻辑，无 UI 依赖
-│   └── com.yjx.launcher
-│       ├── env/      平台环境、FeatureSet、规则引擎
-│       ├── model/    版本 JSON / list / assets 数据结构
-│       ├── net/      HTTP、下载器、Mojang 数据源、镜像
-│       ├── dep/      依赖解析（classpath + 下载清单）
-│       ├── args/     启动参数解析与变量替换
-│       ├── install/  安装流程编排
-│       ├── loader/   加载器（Fabric / Forge / NeoForge / OptiFine 元数据）
-│       ├── modpack/  整合包（.mrpack）安装
-│       ├── mod/      Mod 扫描、Modrinth 客户端
-│       ├── skin/     离线皮肤、正版皮肤纹理
-│       ├── launch/   启动命令组装
-│       └── util/     JSON / ZIP 工具
+├── core/   纯逻辑，无 UI 依赖（com.yjx.launcher）
+│   ├── args/     启动参数解析与变量替换
+│   ├── auth/     正版设备码 / 账号存储 / 离线账号历史
+│   ├── crash/    崩溃日志分析（CrashAnalyzer）
+│   ├── dep/      依赖解析（classpath + 下载清单）
+│   ├── env/      平台环境、FeatureSet、规则引擎、Java 运行时查找 / 下载
+│   ├── install/  安装流程编排
+│   ├── launch/   启动命令组装
+│   ├── loader/   加载器（Fabric / Forge / NeoForge / OptiFine 元数据与安装）
+│   ├── model/    版本 JSON / 清单 / assets 数据结构
+│   ├── mod/      Mod 扫描、Modrinth / CurseForge 客户端与分类
+│   ├── modpack/  整合包（.mrpack）安装
+│   ├── net/      HTTP、下载器、下载源、Mojang 数据源
+│   ├── remote/   远程公告 / 版本提示配置
+│   ├── skin/     皮肤（离线皮肤、正版纹理、披风 API）
+│   └── util/     JSON / ZIP / 原子写等工具
 ├── cli/    命令行入口，用于验证核心链路
 └── ui/     JavaFX 图形界面
 ```
 
 ## 目录布局
 
-与官方 `.minecraft` 完全兼容，可与官方启动器 / PCL 共用现成实例：
+与官方 `.minecraft` 兼容，可与官方启动器 / PCL 共用现成实例：
 
 ```
 <游戏目录>/
@@ -106,16 +132,23 @@ NPL/
 ├── libraries/                  maven 依赖
 ├── assets/indexes/             资源索引
 ├── assets/objects/             资源对象（按 hash 分桶）
-└── versions/<id>/mods/         版本隔离的 mods（隔离版本）
+├── crash-reports/              崩溃报告（游戏生成）
+├── logs/latest.log             最新游戏日志
+└── mods/ 或 versions/<id>/mods/   Mod（版本隔离时在版本目录下）
 ```
+
+启动器自身的配置与账号存在 `~/.nullpointer/`（不随安装目录移动）。全新安装时若把启动器装在非 C 盘，默认游戏目录为 `<安装目录>\.minecraft`，否则为 `~/.nullpointer\.minecraft`；之后可在「版本选择」抽屉里随时切换。
 
 ## 已知限制
 
-- Forge / NeoForge 安装必须联网（官方 installer），预下载限时 5 分钟，超时交给 installer 继续
-- OptiFine 新版是 GUI 安装器，安装动作由用户在安装器里完成（与 PCL 新版一致）
-- 正版登录需要有效 client_id（公共客户端，无密钥；构建注入或用户自填）
-- 1.12.2 及更早版本使用 `minecraftArguments` 格式，启动参数合并尚未覆盖
-- 下载器没有响应体读超时（极端网络下会挂）
+- **Mojang AppID 审核**：自建 Azure 应用必须通过上述审核才能在 Minecraft 服务端兑换令牌
+- **资源包 / 光影包 / 数据包**：界面尚未接入，下载中心只有原版 / Mod / 整合包三个入口
+- **整合包**：仅支持 Modrinth `.mrpack`；CurseForge 整合包（zip / manifest）暂未支持
+- **OptiFine**：新版是 GUI 安装器，安装动作需用户在安装器里完成
+- **Forge / NeoForge**：安装必须联网（官方 installer），预下载限时 5 分钟，超时交给 installer 继续
+- **披风**：只能切换账号已拥有的 Minecraft 官方披风；第三方披风不支持
+- **更新**：没有自动更新，只有远端公告 / 新版本提示
+- 仅提供 Windows 打包（jpackage app-image / exe）
 
 ## 实测记录
 
@@ -135,8 +168,10 @@ NPL/
 - **meta.fabricmc.net 卡死 Java 客户端**：改用 `sendAsync + orTimeout`，元数据优先 BMCLAPI。
 - **Forge installer 强依赖 `launcher_profiles.json`**：缺了就补一个最小文件。
 - **官方 maven 4~18 KB/s、neoforged.net 连不上**：先预下载 install_profile 依赖，再用 `--mirror https://bmclapi2.bangbang93.com/maven/`。
-- **8×8 皮肤头放大发糊**：JavaFX ImageView 缩放会插值，改为代码里手动最近邻放大成 64×64 像素块。
+- **8×8 皮肤头放大发糊**：JavaFX ImageView 缩放会插值，改为代码里手动最近邻放大成 64×64 像素块，并叠加帽子层（帽层透明像素不覆盖）。
 - **版本名结尾点**：Windows 会吃掉结尾点导致版本从列表消失，自定义名统一清洗。
+- **Mojang AppID 白名单**：新注册的 Azure 应用 OAuth / Xbox Live / XSTS 全部成功，但 `login_with_xbox` 仍返回 `403 Invalid app registration`，需按上方流程提交审核。
+- **空目录锁死版本选择**：以前没装版本就禁用「版本选择」按钮，而换目录入口又在该抽屉里 → 死锁；现在该按钮不再因空目录禁用。
 
 ## 致谢
 
