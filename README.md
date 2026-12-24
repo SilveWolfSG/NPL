@@ -76,6 +76,9 @@
 # 编译
 gradle :ui:compileJava
 
+# 运行单元测试（core，离线，不需要游戏目录）
+gradle :core:test
+
 # 运行界面
 gradle :ui:run
 
@@ -93,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File build-exe.ps1
 2. 支持的帐户类型选「个人 Microsoft 帐户」；重定向 URI 留空
 3. 复制「应用程序(客户端) ID」；进入「Authentication」→ 允许公共客户端流（Allow public client flows）= 是 → 保存
 4. 把 ID 写进 `secrets\client-id.txt`（一行文本，已 gitignore），或设置环境变量 `NPL_CLIENT_ID`；也可以在启动器的设置里直接填
-5. 跑 `build-exe.ps1`：ID 只在打包时注入进 exe，**源码仓库里不会出现**；打包结束自动清理临时文件
+5. 跑 `build-exe.ps1`：ID 只在打包时注入进 exe，**源码仓库里不会出现**；打包结束自动清理临时文件（即使中途失败也会清理）。也可以不注入，让用户在启动器设置里自己填。直接跑 `gradle :ui:installDist` / `gradle :ui:build` 不会注入 client_id（Gradle 层默认强制排除，防止残留文件被误打进公开产物）；确实需要手动注入时得显式加 `-PnplAllowClientIdInjection=true`，并自行清理残留
 
 > ⚠️ **Mojang AppID 审核**：Minecraft 服务端对 `login_with_xbox` 有应用白名单，新注册的 Azure 应用即使上述配置全对，也会在兑换 Minecraft 令牌时报 `403 Invalid app registration`，必须向 Mojang [提交 AppID 审核](https://aka.ms/mce-reviewappid)（每周审核一次）通过后才可用。
 

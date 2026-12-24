@@ -33,7 +33,26 @@ dist/
 
 # Build-injected private config (client_id etc.)
 secrets/
-ui/src/main/resources/com/yjx/launcher/ui/client-id.properties
+**/client-id.properties
+
+# Local secrets / signing material (never commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+.env
+.env.*
+local.properties
+
+# Backup / editor / OS temp files
+*.bak
+*.tmp
+*.orig
+*.rej
+*~
+Thumbs.db
+Desktop.ini
+.DS_Store
 
 # Local dev notes
 MEMORY.md

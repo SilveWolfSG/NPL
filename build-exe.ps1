@@ -57,6 +57,10 @@ $IconPath = Join-Path $root 'assets\app.ico'
 # ===== client_id 构建注入 =====
 # 来源优先级：环境变量 NPL_CLIENT_ID → secrets\client-id.txt（本地文件，已 gitignore）
 $clientIdOut = Join-Path $root 'ui\src\main\resources\com\yjx\launcher\ui\client-id.properties'
+# Gradle processResources 会把注入文件复制到 build/resources：源码树清理后这里也可能残留一份，同样要清
+$clientIdBuildOut = Join-Path $root 'ui\build\resources\main\com\yjx\launcher\ui\client-id.properties'
+$uiJar = Join-Path $InputDir $MainJar
+$clientIdEntry = 'com/yjx/launcher/ui/client-id.properties'
 $clientId = $null
 $clientIdSource = $null
 if ($env:NPL_CLIENT_ID -and $env:NPL_CLIENT_ID.Trim()) {
@@ -66,20 +70,76 @@ if ($env:NPL_CLIENT_ID -and $env:NPL_CLIENT_ID.Trim()) {
     $clientId = (Get-Content (Join-Path $root 'secrets\client-id.txt') -Raw).Trim()
     $clientIdSource = 'secrets\client-id.txt'
 }
+if ($clientId) {
+    $clientId = $clientId.TrimStart([char]0xFEFF).Trim()
+    # Azure 应用客户端 ID 是 GUID；只放行安全字符，避免换行 / properties 特殊字符破坏注入文件
+    if ($clientId -notmatch '^[A-Za-z0-9][A-Za-z0-9._~-]*$') {
+        throw 'client_id 格式不合法：只允许字母、数字和 . _ ~ -（Azure 应用客户端 ID 为 GUID）'
+    }
+}
 
 try {
+    # 上一次打包若被强杀（没跑到 finally），源码树 / build/resources 里可能残留注入文件。
+    # 先无条件清掉：否则「未提供 client_id」的公开构建会把它悄悄打进 jar。
+    if ((Test-Path $clientIdOut) -or (Test-Path $clientIdBuildOut)) {
+        foreach ($stale in @($clientIdOut, $clientIdBuildOut)) {
+            if (Test-Path $stale) { Remove-Item -Path $stale -Force }
+        }
+        Write-Host '      发现上次构建残留的 client-id.properties，已清除' -ForegroundColor Yellow
+    }
+
     if ($clientId) {
-        Set-Content -Path $clientIdOut -Value "clientId=$clientId" -Encoding UTF8
+        New-Item -ItemType Directory -Path (Split-Path $clientIdOut -Parent) -Force | Out-Null
+        # 必须写「无 BOM 的 UTF-8」：Windows PowerShell 5.1 的 Set-Content -Encoding UTF8 会写 BOM，
+        # 而启动器用 Properties.load(InputStream) 读，BOM 会粘在键名上导致 clientId 读不到。
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($clientIdOut, "clientId=$clientId`n", $utf8NoBom)
         Write-Host "      已注入 client_id（来源：$clientIdSource）" -ForegroundColor DarkGray
     } else {
         Write-Host '      未提供 client_id（secrets\client-id.txt 或 NPL_CLIENT_ID），正版登录需用户自己填' -ForegroundColor DarkGray
     }
 
     Write-Host '[1/4] 构建 ui 发行目录...' -ForegroundColor Cyan
-    & cmd /c "gradle :ui:installDist --console=plain -q"
+    # 只有本次确实要注入时才允许 ui 构建把 client-id.properties 打进 jar（见 ui\build.gradle.kts 的守卫）
+    $gradleArgs = ':ui:installDist --console=plain -q'
+    if ($clientId) { $gradleArgs += ' -PnplAllowClientIdInjection=true' }
+    & cmd /c "gradle $gradleArgs"
     if ($LASTEXITCODE -ne 0) { throw 'gradle 构建失败' }
 
     if (-not (Test-Path $InputDir)) { throw "找不到 $InputDir" }
+    if (-not (Test-Path $uiJar)) { throw "找不到 $uiJar" }
+
+    # ===== 产物校验（不打印 ID 本身）=====
+    # 公开版：jar 里绝不能有 client-id.properties；私人版：必须真的打进去了，且内容与本次提供的 ID 一致。
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($uiJar)
+    try {
+        $entry = $zip.GetEntry($clientIdEntry)
+        if ($clientId) {
+            $ok = $false
+            if ($entry) {
+                $reader = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+                try { $packed = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                $ok = ($packed.Trim() -eq "clientId=$clientId")
+            }
+            if (-not $ok) { throw "client_id 注入校验失败：$uiJar 里没有匹配的 client-id.properties" }
+            Write-Host '      已校验：client_id 已注入产物 jar' -ForegroundColor DarkGray
+        } elseif ($entry) {
+            throw "公开构建校验失败：$uiJar 里含有 client-id.properties，拒绝继续打包"
+        } else {
+            Write-Host '      已校验：公开版产物 jar 不含 client-id.properties' -ForegroundColor DarkGray
+        }
+    } finally {
+        $zip.Dispose()
+    }
+
+    # jar 已生成并校验，注入文件不再需要（jpackage 只读 InputDir）：立刻删掉，缩短它在磁盘上的停留时间
+    if ($clientId) {
+        foreach ($p in @($clientIdOut, $clientIdBuildOut)) {
+            if (Test-Path $p) { Remove-Item -Path $p -Force }
+        }
+        Write-Host '      已清理临时 client-id.properties（源码树不含 ID）' -ForegroundColor DarkGray
+    }
 
     Write-Host '[2/4] 清理旧产物...' -ForegroundColor Cyan
     $target = Join-Path $DistDir $AppName
@@ -119,9 +179,15 @@ try {
         throw "打包结束但找不到 $exe"
     }
 } finally {
-    # 打包结束删掉注入文件：源码树/仓库里永远不留下 client_id
-    if (Test-Path $clientIdOut) {
-        Remove-Item -Path $clientIdOut -Force
-        Write-Host '      已清理临时 client-id.properties（源码树不含 ID）' -ForegroundColor DarkGray
+    # 任何失败路径（gradle 失败 / 校验失败 / jpackage 失败 / 抛异常）都会走到这里：源码树里永远不留下 client_id
+    $leftover = @($clientIdOut, $clientIdBuildOut) | Where-Object { Test-Path $_ }
+    if ($leftover) {
+        foreach ($p in $leftover) { Remove-Item -Path $p -Force -ErrorAction SilentlyContinue }
+        $stillThere = @($clientIdOut, $clientIdBuildOut) | Where-Object { Test-Path $_ }
+        if ($stillThere) {
+            Write-Warning ("清理失败：请手动删除 " + ($stillThere -join '、') + "（其中含 client_id）")
+        } else {
+            Write-Host '      已清理临时 client-id.properties（源码树不含 ID）' -ForegroundColor DarkGray
+        }
     }
 }
