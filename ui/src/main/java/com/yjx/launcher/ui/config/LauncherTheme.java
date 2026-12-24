@@ -243,6 +243,18 @@ public final class LauncherTheme {
         put(sb, "-np-accent-soft", rgba(base, 0.14));
         put(sb, "-np-accent-softer", rgba(base, 0.08));
         put(sb, "-np-accent-border", rgba(base, 0.55));
+
+        // 默认背景渐变（去掉内置壁纸后的兜底）：颜色必须跟主题走 ——
+        // 浅色：浅灰底 → 强调色混出的浅蓝紫（和之前那版浅色渐变一致）；
+        // 深色：深紫黑底 → 压暗后的强调色（绝不能用亮色 second 铺满，会发白发蓝像白墙）
+        if (mode.isLight()) {
+            put(sb, "-np-bg-grad-1", "#F2F3F6");
+            put(sb, "-np-bg-grad-2", toHex(second));
+        } else {
+            Color deep = Color.web("#0E0B16");
+            put(sb, "-np-bg-grad-1", "#0E0B16");
+            put(sb, "-np-bg-grad-2", toHex(deep.interpolate(base, 0.36)));
+        }
     }
 
     private static String rgba(Color color, double alpha) {

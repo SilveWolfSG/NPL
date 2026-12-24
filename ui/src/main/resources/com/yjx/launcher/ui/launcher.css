@@ -80,9 +80,10 @@
 }
 
 /* ===== 背景层 ===== */
-/* 默认背景：不内置壁纸，用主题色渐变兜底（用户选了自定义背景时由 BackgroundView 铺图） */
+/* 默认背景：不内置壁纸，用「主题 + 强调色」派生的渐变兜底（变量由 LauncherTheme 生成）。
+   浅色 = 浅灰 → 浅蓝紫；深色 = 深紫黑 → 压暗的强调色。用户选了自定义背景时仍由 BackgroundView 铺图。 */
 .background-view {
-    -fx-background-color: linear-gradient(to bottom right, -np-bg, -np-accent-2);
+    -fx-background-color: linear-gradient(to bottom right, -np-bg-grad-1, -np-bg-grad-2);
 }
 
 /* 右侧背景图遮罩：浅色下提亮、深色下压暗，保证叠加的卡片看得清 */
