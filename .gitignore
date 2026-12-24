@@ -37,3 +37,6 @@ ui/src/main/resources/com/yjx/launcher/ui/client-id.properties
 
 # Local dev notes
 MEMORY.md
+
+# Local one-click dev script (hardcoded local paths, not for sharing)
+启动.bat
