@@ -182,7 +182,18 @@ public final class MicrosoftAuth {
         JsonObject mc = postJson(MC_LOGIN_URL, mcReq);
         String mcToken = str(mc, "access_token");
         if (mcToken == null) {
-            throw new IOException("兑换 Minecraft 令牌失败");
+            // 把服务端给的原因带出来（之前只报「兑换失败」，看不到是权限 / 令牌 / 风控）
+            String detail = str(mc, "errorMessage");
+            if (detail == null || detail.isBlank()) {
+                detail = str(mc, "error");
+            }
+            if (detail == null || detail.isBlank()) {
+                detail = mc.toString();
+            }
+            if (detail.length() > 300) {
+                detail = detail.substring(0, 300) + "…";
+            }
+            throw new IOException("兑换 Minecraft 令牌失败：" + detail);
         }
         long expiresIn = mc.has("expires_in") ? mc.get("expires_in").getAsLong() : 86400L;
 
