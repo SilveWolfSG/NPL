@@ -73,6 +73,8 @@ public final class ModDetailDialog {
     private final Map<String, ResourceProject> dependencyProjects = new HashMap<>();
     /** 目标版本已安装的 mod id（判断前置是否已装）。 */
     private Set<String> installedModIds = Set.of();
+    /** 文件列表请求序号：返回 / 跳转前置后，旧项目的迟到回调作废。 */
+    private long versionsSeq;
 
     private boolean closed;
     private double dragX;
@@ -282,11 +284,22 @@ public final class ModDetailDialog {
         if (project == null || closed) {
             return;
         }
+        long seq = ++versionsSeq;
         rowsBox.getChildren().clear();
         downloadButtons.clear();
         dependencyButtons.clear();
         statusLabel.setText("正在获取可用文件…");
-        controller.loadResourceVersions(project, mcVersion, loaders, this::render, this::failed);
+        controller.loadResourceVersions(project, mcVersion, loaders,
+                versions -> {
+                    if (seq == versionsSeq) {
+                        render(versions);
+                    }
+                },
+                error -> {
+                    if (seq == versionsSeq) {
+                        failed(error);
+                    }
+                });
     }
 
     // ===== 数据 =====

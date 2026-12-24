@@ -480,6 +480,12 @@ public final class AccountPane extends VBox implements LaunchController.LaunchUi
             javafx.application.Platform.runLater(() -> {
                 if (image != null) {
                     avatarCache.put(uuid, image);
+                }
+                // 请求在途时账号可能已经切走（切成离线或换号）：迟到的结果不能覆盖当前头像
+                if (!microsoft || !uuid.equals(accountUuid)) {
+                    return;
+                }
+                if (image != null) {
                     showAvatar(image);
                 } else {
                     // 查不到皮肤（离线缓存/接口失败）：用默认皮肤头

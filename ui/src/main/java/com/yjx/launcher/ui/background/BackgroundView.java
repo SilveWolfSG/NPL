@@ -5,6 +5,7 @@ import javafx.scene.image.ImageView;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
 import javafx.scene.shape.Rectangle;
+import javafx.beans.value.ChangeListener;
 
 /**
  * 右侧背景区：按「cover 基准 × 用户缩放」铺图，并让用户框选的焦点恒定居中。
@@ -24,6 +25,8 @@ public final class BackgroundView extends Pane {
 
     private final ImageView imageView = new ImageView();
     private final Region mask = new Region();
+    /** 后台加载的图片尺寸就绪后要重新布局（setImage 时可能还是 0×0）。 */
+    private final ChangeListener<Number> imageSizeListener = (obs, oldValue, newValue) -> requestLayout();
 
     private double focusX = 0.5;
     private double focusY = 0.5;
@@ -63,6 +66,17 @@ public final class BackgroundView extends Pane {
         this.focusX = Math.max(0.0, Math.min(1.0, focusX));
         this.focusY = Math.max(0.0, Math.min(1.0, focusY));
         this.zoom = Math.max(1.0, zoom);
+        Image previous = imageView.getImage();
+        if (previous != image) {
+            if (previous != null) {
+                previous.widthProperty().removeListener(imageSizeListener);
+                previous.heightProperty().removeListener(imageSizeListener);
+            }
+            if (image != null) {
+                image.widthProperty().addListener(imageSizeListener);
+                image.heightProperty().addListener(imageSizeListener);
+            }
+        }
         imageView.setImage(image);
         requestLayout();
     }

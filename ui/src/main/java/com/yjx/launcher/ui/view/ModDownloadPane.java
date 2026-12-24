@@ -349,6 +349,10 @@ public final class ModDownloadPane extends BorderPane {
     public void onHidden() {
         active = false;
         searchSeq.incrementAndGet();
+        // 在途搜索的回调会因 seq 不匹配被丢弃：这里把按钮/加载态复位，否则按钮会一直灰着
+        loading = false;
+        searchButton.setDisable(false);
+        loadMore.setDisable(false);
         closeDetail();
     }
 
@@ -366,6 +370,8 @@ public final class ModDownloadPane extends BorderPane {
         loading = false;
         loadMore.setVisible(false);
         loadMore.setManaged(false);
+        searchButton.setDisable(false);
+        loadMore.setDisable(false);
         statusLabel.setText("");
         setWarning(null);
         showEmpty("正在读取已安装版本…");
@@ -999,6 +1005,9 @@ public final class ModDownloadPane extends BorderPane {
                 return;
             }
             iconUrl = url;
+            // 单元格会被复用：换图标前先清掉上一条目的旧图，避免加载期间显示别人的图标
+            iconView.setImage(null);
+            iconView.setVisible(false);
             try {
                 Image image = new Image(url, true);
                 image.progressProperty().addListener((obs, oldValue, progress) -> {

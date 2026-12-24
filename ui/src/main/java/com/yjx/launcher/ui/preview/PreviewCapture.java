@@ -972,10 +972,28 @@ public final class PreviewCapture {
 
         // 真实微软登录要联网 + client_id，这里只模拟「登录成功后 account.json 落盘」这一步，
         // 之后验证的是 LaunchController.resolveAccount 的读取路径（无缓存，立刻生效）。
+        // 但预览绝不能覆盖或清掉用户的真实登录凭据：本机已有真实账号文件（当前目录或旧版 ~/.ylauncher）
+        // 时完全跳过落盘模拟，只验证界面层热切换；没有真实账号时才落假账号，并在下面「退出登录」时清掉。
+        boolean realAccountPresent;
+        try {
+            realAccountPresent = Files.exists(AccountStore.storePath())
+                    || Files.exists(com.yjx.launcher.AppPaths.legacyDir().resolve("account.json"));
+        } catch (RuntimeException e) {
+            realAccountPresent = true; // 判断不了就按「有真实账号」处理：宁可不写，也不能误伤
+        }
         AccountInfo fake = new AccountInfo("Steve", "00000000000000000000000000000000",
                 "preview-access-token", "msa", "0");
-        AccountStore.save(new AccountStore.StoredAccount("microsoft", fake.username(), fake.uuid(),
-                fake.accessToken(), "preview-refresh-token", "0", System.currentTimeMillis()));
+        if (realAccountPresent) {
+            log("预览：检测到本机已有真实账号文件，跳过假账号落盘（不覆盖真实凭据），只验证界面层热切换");
+        } else {
+            try {
+                AccountStore.save(new AccountStore.StoredAccount("microsoft", fake.username(), fake.uuid(),
+                        fake.accessToken(), "preview-refresh-token", "0", System.currentTimeMillis()));
+            } catch (Exception e) {
+                // 预览里落盘失败不拦流程：下面照常验证界面上的热切换路径
+                log("预览：账号凭据未能加密落盘（" + e.getMessage() + "）");
+            }
+        }
         // 等价于 LoginDialog 登录成功回调里 AppShell 做的那两句
         shell.accountPane().setMicrosoftAccount(fake);
         shell.accountPane().setHint("已登录正版：Steve，下次启动游戏立即使用正版身份");

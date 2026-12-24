@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * 背景图读取与持久化。
@@ -78,6 +79,26 @@ public final class BackgroundStore {
             return isValid(image) ? image : null;
         } catch (RuntimeException e) {
             return null;
+        }
+    }
+
+    /**
+     * 内置默认背景的异步版本：解码在 JavaFX 后台加载线程里做，不占 JavaFX 线程。
+     * 结果（失败为 null）在 JavaFX 线程回调；须在 JavaFX 线程调用。
+     */
+    public static void defaultImageAsync(Consumer<Image> onResult) {
+        if (onResult == null) {
+            return;
+        }
+        try {
+            java.net.URL resource = BackgroundStore.class.getResource(DEFAULT_RESOURCE);
+            if (resource == null) {
+                onResult.accept(null);
+                return;
+            }
+            awaitLoaded(new Image(resource.toExternalForm(), true), onResult);
+        } catch (RuntimeException e) {
+            onResult.accept(null);
         }
     }
 
@@ -148,6 +169,50 @@ public final class BackgroundStore {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * 异步加载本地图片：先做与 {@link #loadFile} 相同的路径/格式校验，解码交给 JavaFX 后台加载线程
+     * （用户壁纸可能是几千万像素的原图，同步解码会卡住 JavaFX 线程）。
+     * 结果（校验或解码失败为 null）保证在 JavaFX 线程回调；须在 JavaFX 线程调用。
+     */
+    public static void loadFileAsync(Path file, Consumer<Image> onResult) {
+        if (onResult == null) {
+            return;
+        }
+        if (file == null || !Files.isRegularFile(file) || !Files.isReadable(file)
+                || !SUPPORTED_EXTENSIONS.contains(extensionOf(file))) {
+            onResult.accept(null);
+            return;
+        }
+        try {
+            awaitLoaded(new Image(file.toUri().toString(), true), onResult);
+        } catch (RuntimeException e) {
+            onResult.accept(null);
+        }
+    }
+
+    /** 等后台加载的 Image 出结果（加载完成或失败），只回调一次。Image 的属性变更在 JavaFX 线程触发。 */
+    private static void awaitLoaded(Image image, Consumer<Image> onResult) {
+        boolean[] done = {false};
+        Runnable check = () -> {
+            if (done[0]) {
+                return;
+            }
+            if (image.isError()) {
+                done[0] = true;
+                onResult.accept(null);
+                return;
+            }
+            if (image.getProgress() >= 1.0 && image.getWidth() > 0 && image.getHeight() > 0) {
+                done[0] = true;
+                onResult.accept(image);
+            }
+        };
+        image.progressProperty().addListener((obs, oldValue, value) -> check.run());
+        image.errorProperty().addListener((obs, oldValue, value) -> check.run());
+        image.widthProperty().addListener((obs, oldValue, value) -> check.run());
+        check.run();
     }
 
     // ===== 内部 =====

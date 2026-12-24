@@ -101,6 +101,8 @@ public final class SkinDialog {
     /** 删除要按两次：第一次变「确认删除」，换个选中就复位。 */
     private boolean deleteArmed;
     private boolean installing;
+    /** 正在后台应用皮肤（写资源包 / options.txt / CustomSkinLoader 配置）：防重复点击。 */
+    private boolean applying;
     private double dragX;
     private double dragY;
 
@@ -518,6 +520,51 @@ public final class SkinDialog {
     // ===== 应用 =====
 
     private void applySkin() {
+        if (applying || installing) {
+            return;
+        }
+        LauncherService.InstalledVersion version = versionBox.getValue();
+        if (version == null) {
+            status("请先选择目标版本", false);
+            return;
+        }
+        SkinInfo skin = selectedSkin;
+        if (skin == null) {
+            status("请先在皮肤库里选一个皮肤（没有就点「导入皮肤…」）", false);
+            return;
+        }
+        SkinApplier applier = applierFor(version);
+        String model = modelKey();
+        String username = controller.username();
+        applying = true;
+        refreshControls();
+        status("正在应用皮肤…", true);
+        // 写 zip / options.txt / 复制皮肤文件都是磁盘 IO，放后台线程；结果回 FX 线程显示
+        Thread worker = new Thread(() -> {
+            try {
+                SkinResult result = applier.apply(skin.file(), model, username);
+                Platform.runLater(() -> {
+                    applying = false;
+                    status(result.message(), result.ok());
+                    // 刚写入后路径提示要跟着变（CSL 检测结果可能变）
+                    refreshRoute();
+                    refreshControls();
+                });
+            } catch (Throwable t) {
+                String message = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                Platform.runLater(() -> {
+                    applying = false;
+                    status("应用失败：" + message, false);
+                    refreshControls();
+                });
+            }
+        }, "npl-skin-apply");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** 同步应用（仅预览脚本的 {@link #applyNow()} 用，保持「点完立刻返回提示」的语义）。 */
+    private void applySkinSync() {
         LauncherService.InstalledVersion version = versionBox.getValue();
         if (version == null) {
             status("请先选择目标版本", false);
@@ -530,7 +577,6 @@ public final class SkinDialog {
         SkinApplier applier = applierFor(version);
         SkinResult result = applier.apply(selectedSkin.file(), modelKey(), controller.username());
         status(result.message(), result.ok());
-        // 刚装完 / 刚写入后，路径提示要跟着变（例如「将写入」→「已…」不变，但 CSL 检测结果可能变）
         refreshRoute();
         refreshControls();
     }
@@ -538,7 +584,7 @@ public final class SkinDialog {
     // ===== 自动安装 CustomSkinLoader =====
 
     private void installCustomSkinLoader() {
-        if (installing) {
+        if (installing || applying) {
             return;
         }
         LauncherService.InstalledVersion version = versionBox.getValue();
@@ -629,11 +675,12 @@ public final class SkinDialog {
     private void refreshControls() {
         boolean hasVersion = versionBox.getValue() != null;
         boolean hasSkin = selectedSkin != null;
-        applyButton.setDisable(!hasVersion || !hasSkin || installing);
-        importButton.setDisable(installing);
-        deleteButton.setDisable(!hasSkin || installing);
-        installCslButton.setDisable(installing);
-        modelBox.setDisable(!hasSkin || installing
+        boolean busy = installing || applying;
+        applyButton.setDisable(!hasVersion || !hasSkin || busy);
+        importButton.setDisable(busy);
+        deleteButton.setDisable(!hasSkin || busy);
+        installCslButton.setDisable(busy);
+        modelBox.setDisable(!hasSkin || busy
                 || (selectedSkin != null && selectedSkin.legacy()));
         if (installing) {
             installCslButton.setText("正在安装…");
@@ -723,7 +770,7 @@ public final class SkinDialog {
 
     /** 预览脚本点「应用」：返回这次显示给用户的提示。 */
     public String applyNow() {
-        applySkin();
+        applySkinSync();
         return statusText();
     }
 

@@ -2,6 +2,7 @@ package com.yjx.launcher.ui;
 
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.AccountStore;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.auth.OfflineAccountHistory;
@@ -456,13 +457,18 @@ public final class AppShell extends StackPane {
         if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
             return;
         }
-        try {
-            if (java.awt.Desktop.isDesktopSupported()) {
-                java.awt.Desktop.getDesktop().browse(java.net.URI.create(url));
+        // 调默认浏览器可能等 Shell 关联 / 安全软件扫描数百毫秒甚至更久，不能占 JavaFX 线程
+        Thread opener = new Thread(() -> {
+            try {
+                if (java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop.getDesktop().browse(java.net.URI.create(url));
+                }
+            } catch (Exception ignored) {
+                // 打不开浏览器不影响启动器
             }
-        } catch (Exception ignored) {
-            // 打不开浏览器不影响启动器
-        }
+        }, "npl-open-url");
+        opener.setDaemon(true);
+        opener.start();
     }
 
     // ===== 启动流程 =====
@@ -586,6 +592,15 @@ public final class AppShell extends StackPane {
      */
     private void updateModFromVersionSettings(com.yjx.launcher.mod.ModScanner.ModInfo info) {
         if (selected == null) {
+            // 行内「更新」按钮点击时已经切成「更新中…」：没选中版本也要刷新列表把按钮恢复
+            versionSettings.refreshMods();
+            return;
+        }
+        // 防重复：上一次更新 / 安装 / 启动还在进行时，再起一条线程会并发写 mods 目录、
+        // 互相覆盖下载抽屉进度，先拒绝并恢复那一行的按钮
+        if (busyAll.get() || launchBar.isBusy() || controller.isBusy()) {
+            account.setHint("正在更新其他 Mod 或执行其他任务，稍候再试");
+            versionSettings.refreshMods();
             return;
         }
         String versionId = selected.id();
@@ -1252,20 +1267,32 @@ public final class AppShell extends StackPane {
 
     // ===== 微软正版登录 =====
 
-    /** 启动器启动时读本地账号：有正版就显示正版身份（不联网，续期留到真正启动游戏时）。 */
-    private void restoreSavedAccount(AccountInfo saved) {
+    /**
+     * 启动器启动时读本地账号：有正版就显示正版身份（不联网，续期留到真正启动游戏时）。
+     *
+     * <p>加载失败（解密失败 / 文件损坏 / 读不出来）不能悄悄当成离线：左栏要明确提示原因。
+     * 旧版明文凭据未能加密迁移时账号照常显示，但同样把告警带给用户。没登录过（MISSING）不提示。</p>
+     */
+    private void restoreSavedAccount(AccountStore.LoadResult result) {
+        AccountInfo saved = result == null ? null : AccountStore.toAccountInfo(result.account());
+        String problem = result == null ? null : result.message();
         if (saved == null || !saved.isMicrosoft()) {
             account.setOfflineUser(controller.username());
+            if (result != null && result.status() != AccountStore.LoadStatus.MISSING && problem != null) {
+                account.setHint("已保存的正版账号读取失败：" + problem + "；当前为离线身份");
+            }
             return;
         }
         if (LauncherConfig.preferOffline()) {
             // 正版账号已保存，但用户上次切到了离线身份 —— 保留令牌，左栏显示离线
             account.setOfflineUser(controller.username());
-            account.setHint("正版账号已保存（" + saved.username() + "），当前为离线身份，点「正版」可切回");
+            account.setHint("正版账号已保存（" + saved.username() + "），当前为离线身份，点「正版」可切回"
+                    + (problem == null ? "" : "；注意：" + problem));
             return;
         }
         account.setMicrosoftAccount(saved);
-        account.setHint("已登录正版：" + saved.username());
+        account.setHint("已登录正版：" + saved.username()
+                + (problem == null ? "" : "（注意：" + problem + "）"));
     }
 
     /** 切到离线身份：保留正版令牌，下次启动游戏立即用离线身份。 */
@@ -1622,7 +1649,10 @@ public final class AppShell extends StackPane {
                 return CrashAnalyzer.saveFullLog(controller.gameDirOf(versionId), analysis,
                         versionId, System.getProperty("java.version"), controller.memoryMb());
             } catch (IOException e) {
-                return null;
+                // 把真实原因带给弹窗（以前返回 null，界面只能显示「保存失败：未知原因」）
+                String reason = e.getMessage() == null || e.getMessage().isBlank()
+                        ? e.toString() : e.getMessage();
+                throw new java.io.UncheckedIOException(reason, e);
             }
         });
         dialog.show();

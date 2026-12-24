@@ -69,6 +69,11 @@ public final class SettingsOverlay extends StackPane {
     private final VBox gameDirHistoryList = new VBox(4);
     /** 微软登录 client_id（留空 = 内置公共 ID）。 */
     private final TextField clientIdField = new TextField();
+    /** client_id 输入防抖：每次按键都写配置会做 fsync 原子写，放 JavaFX 线程上会让输入卡顿。 */
+    private final javafx.animation.PauseTransition clientIdSaveDelay =
+            new javafx.animation.PauseTransition(javafx.util.Duration.millis(300));
+    private String committedClientId = "";
+    private boolean syncingClientId;
     private final TextField memoryField = new TextField();
     private final Label memorySummary = new Label();
     private final Label memoryHint = new Label("单位 MB（-Xmx），下次启动游戏生效");
@@ -519,8 +524,17 @@ public final class SettingsOverlay extends StackPane {
         clientIdField.getStyleClass().add("settings-field");
         clientIdField.setPromptText("填写 Azure 应用的 client_id（免费注册，不用绑卡）");
         clientIdField.setMaxWidth(Double.MAX_VALUE);
-        clientIdField.textProperty().addListener((obs, old, value) ->
-                onMicrosoftClientIdChanged.accept(value == null ? "" : value.strip()));
+        clientIdSaveDelay.setOnFinished(e -> flushClientId());
+        clientIdField.textProperty().addListener((obs, old, value) -> {
+            if (!syncingClientId) {
+                clientIdSaveDelay.playFromStart();
+            }
+        });
+        clientIdField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                flushClientId();
+            }
+        });
         Label hint = new Label("注册步骤：portal.azure.com → 应用注册 → 新建注册 → "
                 + "受支持的账户类型选「个人 Microsoft 账户」→ 添加平台「移动和桌面应用程序」→ "
                 + "复制「应用程序(客户端) ID」填进来。之后点左栏「正版登录」走设备码流程。");
@@ -649,7 +663,26 @@ public final class SettingsOverlay extends StackPane {
 
     /** 回填 client_id（打开设置时）。 */
     public void setMicrosoftClientId(String id) {
-        clientIdField.setText(id == null ? "" : id);
+        clientIdSaveDelay.stop();
+        syncingClientId = true;
+        try {
+            clientIdField.setText(id == null ? "" : id);
+        } finally {
+            syncingClientId = false;
+        }
+        // 回填的是已经落盘（或内置默认）的值，不需要再触发一次保存
+        committedClientId = clientIdField.getText() == null ? "" : clientIdField.getText().strip();
+    }
+
+    /** 把防抖中的 client_id 立即提交（失焦 / 收起设置面板时调用，避免最后一次输入丢失）。 */
+    private void flushClientId() {
+        clientIdSaveDelay.stop();
+        String current = clientIdField.getText() == null ? "" : clientIdField.getText().strip();
+        if (current.equals(committedClientId)) {
+            return;
+        }
+        committedClientId = current;
+        onMicrosoftClientIdChanged.accept(current);
     }
 
     /** client_id 变化回调（AppShell 存配置）。 */
@@ -964,6 +997,7 @@ public final class SettingsOverlay extends StackPane {
 
     public void close() {
         // 文本类控件没有实时改值的事件，收起前统一提交一次
+        flushClientId();
         emitSettings();
         emitDownloadSources();
         if (getScene() != null) {

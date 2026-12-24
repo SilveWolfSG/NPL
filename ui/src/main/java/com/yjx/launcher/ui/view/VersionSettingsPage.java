@@ -127,6 +127,12 @@ public final class VersionSettingsPage extends VBox {
             });
     private List<ModScanner.ModInfo> currentMods = List.of();
     private boolean updatableOnly;
+    /** mods 扫描序号：刷新/切页/切版本后，旧扫描线程的回调作废（只在 FX 线程读写）。 */
+    private long modsScanSeq;
+    /** 正在后台执行的文件类操作保护位（只在 FX 线程读写）：避免重复点击重复执行。 */
+    private boolean installingMod;
+    private boolean iconBusy;
+    private final java.util.Set<String> deletingIds = new java.util.HashSet<>();
 
     private Runnable onBack = () -> {
     };
@@ -156,9 +162,14 @@ public final class VersionSettingsPage extends VBox {
     private LauncherService.InstalledVersion version;
     private Path versionDir;
     private boolean syncingOptions;
+    /** 文本类启动参数的保存防抖：逐键 fsync 写盘会卡输入，停顿后再落盘；失焦/切页/切版本立即刷盘。 */
+    private final javafx.animation.PauseTransition optionsSaveDelay =
+            new javafx.animation.PauseTransition(javafx.util.Duration.millis(300));
+    private boolean optionsSavePending;
 
     public VersionSettingsPage(LaunchController controller) {
         this.controller = controller;
+        optionsSaveDelay.setOnFinished(e -> flushOptionsSave());
         getStyleClass().add("version-settings-page");
 
         backButton.getStyleClass().add("back-button");
@@ -334,7 +345,7 @@ public final class VersionSettingsPage extends VBox {
 
     /** 修改版本图标：选一张图片复制成 versions/<id>/icon.png。 */
     private void startEditIcon() {
-        if (versionDir == null) {
+        if (versionDir == null || iconBusy) {
             return;
         }
         javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
@@ -345,14 +356,29 @@ public final class VersionSettingsPage extends VBox {
         if (file == null) {
             return;
         }
-        try {
-            Files.copy(file.toPath(), versionDir.resolve("icon.png"),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            refreshVersionIcon();
-            versionActionHint.setText("图标已更新");
-        } catch (Exception e) {
-            versionActionHint.setText("设置图标失败：" + e.getMessage());
-        }
+        Path source = file.toPath();
+        Path target = versionDir.resolve("icon.png");
+        iconBusy = true;
+        versionActionHint.setText("正在更新图标…");
+        // 大图复制是磁盘 IO，放后台线程；完成后回 FX 线程刷新图标与提示
+        Thread worker = new Thread(() -> {
+            try {
+                Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                javafx.application.Platform.runLater(() -> {
+                    iconBusy = false;
+                    refreshVersionIcon();
+                    versionActionHint.setText("图标已更新");
+                });
+            } catch (Exception e) {
+                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                javafx.application.Platform.runLater(() -> {
+                    iconBusy = false;
+                    versionActionHint.setText("设置图标失败：" + message);
+                });
+            }
+        }, "npl-copy-version-icon");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     /** Mod 图标（jar 内 icon 字节 → Image）；没有返回 null。 */
@@ -470,6 +496,9 @@ public final class VersionSettingsPage extends VBox {
 
     /** 从文件安装 Mod：选一个 .jar 复制进 mods 目录。 */
     private void installModFromFile() {
+        if (installingMod) {
+            return;
+        }
         Path mods = modsDir();
         if (mods == null) {
             return;
@@ -482,14 +511,29 @@ public final class VersionSettingsPage extends VBox {
         if (file == null) {
             return;
         }
-        try {
-            Files.createDirectories(mods);
-            Files.copy(file.toPath(), mods.resolve(file.getName()),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            refreshMods();
-        } catch (Exception e) {
-            modsHint.setText("安装失败：" + e.getMessage());
-        }
+        Path source = file.toPath();
+        Path target = mods.resolve(file.getName());
+        installingMod = true;
+        modsHint.setText("正在复制 " + file.getName() + " …");
+        // jar 可能有几十上百 MB：复制放后台线程，完成后再回 FX 线程重扫列表
+        Thread worker = new Thread(() -> {
+            try {
+                Files.createDirectories(mods);
+                Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                javafx.application.Platform.runLater(() -> {
+                    installingMod = false;
+                    refreshMods();
+                });
+            } catch (Exception e) {
+                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                javafx.application.Platform.runLater(() -> {
+                    installingMod = false;
+                    modsHint.setText("安装失败：" + message);
+                });
+            }
+        }, "npl-install-mod-file");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     // ===== 版本管理：重命名 / 删除 =====
@@ -572,14 +616,31 @@ public final class VersionSettingsPage extends VBox {
         if (id == null || id.isBlank()) {
             return;
         }
-        Path dir = controller.gameDir().resolve("versions").resolve(id);
-        try {
-            deleteRecursively(dir);
-            versionActionHint.setText("已删除版本「" + id + "」，点「‹ 返回」回到主界面。");
-            onVersionDeleted.accept(id);
-        } catch (Exception e) {
-            versionActionHint.setText("删除失败：" + e.getMessage());
+        if (!deletingIds.add(id)) {
+            versionActionHint.setText("正在删除版本「" + id + "」，请稍候…");
+            return;
         }
+        Path dir = controller.gameDir().resolve("versions").resolve(id);
+        versionActionHint.setText("正在删除版本「" + id + "」…");
+        // 版本目录里可能有几千个存档/Mod 文件：递归删除放后台线程，不能占 JavaFX 线程
+        Thread worker = new Thread(() -> {
+            try {
+                deleteRecursively(dir);
+                javafx.application.Platform.runLater(() -> {
+                    deletingIds.remove(id);
+                    versionActionHint.setText("已删除版本「" + id + "」，点「‹ 返回」回到主界面。");
+                    onVersionDeleted.accept(id);
+                });
+            } catch (Exception e) {
+                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                javafx.application.Platform.runLater(() -> {
+                    deletingIds.remove(id);
+                    versionActionHint.setText("删除失败：" + message);
+                });
+            }
+        }, "npl-delete-version");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private void doDelete() {
@@ -633,6 +694,8 @@ public final class VersionSettingsPage extends VBox {
             if (syncingOptions) {
                 return;
             }
+            optionsSaveDelay.stop();
+            optionsSavePending = false;
             setOptionsEnabled(overrideCheck.isSelected());
             if (overrideCheck.isSelected()) {
                 // 以当前控件值（含全局继承值）为起点落一份完整快照
@@ -665,8 +728,14 @@ public final class VersionSettingsPage extends VBox {
         ramAuto.setToggleGroup(ramGroup);
         ramCustom.setToggleGroup(ramGroup);
         ramCustom.setSelected(true);
-        ramAuto.setOnAction(e -> refreshMemoryHint());
-        ramCustom.setOnAction(e -> refreshMemoryHint());
+        ramAuto.setOnAction(e -> {
+            refreshMemoryHint();
+            saveIfOverridden();
+        });
+        ramCustom.setOnAction(e -> {
+            refreshMemoryHint();
+            saveIfOverridden();
+        });
         HBox ramRow = new HBox(14, ramAuto, ramCustom);
         ramRow.setAlignment(Pos.CENTER_LEFT);
 
@@ -674,7 +743,12 @@ public final class VersionSettingsPage extends VBox {
         memoryField.setPrefWidth(110);
         memoryField.textProperty().addListener((obs, oldValue, value) -> {
             refreshMemoryHint();
-            saveIfOverridden();
+            scheduleOptionsSave();
+        });
+        memoryField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                flushOptionsSave();
+            }
         });
         memoryHint.getStyleClass().add("settings-hint");
         memoryHint.setWrapText(true);
@@ -696,14 +770,24 @@ public final class VersionSettingsPage extends VBox {
         jvmArgsArea.setPrefRowCount(4);
         jvmArgsArea.setWrapText(true);
         jvmArgsArea.setPrefWidth(430);
-        jvmArgsArea.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
+        jvmArgsArea.textProperty().addListener((obs, oldValue, value) -> scheduleOptionsSave());
+        jvmArgsArea.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                flushOptionsSave();
+            }
+        });
         VBox jvmCard = card("JVM 参数", jvmArgsArea,
                 hint("默认留空。填你针对这个整合包 / 设备调过的参数，注入在 -Xmx 之后。"));
 
         gameArgsField.getStyleClass().add("settings-field");
         gameArgsField.setPrefWidth(430);
         gameArgsField.setPromptText("例如 --demo，或 ${game_directory}");
-        gameArgsField.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
+        gameArgsField.textProperty().addListener((obs, oldValue, value) -> scheduleOptionsSave());
+        gameArgsField.focusedProperty().addListener((obs, was, focused) -> {
+            if (!focused) {
+                flushOptionsSave();
+            }
+        });
         VBox gameArgsCard = card("游戏参数", gameArgsField,
                 hint("追加到游戏参数末尾，支持 ${game_directory} 等变量。"));
 
@@ -718,8 +802,15 @@ public final class VersionSettingsPage extends VBox {
         windowWidthField.setPrefWidth(80);
         windowHeightField.getStyleClass().add("settings-field");
         windowHeightField.setPrefWidth(80);
-        windowWidthField.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
-        windowHeightField.textProperty().addListener((obs, oldValue, value) -> saveIfOverridden());
+        windowWidthField.textProperty().addListener((obs, oldValue, value) -> scheduleOptionsSave());
+        windowHeightField.textProperty().addListener((obs, oldValue, value) -> scheduleOptionsSave());
+        javafx.beans.value.ChangeListener<Boolean> windowSizeBlur = (obs, was, focused) -> {
+            if (!focused) {
+                flushOptionsSave();
+            }
+        };
+        windowWidthField.focusedProperty().addListener(windowSizeBlur);
+        windowHeightField.focusedProperty().addListener(windowSizeBlur);
         HBox windowSizeRow = new HBox(8, windowTypeBox, new Label("宽"), windowWidthField,
                 new Label("高"), windowHeightField);
         windowSizeRow.setAlignment(Pos.CENTER_LEFT);
@@ -802,13 +893,27 @@ public final class VersionSettingsPage extends VBox {
     public void refreshMods() {
         // 缓存命中时（同一会话重复打开）秒开；目录 mtime/文件数变化才重扫
         Path dir = modsDir();
+        String targetId = version == null ? null : version.id();
+        long seq = ++modsScanSeq;
         modsHint.setText("正在扫描 mods 目录…");
         modRows.getChildren().clear();
         Thread thread = new Thread(() -> {
             List<ModScanner.ModInfo> scanned = ModScanner.scanCached(dir);
+            // 图标解码也在后台线程做完（整合包几百个 Mod，Logos 有的几百像素，逐张在 FX 线程解码会卡顿）
+            java.util.Map<java.nio.file.Path, javafx.scene.image.Image> icons = new java.util.HashMap<>();
+            if (scanned != null) {
+                for (ModScanner.ModInfo info : scanned) {
+                    javafx.scene.image.Image icon = modIcon(info);
+                    if (icon != null) {
+                        icons.put(info.path(), icon);
+                    }
+                }
+            }
             javafx.application.Platform.runLater(() -> {
-                if (version != null) {
-                    renderMods(scanned);
+                // 只有「最后一次扫描」且仍是同一个版本时才渲染；旧版本/旧扫描的结果直接丢弃
+                if (seq == modsScanSeq && version != null && targetId != null
+                        && targetId.equals(version.id())) {
+                    renderMods(scanned, icons);
                 }
             });
         }, "npl-scan-mods");
@@ -816,7 +921,8 @@ public final class VersionSettingsPage extends VBox {
         thread.start();
     }
 
-    private void renderMods(List<ModScanner.ModInfo> mods) {
+    private void renderMods(List<ModScanner.ModInfo> mods,
+                            java.util.Map<java.nio.file.Path, javafx.scene.image.Image> icons) {
         currentMods = mods == null ? List.of() : mods;
         modRows.getChildren().clear();
         modRowNodes.clear();
@@ -830,7 +936,7 @@ public final class VersionSettingsPage extends VBox {
             return;
         }
         for (ModScanner.ModInfo info : currentMods) {
-            HBox row = buildModRow(info);
+            HBox row = buildModRow(info, icons == null ? null : icons.get(info.path()));
             modRowNodes.put(modCacheKey(info), row);
             modRows.getChildren().add(row);
         }
@@ -841,12 +947,11 @@ public final class VersionSettingsPage extends VBox {
         }
     }
 
-    private HBox buildModRow(ModScanner.ModInfo info) {
+    private HBox buildModRow(ModScanner.ModInfo info, javafx.scene.image.Image iconImage) {
         javafx.scene.image.ImageView iconView = new javafx.scene.image.ImageView();
         iconView.setFitWidth(36);
         iconView.setFitHeight(36);
         iconView.setPreserveRatio(true);
-        javafx.scene.image.Image iconImage = modIcon(info);
         if (iconImage != null) {
             iconView.setImage(iconImage);
         }
@@ -1160,6 +1265,8 @@ public final class VersionSettingsPage extends VBox {
         if (version == null) {
             return;
         }
+        // 进入本页前若还有防抖中的文本改动，先落盘再读，避免刚输入的内容被旧快照盖掉
+        flushOptionsSave();
         String id = version.id();
         syncingOptions = true;
         try {
@@ -1217,7 +1324,27 @@ public final class VersionSettingsPage extends VBox {
     }
 
     /** 控件被改动：只有启用了「独立设置」才落盘。 */
+    private void scheduleOptionsSave() {
+        if (syncingOptions || version == null || !overrideCheck.isSelected()) {
+            return;
+        }
+        optionsSavePending = true;
+        optionsSaveDelay.playFromStart();
+    }
+
+    /** 立即提交防抖中的文本改动（失焦 / 切页 / 切版本时调用）。 */
+    private void flushOptionsSave() {
+        optionsSaveDelay.stop();
+        if (!optionsSavePending) {
+            return;
+        }
+        optionsSavePending = false;
+        saveIfOverridden();
+    }
+
     private void saveIfOverridden() {
+        optionsSaveDelay.stop();
+        optionsSavePending = false;
         if (syncingOptions || version == null || !overrideCheck.isSelected()) {
             return;
         }
@@ -1408,6 +1535,8 @@ public final class VersionSettingsPage extends VBox {
         if (target == null) {
             return;
         }
+        // 切版本前先把上一版本还在防抖等待的文本改动落盘，避免写错版本或丢失
+        flushOptionsSave();
         this.version = target;
         title.setText("版本设置 - " + target.displayName());
 

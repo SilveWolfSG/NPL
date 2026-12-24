@@ -3,6 +3,7 @@ package com.yjx.launcher.ui;
 import com.yjx.launcher.LauncherService;
 import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.AccountStore;
+import com.yjx.launcher.auth.AccountStoreException;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.install.Installer;
@@ -215,22 +216,25 @@ public final class LaunchController implements AutoCloseable {
      * （refresh_token 换新 access token 并写回 AccountStore），过期令牌不会直接拿去用。
      *
      * <p>披风接口和启动游戏走同一套续期，隔天打开启动器直接点披风也不会 401。</p>
+     *
+     * <p>直接用 {@code ensureMicrosoftAccount} 返回的账号（单飞锁内读盘 / 刷新 / 写回是原子的），
+     * 不再自己二次读盘，避免读到别人刚轮换后的另一份令牌。令牌还新鲜时 ensure 不会用到
+     * client_id，所以没配 client_id 也不该拦住披风；真需要续期时缺少 client_id 会由
+     * MicrosoftAuth 抛出带原因的可读异常。</p>
      */
     private String freshMinecraftToken() throws Exception {
         LauncherService current = service;
         if (current == null) {
             throw new IllegalStateException("启动器还没准备好");
         }
-        String currentClientId = clientId();
-        if (currentClientId == null || currentClientId.isBlank()) {
-            throw new IllegalStateException("没有配置 client_id，无法刷新正版令牌");
-        }
-        current.ensureMicrosoftAccount(currentClientId);
-        AccountStore.StoredAccount stored = AccountStore.load();
-        if (stored == null || stored.accessToken() == null || stored.accessToken().isBlank()) {
+        AccountInfo fresh = current.ensureMicrosoftAccount(clientId());
+        if (fresh == null || !fresh.isMicrosoft()) {
             throw new IllegalStateException("还没有登录正版账号");
         }
-        return stored.accessToken();
+        if (fresh.accessToken() == null || fresh.accessToken().isBlank()) {
+            throw new IllegalStateException("正版令牌不可用，请重新登录");
+        }
+        return fresh.accessToken();
     }
 
     /** 列出正版账号拥有的披风（同步阻塞，调用方放后台线程）。 */
@@ -1038,7 +1042,8 @@ public final class LaunchController implements AutoCloseable {
      * <ul>
      *   <li>没登录正版 → 离线身份（离线可用性不退化）；</li>
      *   <li>已登录正版 → 先 ensureMicrosoftAccount 续期（可能发网络请求）；</li>
-     *   <li>续期失败 / 没配 client_id → 左栏提示一句，再用离线身份启动，不阻断玩家。</li>
+     *   <li>续期失败（授权失效 / 网络 / 配置 / 凭据保存失败）→ 左栏按原因提示一句，
+     *       再用离线身份启动，不阻断玩家；不会把网络问题误报成「令牌失效请重新登录」。</li>
      * </ul>
      *
      * <p>热切换：这里每次都重新 {@code svc.savedAccount()} 读本地账号文件（AccountStore
@@ -1050,32 +1055,61 @@ public final class LaunchController implements AutoCloseable {
         if (preferOffline) {
             return AccountInfo.offline(username);
         }
-        AccountInfo saved = null;
+        AccountStore.LoadResult loaded;
         try {
-            saved = svc.savedAccount();
-        } catch (Throwable ignored) {
-            // 读不到就当没登录
+            loaded = svc.loadSavedAccount();
+        } catch (Throwable t) {
+            loaded = new AccountStore.LoadResult(AccountStore.LoadStatus.READ_FAILED, null,
+                    "读取账号文件失败：" + describe(t));
         }
-        if (saved == null || !saved.isMicrosoft()) {
+        AccountStore.StoredAccount stored = loaded == null ? null : loaded.account();
+        if (stored == null) {
+            // 没保存过账号是正常情况；文件损坏 / 解密失败 / 读不出来必须告诉用户，
+            // 不能悄悄当成「没登录」
+            if (loaded != null && loaded.status() != AccountStore.LoadStatus.MISSING
+                    && loaded.message() != null) {
+                notice(onNotice, gen, "已保存的正版账号读取失败：" + loaded.message()
+                        + "（本次按离线身份启动）");
+            }
             return AccountInfo.offline(username);
         }
-        String clientId = clientId();
-        if (clientId == null || clientId.isBlank()) {
-            fxIf(gen, () -> ui.showIndeterminate("未配置 client_id，按离线身份启动…"));
-            notice(onNotice, gen, "正版登录缺少 client_id，本次按离线身份启动");
+        if (loaded.message() != null) {
+            // 旧版明文凭据未能迁移到加密存储等告警：账号照常可用，但原因要让人看见
+            notice(onNotice, gen, loaded.message() + "（本次仍使用已保存的账号）");
+        }
+        AccountInfo saved = AccountStore.toAccountInfo(stored);
+        if (saved == null || !saved.isMicrosoft()) {
             return AccountInfo.offline(username);
         }
         fxIf(gen, () -> ui.showIndeterminate("正在校验正版登录状态…"));
         try {
-            AccountInfo fresh = svc.ensureMicrosoftAccount(clientId);
+            // 令牌还新鲜时 ensure 直接返回本地账号，不需要 client_id；只在真要续期时才用到它
+            AccountInfo fresh = svc.ensureMicrosoftAccount(clientId());
             if (fresh != null && fresh.isMicrosoft()) {
                 return fresh;
             }
+            notice(onNotice, gen, "正版登录已失效，请重新登录（本次按离线身份启动）");
+        } catch (MicrosoftAuth.AuthException e) {
+            switch (e.kind()) {
+                case REAUTH_REQUIRED -> {
+                    String code = e.errorCode() == null || e.errorCode().isBlank()
+                            ? "授权失效" : e.errorCode();
+                    notice(onNotice, gen, "正版登录已过期或被撤销（" + code
+                            + "），请重新登录（本次按离线身份启动）");
+                }
+                case CLIENT_CONFIG -> notice(onNotice, gen, "正版登录续期需要有效的 client_id："
+                        + e.getMessage() + "（本次按离线身份启动）");
+                case TRANSIENT -> notice(onNotice, gen, "暂时无法续期正版登录："
+                        + e.getMessage() + "（本次按离线身份启动，稍后启动会自动重试）");
+                default -> notice(onNotice, gen, "正版登录续期失败：" + e.getMessage()
+                        + "（本次按离线身份启动）");
+            }
+        } catch (AccountStoreException e) {
+            notice(onNotice, gen, "正版账号凭据保存 / 读取失败：" + e.getMessage()
+                    + "（本次按离线身份启动）");
         } catch (Throwable t) {
-            notice(onNotice, gen, "正版令牌已失效，请重新登录（本次按离线身份启动）");
-            return AccountInfo.offline(username);
+            notice(onNotice, gen, "正版登录续期失败：" + describe(t) + "（本次按离线身份启动）");
         }
-        notice(onNotice, gen, "正版令牌已失效，请重新登录（本次按离线身份启动）");
         return AccountInfo.offline(username);
     }
 
@@ -1449,19 +1483,25 @@ public final class LaunchController implements AutoCloseable {
         return value.strip();
     }
 
-    /** 后台读本地保存的账号，结果回到 JavaFX 线程（启动时显示正版身份）。 */
-    public void loadSavedAccount(Consumer<AccountInfo> onLoaded) {
+    /**
+     * 后台读本地保存的账号（含加载 / 迁移失败原因），结果回到 JavaFX 线程（启动时显示正版身份）。
+     * 没有账号时 status 是 MISSING（不是错误）；解密失败 / 文件损坏会带中文原因，界面必须提示。
+     */
+    public void loadSavedAccount(Consumer<AccountStore.LoadResult> onLoaded) {
         long gen = generation.get();
         LauncherService svc = service;
         worker.execute(() -> {
-            AccountInfo account = null;
+            AccountStore.LoadResult result;
             try {
-                account = svc.savedAccount();
-            } catch (Throwable ignored) {
-                // 读不到按未登录处理
+                result = svc == null ? AccountStore.load() : svc.loadSavedAccount();
+            } catch (Throwable t) {
+                result = new AccountStore.LoadResult(AccountStore.LoadStatus.READ_FAILED, null,
+                        "读取账号文件失败：" + describe(t));
             }
-            AccountInfo result = account;
-            fxIf(gen, () -> onLoaded.accept(result));
+            AccountStore.LoadResult loaded = result == null
+                    ? new AccountStore.LoadResult(AccountStore.LoadStatus.MISSING, null, null)
+                    : result;
+            fxIf(gen, () -> onLoaded.accept(loaded));
         });
     }
 
