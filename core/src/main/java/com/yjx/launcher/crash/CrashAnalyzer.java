@@ -126,8 +126,13 @@ public final class CrashAnalyzer {
                 .append(analysis.rawLog().isBlank() ? "（没有找到崩溃报告或日志）" : analysis.rawLog())
                 .append("\n\n")
                 .append("【Mod 列表】\n").append(listMods(gameDir)).append('\n');
-        Path out = gameDir.resolve("NPL-崩溃日志-" + LocalDateTime.now().format(
-                DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".txt");
+        Files.createDirectories(gameDir);
+        // 文件名精确到毫秒；同一毫秒内重复保存（或系统时钟被回拨）时再加序号，避免互相覆盖
+        String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"));
+        Path out = gameDir.resolve("NPL-崩溃日志-" + stamp + ".txt");
+        for (int i = 2; Files.exists(out); i++) {
+            out = gameDir.resolve("NPL-崩溃日志-" + stamp + "-" + i + ".txt");
+        }
         Files.writeString(out, text.toString(), StandardCharsets.UTF_8);
         return out;
     }
@@ -212,6 +217,7 @@ public final class CrashAnalyzer {
         List<String> names = new ArrayList<>();
         try (Stream<Path> files = Files.list(mods)) {
             files.filter(Files::isRegularFile)
+                    .filter(CrashAnalyzer::isModFileName)
                     .map(p -> p.getFileName().toString())
                     .sorted()
                     .forEach(names::add);
@@ -219,5 +225,11 @@ public final class CrashAnalyzer {
             return "（读取 mods 目录失败）";
         }
         return names.isEmpty() ? "（mods 目录为空）" : String.join("\n", names);
+    }
+
+    /** mods 目录里只有 jar（含被启动器禁用的 .jar.disabled）才算 Mod；说明文本、缩略图缓存等不计入。 */
+    private static boolean isModFileName(Path file) {
+        String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".jar") || name.endsWith(".jar.disabled");
     }
 }

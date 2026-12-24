@@ -48,13 +48,10 @@ public final class JavaRuntimeResolver {
 
     /** 选择一个 majorVersion >= required 的最小运行时；required<=0 表示用当前 JVM。 */
     public static JavaRuntime select(int requiredMajor) {
-        List<JavaRuntime> all = scan();
-        if (all.isEmpty()) {
-            return null;
-        }
         if (requiredMajor <= 0) {
-            return findCurrent(all);
+            return findCurrent(scan());
         }
+        List<JavaRuntime> all = scan();
         return all.stream()
                 .filter(r -> r.majorVersion() >= requiredMajor)
                 .min(Comparator.comparingInt(JavaRuntime::majorVersion))
@@ -68,7 +65,10 @@ public final class JavaRuntimeResolver {
                 return r;
             }
         }
-        return all.get(0);
+        // 当前 JVM 不在扫描结果里（例如 release 文件缺失且 -version 探测失败），
+        // 也要返回正在跑的这个 JVM。以前返回 all.get(0) 是最老的那个运行时，
+        // 可能拿 Java 8 去跑要求 Java 17 的东西。
+        return new JavaRuntime(current, Runtime.version().feature(), "当前 JVM");
     }
 
     public static Path currentJvmExecutable() {
@@ -84,19 +84,23 @@ public final class JavaRuntimeResolver {
 
         String custom = System.getProperty("ylauncher.javaDirs", "");
         for (String s : custom.split(",")) {
-            if (!s.isBlank()) {
-                roots.add(Path.of(s.trim()));
+            Path p = safePath(s);
+            if (p != null) {
+                roots.add(p);
             }
         }
-        String javaHome = System.getenv("JAVA_HOME");
-        if (javaHome != null && !javaHome.isBlank()) {
-            roots.add(Path.of(javaHome));
+        Path javaHome = safePath(System.getenv("JAVA_HOME"));
+        if (javaHome != null) {
+            roots.add(javaHome);
         }
-        roots.add(Path.of(System.getProperty("java.home")));
+        Path currentHome = safePath(System.getProperty("java.home"));
+        if (currentHome != null) {
+            roots.add(currentHome);
+        }
 
-        String appData = System.getenv("APPDATA");
+        Path appData = safePath(System.getenv("APPDATA"));
         if (appData != null) {
-            Path official = Path.of(appData, ".minecraft", "runtime");
+            Path official = appData.resolve(".minecraft").resolve("runtime");
             if (Files.isDirectory(official)) {
                 try (var children = Files.list(official)) {
                     children.filter(Files::isDirectory).forEach(roots::add);
@@ -141,15 +145,46 @@ public final class JavaRuntimeResolver {
             if (root == null) {
                 continue;
             }
-            if (!hasJavaExe(root, exe)) {
-                continue;
-            }
-            Path normalized = root.toAbsolutePath().normalize();
-            if (!valid.contains(normalized)) {
-                valid.add(normalized);
+            try {
+                if (!hasJavaExe(root, exe)) {
+                    continue;
+                }
+                Path normalized = root.toAbsolutePath().normalize();
+                if (!valid.contains(normalized)) {
+                    valid.add(normalized);
+                }
+            } catch (RuntimeException ignored) {
+                // 单个候选路径非法（换目录、被删等）不能拖垮整个扫描
             }
         }
         return valid;
+    }
+
+    /**
+     * 把环境变量 / 系统属性里的目录字符串转成 Path。
+     *
+     * <p>Windows 上 JAVA_HOME 带首尾引号（"C:\Program Files\Java\jdk-17"）很常见，
+     * 直接 Path.of 会抛 InvalidPathException，以前会让整个 scan() 失败。空串、
+     * 非法路径（含 &lt; &gt; | 等）一律返回 null 跳过。</p>
+     */
+    private static Path safePath(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String s = raw.strip();
+        if (s.length() >= 2
+                && ((s.startsWith("\"") && s.endsWith("\""))
+                || (s.startsWith("'") && s.endsWith("'")))) {
+            s = s.substring(1, s.length() - 1).strip();
+        }
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return Path.of(s);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private static boolean hasJavaExe(Path root, String exeName) {
@@ -243,15 +278,30 @@ public final class JavaRuntimeResolver {
     }
 
     private static int probeByProcess(Path exe) {
+        Process p = null;
         try {
-            Process p = new ProcessBuilder(exe.toString(), "-version")
+            p = new ProcessBuilder(exe.toString(), "-version")
                     .redirectErrorStream(true)
                     .start();
-            String out;
-            try (var in = p.getInputStream()) {
-                out = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            final Process process = p;
+            java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+            Thread reader = new Thread(() -> {
+                try (var in = process.getInputStream()) {
+                    in.transferTo(captured);
+                } catch (IOException ignored) {
+                    // 进程超时被强杀时流会断开，已读到的部分仍可尝试解析
+                }
+            }, "npl-java-probe");
+            reader.setDaemon(true);
+            reader.start();
+            // 以前先 readAllBytes 再 waitFor，没有超时：某个 java.exe 卡住不退出时
+            // 整个运行时扫描会永远阻塞（进而卡住启动）。现在最多等 10 秒，超时强杀。
+            if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return -1;
             }
-            p.waitFor();
+            reader.join(2000);
+            String out = captured.toString(StandardCharsets.UTF_8);
             // 形如: openjdk version "17.0.20.1" 2026-08-18 LTS
             int q1 = out.indexOf('"');
             if (q1 < 0) {
@@ -262,7 +312,16 @@ public final class JavaRuntimeResolver {
                 return -1;
             }
             return parseMajor(out.substring(q1 + 1, q2));
-        } catch (IOException | InterruptedException e) {
+        } catch (InterruptedException e) {
+            if (p != null) {
+                p.destroyForcibly();
+            }
+            Thread.currentThread().interrupt();
+            return -1;
+        } catch (IOException | RuntimeException e) {
+            if (p != null) {
+                p.destroyForcibly();
+            }
             return -1;
         }
     }

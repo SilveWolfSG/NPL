@@ -11,7 +11,9 @@ import com.yjx.launcher.net.Downloader;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 把 version JSON 的 libraries 解析成：
@@ -39,6 +41,11 @@ public final class LibraryResolver {
         List<Downloader.Task> downloads = new ArrayList<>();
         List<Path> classpath = new ArrayList<>();
         List<NativeExtract> natives = new ArrayList<>();
+        // version JSON 里同一坐标可能出现多次（1.16.5 / 1.18.2 的 LWJGL 先有一条只有
+        // artifact 的、再来一条 artifact + natives 的）。下载任务按目标文件去重，
+        // 否则两个线程会同时写同一个 .part 互相踩；classpath 也去重避免重复项。
+        Set<Path> seenDownloads = new HashSet<>();
+        Set<Path> seenClasspath = new HashSet<>();
 
         if (json.libraries == null) {
             return new Resolved(downloads, classpath, natives);
@@ -58,16 +65,22 @@ public final class LibraryResolver {
                 Library.Artifact art = lib.downloads != null && lib.downloads.classifiers != null
                         ? lib.downloads.classifiers.get(nativeClassifier)
                         : null;
-                if (art != null) {
-                    Path dest = paths.library(art.path);
-                    downloads.add(libraryTask("natives " + lib.name, art, dest));
+                if (art != null && art.path != null) {
+                    Path dest = paths.library(art.path).normalize();
+                    Downloader.Task nativeTask = libraryTask("natives " + lib.name, art, dest);
+                    if (seenDownloads.add(dest)) {
+                        downloads.add(nativeTask);
+                    }
                     List<String> excludes = lib.extract != null && lib.extract.exclude != null
                             ? lib.extract.exclude : List.of("META-INF/");
-                    natives.add(new NativeExtract(
-                            libraryTask("natives " + lib.name, art, dest),
-                            excludes));
+                    natives.add(new NativeExtract(nativeTask, excludes));
                 }
-                continue;
+                // 注意不能 continue：1.13 ~ 1.18.2 的 LWJGL 等库在同一个 library 条目里
+                // 同时给了 downloads.artifact（主 jar，要进 classpath）和
+                // downloads.classifiers（natives，只解压）。以前命中 natives 就 continue，
+                // 主 jar 既不下也不进 classpath，启动时报找不到 org.lwjgl.* 类。
+                // 只有 classifiers 没有 artifact 的老库（如 1.7.10 的 lwjgl-platform）
+                // 会在下面因为 art == null 自然跳过。
             }
 
             Library.Artifact art = lib.downloads == null ? null : lib.downloads.artifact;
@@ -78,11 +91,13 @@ public final class LibraryResolver {
             if (art == null || art.path == null) {
                 continue;
             }
-            Path dest = paths.library(art.path);
-            if (art.url != null && !art.url.isBlank()) {
+            Path dest = paths.library(art.path).normalize();
+            if (art.url != null && !art.url.isBlank() && seenDownloads.add(dest)) {
                 downloads.add(libraryTask(lib.name, art, dest));
             }
-            classpath.add(dest);
+            if (seenClasspath.add(dest)) {
+                classpath.add(dest);
+            }
         }
 
         return new Resolved(downloads, classpath, natives);

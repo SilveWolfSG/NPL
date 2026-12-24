@@ -48,12 +48,17 @@ public final class ArgumentResolver {
                 continue;
             }
             JsonElement value = obj.get("value");
+            if (value == null || value.isJsonNull()) {
+                continue;
+            }
             if (value.isJsonArray()) {
                 JsonArray arr = value.getAsJsonArray();
                 for (JsonElement v : arr) {
-                    addValue(out, v.getAsString(), vars);
+                    if (v != null && v.isJsonPrimitive()) {
+                        addValue(out, v.getAsString(), vars);
+                    }
                 }
-            } else {
+            } else if (value.isJsonPrimitive()) {
                 addValue(out, value.getAsString(), vars);
             }
         }

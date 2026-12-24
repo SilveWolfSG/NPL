@@ -7,7 +7,6 @@ import com.yjx.launcher.net.Http;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -23,7 +22,13 @@ import java.util.Map;
  * 6. /minecraft/profile  拿到 uuid / name / 是否有游戏
  * </pre>
  *
- * <p>client_id 需要一个 Azure 应用注册（公共客户端）。代码里不内置任何别人的 ID。</p>
+ * <p>client_id 需要一个 Azure 应用注册（公共客户端）。代码里不内置任何别人的 ID。
+ * 整个流程是公共客户端设备码模式：不带 client_secret，scope 只有 {@code XboxLive.signin offline_access}，
+ * 授权端点是 {@code /consumers}（个人微软账号）。</p>
+ *
+ * <p>失败分两类：{@link AuthException} 带 {@link AuthErrorKind}，让调用方区分
+ * 「授权已失效、只能重新登录」「client_id 配置问题」「网络/服务暂时不可用」和「其它」，
+ * 不再把所有异常都当成「令牌失效，请重新登录」。</p>
  */
 public final class MicrosoftAuth {
 
@@ -39,6 +44,48 @@ public final class MicrosoftAuth {
 
     /** XboxLive.signin 用于换 XBL；offline_access 才会给 refresh_token。 */
     private static final String SCOPE = "XboxLive.signin offline_access";
+
+    /** 令牌失败原因分类：调用方据此决定提示重新登录、检查配置，还是稍后重试。 */
+    public enum AuthErrorKind {
+        /** 授权已失效（invalid_grant / AADSTS… / Xbox InvalidToken），只能重新登录。 */
+        REAUTH_REQUIRED,
+        /** client_id 没配置，或不是有效的公共客户端。 */
+        CLIENT_CONFIG,
+        /** 网络 / 微软或 Xbox 服务暂时不可用，稍后重试即可。 */
+        TRANSIENT,
+        /** 其它错误（没有 Xbox 账户、未成年限制、没买游戏等），message 已是可读原因。 */
+        OTHER
+    }
+
+    /** 带分类的登录 / 续期异常；仍继承 IOException，已有 throws 声明不受影响。 */
+    public static final class AuthException extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final AuthErrorKind kind;
+        private final String errorCode;
+
+        public AuthException(AuthErrorKind kind, String errorCode, String message) {
+            super(message);
+            this.kind = kind;
+            this.errorCode = errorCode;
+        }
+
+        public AuthException(AuthErrorKind kind, String errorCode, String message, Throwable cause) {
+            super(message, cause);
+            this.kind = kind;
+            this.errorCode = errorCode;
+        }
+
+        public AuthErrorKind kind() {
+            return kind;
+        }
+
+        /** 服务端错误码（如 invalid_grant / InvalidToken）；没有时可能为 null。 */
+        public String errorCode() {
+            return errorCode;
+        }
+    }
 
     private final Http http;
     private final String clientId;
@@ -65,9 +112,15 @@ public final class MicrosoftAuth {
                 "scope", SCOPE
         ));
         JsonObject json = postForm(DEVICE_CODE_URL, body);
+        String userCode = str(json, "user_code");
+        String deviceCode = str(json, "device_code");
+        if (userCode == null || userCode.isBlank() || deviceCode == null || deviceCode.isBlank()) {
+            throw new AuthException(AuthErrorKind.OTHER, null,
+                    "微软设备码响应缺少必要字段，请稍后重试");
+        }
         return new DeviceCode(
-                str(json, "user_code"),
-                str(json, "device_code"),
+                userCode,
+                deviceCode,
                 str(json, "verification_uri"),
                 intOf(json, "expires_in", 900),
                 Math.max(1, intOf(json, "interval", 5))
@@ -99,38 +152,86 @@ public final class MicrosoftAuth {
                 "client_id", clientId,
                 "device_code", deviceCode
         ));
-        JsonObject json = postFormRaw(TOKEN_URL, body);
+        JsonObject json;
+        try {
+            json = postFormRaw(TOKEN_URL, body);
+        } catch (IOException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw e;
+            }
+            // 轮询途中的网络抖动 / 网关错误页不是「登录失败」：返回 Pending 让上层按间隔重试，
+            // 直到设备码过期；原因写进 reason，界面可见，不吞掉
+            return new Pending("网络或微软服务暂时不可用，稍后自动重试：" + shortReason(e));
+        }
 
         if (json.has("access_token")) {
+            String access = str(json, "access_token");
+            if (access == null || access.isBlank()) {
+                return new Pending("微软返回了空的 access_token，稍后自动重试");
+            }
             return new Authorized(new MicrosoftToken(
-                    str(json, "access_token"),
+                    access,
                     str(json, "refresh_token"),
                     intOf(json, "expires_in", 3600)
             ));
         }
         String error = str(json, "error");
+        if (error == null || error.isBlank()) {
+            // 非标准响应（例如代理返回的 HTML 被解析失败时已在上面接住；这里是 JSON 但既没 token 也没 error）
+            return new Pending("微软返回了无法识别的响应，稍后自动重试");
+        }
         return switch (error) {
             case "authorization_pending" -> new Pending("等待在浏览器中完成登录");
-            case "slow_down" -> new Pending("请稍候（轮询过快）");
+            case "slow_down" -> new Pending("请稍候（轮询过快，稍后自动重试）");
             case "expired_token" -> new Failed("设备码已过期，请重新登录");
             case "authorization_declined" -> new Failed("你取消了登录授权");
-            default -> new Failed("登录失败：" + error + " " + str(json, "error_description"));
+            case "bad_verification_code" -> new Failed("设备码无效，请重新登录");
+            case "invalid_client", "unauthorized_client" ->
+                    new Failed("client_id 无效或未配置为公共客户端（" + error + "），请检查设置里的 Azure 应用 ID");
+            case "temporarily_unavailable", "server_error" ->
+                    new Pending("微软登录服务暂时不可用，稍后自动重试");
+            default -> new Failed("登录失败：" + error + " " + shortText(str(json, "error_description"), 200));
         };
     }
 
-    /** 用 refresh_token 续期，避免每次都要重新扫码。 */
+    /**
+     * 用 refresh_token 续期，避免每次都要重新扫码。
+     *
+     * <p>失败时抛 {@link AuthException}：{@code invalid_grant} / AADSTS 这类授权失效归为
+     * {@link AuthErrorKind#REAUTH_REQUIRED}，网络 / 5xx 归为 {@link AuthErrorKind#TRANSIENT}，
+     * 不再混成一个笼统的 IOException。</p>
+     */
     public MicrosoftToken refresh(String refreshToken) throws IOException {
         requireClientId();
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new AuthException(AuthErrorKind.REAUTH_REQUIRED, "invalid_grant",
+                    "没有可用的 refresh_token，请重新登录");
+        }
         String body = form(Map.of(
                 "grant_type", "refresh_token",
                 "client_id", clientId,
                 "refresh_token", refreshToken,
                 "scope", SCOPE
         ));
-        JsonObject json = postForm(TOKEN_URL, body);
+        JsonObject json;
+        try {
+            json = postFormRaw(TOKEN_URL, body);
+        } catch (IOException e) {
+            throw transportError("微软登录服务暂时不可用，无法续期", e);
+        }
+        if (json.has("error")) {
+            throw tokenError(json);
+        }
+        String access = str(json, "access_token");
+        if (access == null || access.isBlank()) {
+            throw new AuthException(AuthErrorKind.OTHER, null,
+                    "微软续期响应缺少 access_token，请稍后重试或重新登录");
+        }
+        // refresh_token 会轮换：服务端给了新的就用新的，没给才沿用旧的
+        String newRefresh = str(json, "refresh_token");
         return new MicrosoftToken(
-                str(json, "access_token"),
-                str(json, "refresh_token") == null ? refreshToken : str(json, "refresh_token"),
+                access,
+                (newRefresh == null || newRefresh.isBlank()) ? refreshToken : newRefresh,
                 intOf(json, "expires_in", 3600)
         );
     }
@@ -139,6 +240,10 @@ public final class MicrosoftAuth {
 
     /** 完整登录：MS token → XBL → XSTS → MC token → 档案。 */
     public MinecraftSession loginToMinecraft(MicrosoftToken msToken) throws IOException {
+        if (msToken == null || msToken.accessToken() == null || msToken.accessToken().isBlank()) {
+            throw new AuthException(AuthErrorKind.REAUTH_REQUIRED, "invalid_grant",
+                    "微软登录令牌为空，请重新登录");
+        }
         // 3. Xbox Live
         JsonObject xblReq = JsonParser.parseString("""
                 {
@@ -153,10 +258,22 @@ public final class MicrosoftAuth {
                 """.formatted(escapeJson(msToken.accessToken()))).getAsJsonObject();
         JsonObject xbl = postJson(XBL_URL, xblReq);
         String xblToken = str(xbl, "Token");
-        JsonObject xui = xbl.getAsJsonObject("DisplayClaims")
-                .getAsJsonArray("xui").get(0).getAsJsonObject();
-        String userHash = xui.get("uhs").getAsString();
-        String xuid = xui.has("xid") ? xui.get("xid").getAsString() : "0";
+        String userHash = null;
+        String xuid = "0";
+        try {
+            JsonObject xui = xbl.getAsJsonObject("DisplayClaims")
+                    .getAsJsonArray("xui").get(0).getAsJsonObject();
+            userHash = str(xui, "uhs");
+            String xid = str(xui, "xid");
+            if (xid != null && !xid.isBlank()) {
+                xuid = xid;
+            }
+        } catch (RuntimeException ignored) {
+            // 错误响应没有 DisplayClaims：下面统一按失败处理并带出原因，不再抛 NPE
+        }
+        if (xblToken == null || xblToken.isBlank() || userHash == null || userHash.isBlank()) {
+            throw new AuthException(AuthErrorKind.OTHER, null, describeXboxLiveError(xbl));
+        }
 
         // 4. XSTS
         JsonObject xstsReq = JsonParser.parseString("""
@@ -170,10 +287,10 @@ public final class MicrosoftAuth {
                 }
                 """.formatted(xblToken)).getAsJsonObject();
         JsonObject xsts = postJson(XSTS_URL, xstsReq);
-        if (!xsts.has("Token")) {
-            throw new IOException(describeXstsError(xsts));
-        }
         String xstsToken = str(xsts, "Token");
+        if (xstsToken == null || xstsToken.isBlank()) {
+            throw new AuthException(AuthErrorKind.OTHER, str(xsts, "XErr"), describeXstsError(xsts));
+        }
 
         // 5. Minecraft access token
         JsonObject mcReq = JsonParser.parseString("""
@@ -181,7 +298,7 @@ public final class MicrosoftAuth {
                 """.formatted(userHash, xstsToken)).getAsJsonObject();
         JsonObject mc = postJson(MC_LOGIN_URL, mcReq);
         String mcToken = str(mc, "access_token");
-        if (mcToken == null) {
+        if (mcToken == null || mcToken.isBlank()) {
             // 把服务端给的原因带出来（之前只报「兑换失败」，看不到是权限 / 令牌 / 风控）
             String detail = str(mc, "errorMessage");
             if (detail == null || detail.isBlank()) {
@@ -190,23 +307,40 @@ public final class MicrosoftAuth {
             if (detail == null || detail.isBlank()) {
                 detail = mc.toString();
             }
-            if (detail.length() > 300) {
-                detail = detail.substring(0, 300) + "…";
-            }
-            throw new IOException("兑换 Minecraft 令牌失败：" + detail);
+            detail = shortText(detail, 300);
+            throw new AuthException(AuthErrorKind.OTHER, str(mc, "error"),
+                    "兑换 Minecraft 令牌失败：" + detail);
         }
-        long expiresIn = mc.has("expires_in") ? mc.get("expires_in").getAsLong() : 86400L;
+        long expiresIn = longOf(mc, "expires_in", 86400L);
+        if (expiresIn <= 0) {
+            expiresIn = 86400L;
+        }
 
         // 6. 档案
-        JsonObject profile = getJson(MC_PROFILE_URL, mcToken);
+        JsonObject profile;
+        try {
+            profile = getJson(MC_PROFILE_URL, mcToken);
+        } catch (IOException e) {
+            throw transportError("读取 Minecraft 游戏档案失败", e);
+        }
         String uuid = str(profile, "id");
         String name = str(profile, "name");
         if (uuid == null || name == null) {
+            String err = str(profile, "error");
+            if (err != null && !"NOT_FOUND".equalsIgnoreCase(err)) {
+                // 401 Unauthorized / 403 等不是「没买游戏」，不要把原因误报成未购买
+                String em = str(profile, "errorMessage");
+                throw new AuthException(AuthErrorKind.OTHER, err,
+                        "读取 Minecraft 游戏档案失败：" + err + (em == null || em.isBlank() ? "" : " " + shortText(em, 200)));
+            }
             // 没有档案通常是「这个微软账号没买过 Minecraft」
-            throw new IOException("该微软账号没有 Minecraft Java 版游戏档案（可能未购买）");
+            throw new AuthException(AuthErrorKind.OTHER, err,
+                    "该微软账号没有 Minecraft Java 版游戏档案（可能未购买）");
         }
 
-        return new MinecraftSession(uuid, name, mcToken, expiresIn / 1000, msToken.refreshToken(), xuid);
+        // 注意：MC 的 expires_in 单位是秒（通常 86400 = 24 小时），MinecraftSession 同样按秒记录；
+        // 之前多除了 1000，令牌被当成 86 秒就过期。
+        return new MinecraftSession(uuid, name, mcToken, expiresIn, msToken.refreshToken(), xuid);
     }
 
     /** 校验当前 MC token 是否还有效（顺便能拿到最新名字）。 */
@@ -223,18 +357,62 @@ public final class MicrosoftAuth {
 
     private void requireClientId() throws IOException {
         if (clientId == null || clientId.isBlank()) {
-            throw new IOException("还没设置 client_id。请到 Azure 注册一个公共客户端应用，"
-                    + "把「应用程序(客户端) ID」填进设置里");
+            throw new AuthException(AuthErrorKind.CLIENT_CONFIG, "client_id_missing",
+                    "还没设置 client_id。请到 Azure 注册一个公共客户端应用，"
+                            + "把「应用程序(客户端) ID」填进设置里");
         }
     }
 
+    /** application/x-www-form-urlencoded 提交；错误响应转成带分类的 {@link AuthException}。 */
     private JsonObject postForm(String url, String body) throws IOException {
-        JsonObject json = postFormRaw(url, body);
+        JsonObject json;
+        try {
+            json = postFormRaw(url, body);
+        } catch (IOException e) {
+            throw transportError("微软登录服务暂时不可用", e);
+        }
         if (json.has("error")) {
-            throw new IOException("微软返回错误：" + str(json, "error") + " "
-                    + str(json, "error_description"));
+            throw tokenError(json);
         }
         return json;
+    }
+
+    /** 把微软 OAuth 的 error JSON 转成带分类的异常（不发请求体，不会带出 refresh_token）。 */
+    private static AuthException tokenError(JsonObject json) {
+        String error = str(json, "error");
+        if (error == null || error.isBlank()) {
+            error = "unknown_error";
+        }
+        String desc = shortText(str(json, "error_description"), 200);
+        AuthErrorKind kind;
+        String message;
+        switch (error) {
+            case "invalid_grant", "interaction_required", "consent_required", "login_required" -> {
+                // invalid_grant 含 refresh_token 过期 / 被撤销 / 被改密失效，error_description 里通常带 AADSTS 码
+                kind = AuthErrorKind.REAUTH_REQUIRED;
+                message = "微软登录授权已失效（" + error + "），请重新登录"
+                        + (desc.isEmpty() ? "" : "：" + desc);
+            }
+            case "invalid_client", "unauthorized_client" -> {
+                kind = AuthErrorKind.CLIENT_CONFIG;
+                message = "微软登录配置无效（" + error + "）：请检查设置里的 Azure 应用 client_id 是否为公共客户端"
+                        + (desc.isEmpty() ? "" : "：" + desc);
+            }
+            case "temporarily_unavailable", "server_error" -> {
+                kind = AuthErrorKind.TRANSIENT;
+                message = "微软登录服务暂时不可用（" + error + "），请稍后重试"
+                        + (desc.isEmpty() ? "" : "：" + desc);
+            }
+            default -> {
+                kind = AuthErrorKind.OTHER;
+                message = "微软返回错误：" + error + (desc.isEmpty() ? "" : " " + desc);
+            }
+        }
+        return new AuthException(kind, error, message);
+    }
+
+    private static AuthException transportError(String prefix, IOException e) {
+        return new AuthException(AuthErrorKind.TRANSIENT, null, prefix + "：" + shortReason(e), e);
     }
 
     private JsonObject postFormRaw(String url, String body) throws IOException {
@@ -242,16 +420,28 @@ public final class MicrosoftAuth {
     }
 
     private JsonObject postJson(String url, JsonObject payload) throws IOException {
+        String resp;
         try {
-            String resp = com.yjx.launcher.net.JsonPost.postJson(http, url, payload.toString());
-            return JsonParser.parseString(resp).getAsJsonObject();
+            resp = com.yjx.launcher.net.JsonPost.postJson(http, url, payload.toString());
         } catch (IOException e) {
             // Xbox 的错误响应本身也是 JSON，尽量把错误码带出来
             String msg = e.getMessage() == null ? "" : e.getMessage();
             if (msg.contains("InvalidToken")) {
-                throw new IOException("Xbox 令牌无效，请重新登录", e);
+                throw new AuthException(AuthErrorKind.REAUTH_REQUIRED, "InvalidToken",
+                        "Xbox 令牌无效，请重新登录", e);
             }
-            throw e;
+            throw transportError("Xbox/Minecraft 服务请求失败", e);
+        }
+        try {
+            return JsonParser.parseString(resp).getAsJsonObject();
+        } catch (RuntimeException e) {
+            // 纯文本错误响应（如 InvalidToken）不是合法 JSON：按错误码给出可读原因，不回显原始响应
+            if (resp != null && resp.contains("InvalidToken")) {
+                throw new AuthException(AuthErrorKind.REAUTH_REQUIRED, "InvalidToken",
+                        "Xbox 令牌无效，请重新登录", e);
+            }
+            throw new AuthException(AuthErrorKind.OTHER, null,
+                    "Xbox/Minecraft 服务返回了无法解析的响应，请稍后重试", e);
         }
     }
 
@@ -261,14 +451,54 @@ public final class MicrosoftAuth {
 
     private static String describeXstsError(JsonObject xsts) {
         String xerr = str(xsts, "XErr");
-        if (xerr == null) {
-            return "XSTS 授权失败";
+        String msg = str(xsts, "Message");
+        if (msg == null) {
+            msg = str(xsts, "message");
         }
-        return switch (xerr) {
+        return describeXboxFailure(xerr, msg, "XSTS 授权失败");
+    }
+
+    private static String describeXboxLiveError(JsonObject xbl) {
+        String code = str(xbl, "XErr");
+        if (code == null) {
+            code = str(xbl, "code");
+        }
+        String msg = str(xbl, "message");
+        if (msg == null) {
+            msg = str(xbl, "Message");
+        }
+        if (msg == null) {
+            msg = str(xbl, "errorMessage");
+        }
+        return describeXboxFailure(code, msg, "Xbox Live 认证失败");
+    }
+
+    private static String describeXboxFailure(String code, String message, String fallback) {
+        String mapped = mapXboxCode(code);
+        if (mapped != null) {
+            return mapped;
+        }
+        StringBuilder sb = new StringBuilder(fallback);
+        if (code != null && !code.isBlank()) {
+            sb.append("（code=").append(code).append("）");
+        }
+        if (message != null && !message.isBlank()) {
+            sb.append("：").append(shortText(message, 200));
+        }
+        return sb.toString();
+    }
+
+    private static String mapXboxCode(String code) {
+        if (code == null) {
+            return null;
+        }
+        return switch (code) {
             case "2148916233" -> "这个微软账号还没有 Xbox 账户，请先登录 xbox.com 创建";
+            case "2148916227" -> "这个 Xbox 账号已被封禁，无法登录 Minecraft";
             case "2148916235" -> "你所在地区不支持 Xbox Live";
-            case "2148916238" -> "该账号是未成年账号，需要家长同意";
-            default -> "XSTS 授权失败（XErr=" + xerr + "）";
+            case "2148916236", "2148916237" -> "该账号需要先完成成人身份验证";
+            case "2148916238" -> "该账号是未成年账号，需要家长同意（加入微软家庭组）";
+            default -> null;
         };
     }
 
@@ -286,15 +516,47 @@ public final class MicrosoftAuth {
     }
 
     private static String str(JsonObject o, String key) {
-        return o != null && o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : null;
+        if (o == null || !o.has(key) || o.get(key).isJsonNull()) {
+            return null;
+        }
+        try {
+            return o.get(key).getAsString();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private static int intOf(JsonObject o, String key, int def) {
         try {
-            return o.has(key) ? o.get(key).getAsInt() : def;
+            return o != null && o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsInt() : def;
         } catch (RuntimeException e) {
             return def;
         }
+    }
+
+    private static long longOf(JsonObject o, String key, long def) {
+        try {
+            return o != null && o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsLong() : def;
+        } catch (RuntimeException e) {
+            return def;
+        }
+    }
+
+    /** 异常消息压成一行并限长，用于状态文字里展示原因（不含请求体、不含令牌）。 */
+    private static String shortReason(Throwable e) {
+        String msg = e == null ? null : e.getMessage();
+        if (msg == null || msg.isBlank()) {
+            return e == null ? "未知错误" : e.getClass().getSimpleName();
+        }
+        return shortText(msg, 140);
+    }
+
+    private static String shortText(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        String clean = s.replace('\r', ' ').replace('\n', ' ').strip();
+        return clean.length() > max ? clean.substring(0, Math.max(0, max - 1)) + "…" : clean;
     }
 
     private static String escapeJson(String s) {

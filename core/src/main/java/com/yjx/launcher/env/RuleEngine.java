@@ -4,6 +4,8 @@ import com.yjx.launcher.model.Rule;
 
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * 实现 Mojang rules 判定语义：
@@ -44,13 +46,28 @@ public final class RuleEngine {
         if (os.arch != null && !os.arch.equals(env.osArch())) {
             return false;
         }
-        if (os.version != null && !os.version.equals(env.osVersion())) {
+        // Mojang 的 os.version 是正则（如 1.16.5 / 1.18.2 里的 "^10\\." 用来匹配
+        // Windows 10+，命中后追加 -Dos.name=Windows 10 -Dos.version=10.0）。
+        // 以前按精确字符串相等比较，"^10\\." 永远不等于 "10.0"，这条规则永远不会命中。
+        if (os.version != null && !matchesOsVersion(os.version, env.osVersion())) {
             return false;
         }
         if (os.versionRange != null && !matchesVersionRange(os.versionRange, env.osVersion())) {
             return false;
         }
         return true;
+    }
+
+    /** os.version 按正则匹配（与官方启动器一致的 find 语义）；正则写坏时退回精确比较。 */
+    private static boolean matchesOsVersion(String pattern, String version) {
+        if (version == null) {
+            return false;
+        }
+        try {
+            return Pattern.compile(pattern).matcher(version).find();
+        } catch (PatternSyntaxException e) {
+            return pattern.equals(version);
+        }
     }
 
     private static boolean matchesVersionRange(Rule.VersionRange range, String version) {

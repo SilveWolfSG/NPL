@@ -269,6 +269,9 @@ public final class Main {
     private static void listVersions() throws Exception {
         MojangSource src = new MojangSource(new Http());
         VersionManifest m = src.fetchManifest();
+        if (m == null) {
+            throw new java.io.IOException("版本清单解析失败（响应为空）: " + MojangSource.MANIFEST_URL);
+        }
         System.out.println("最新正式版: " + (m.latest == null ? "?" : m.latest.release)
                 + "   最新快照: " + (m.latest == null ? "?" : m.latest.snapshot));
         System.out.println("共 " + (m.versions == null ? 0 : m.versions.size()) + " 个版本，前 20 个：");

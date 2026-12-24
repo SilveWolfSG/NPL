@@ -404,11 +404,13 @@ public final class DownloadSource {
     private static double scoreOf(String url, long now) {
         SourceStat stat = SOURCE_STATS.get(sourceKey(url));
         if (stat == null) {
-            return -1; // 没采样过：保持原顺序（负数排最前，稳定排序保证镜像在前）
+            // 没采样过：排在已采样且健康的源之后（实测优先用快的），但排在冷却中的源之前
+            // ——冷却说明首选刚失败过，这时应让尚未采样的回退源先上；同为未采样时稳定排序保持传入顺序
+            return 2e12;
         }
         if (stat.cooldownUntil > now) {
-            return 1e12; // 冷却中：排最后
+            return 3e12; // 冷却中：排最后
         }
-        return stat.ewmaMs < 0 ? -1 : stat.ewmaMs;
+        return stat.ewmaMs < 0 ? 2e12 : stat.ewmaMs;
     }
 }

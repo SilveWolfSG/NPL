@@ -161,6 +161,10 @@ public final class RemoteConfig {
         if (object == null || !object.has(key) || object.get(key).isJsonNull()) {
             return null;
         }
+        if (!object.get(key).isJsonPrimitive()) {
+            // 单个字段类型不对（例如误写成对象/数组）只忽略该字段，不让整份公告解析失败
+            return null;
+        }
         String value = object.get(key).getAsString();
         return value == null || value.isBlank() ? null : value.strip();
     }

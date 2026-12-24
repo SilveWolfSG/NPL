@@ -96,12 +96,20 @@ public final class Installer implements AutoCloseable {
         // 注意：这里必须是 new Downloader(http, 16)，不能写成 newDownloader()（会无限递归）
         Downloader dl = new Downloader(http, 16);
         activeDownloader = dl;
+        if (cancelled) {
+            // 覆盖 cancel() 与「创建下载器」并发时的竞态：cancel() 可能先置位，
+            // 但当时 activeDownloader 还是 null，没通知到这个刚创建的下载器
+            dl.cancel();
+        }
         return dl;
     }
 
     private Downloader newDownloader(int threads) {
         Downloader dl = new Downloader(http, threads);
         activeDownloader = dl;
+        if (cancelled) {
+            dl.cancel();
+        }
         return dl;
     }
 
@@ -162,6 +170,9 @@ public final class Installer implements AutoCloseable {
         if (json == null) {
             throw new IOException("版本 JSON 解析失败: " + jsonPath);
         }
+        // 旧版落盘的已合并加载器/整合包 JSON 没有 clientVersion：按 client jar 的 SHA1
+        // 找回真正的原版归属并原子回填（找不到/写回失败不阻断安装）
+        VersionMerger.backfillClientVersion(paths, versionId, json);
         return doInstall(versionId, json, cb);
     }
 
@@ -182,9 +193,19 @@ public final class Installer implements AutoCloseable {
             }
             cb.onStage("merge", "合并 " + parentId + " 的依赖");
             json = VersionMerger.merge(json, parent);
-            jarOwnerId = parentId;
             // 合并后的完整 JSON 在 doInstall 尾部（下载全部成功之后）才落盘，
             // 这样失败时本地留下的仍是未合并的原始 profile，启动时可再就地合并
+            // client jar 跟着「真正的原版版本」走：合并后的 clientVersion 是存放 client jar
+            // 的版本 id（VersionMerger 在父版本没有 clientVersion 时会回退成父版本 id）。
+            // 整合包的父版本若是加载器版本，以前这里直接用 parentId 会把 client jar
+            // 再往加载器目录里下一份；现在统一复用原版目录里的那份，也与
+            // LauncherService 的 client jar 定位（按 clientVersion 找 jar）保持一致。
+            String clientOwner = json.clientVersion;
+            jarOwnerId = (clientOwner != null && !clientOwner.isBlank()) ? clientOwner : parentId;
+        } else if (json.clientVersion != null && !json.clientVersion.isBlank()) {
+            // 已经合并好的旧 JSON（installLocal 里 backfill 过）或外部导入的完整版本：
+            // client jar 同样按 clientVersion 定位，不往本版本目录重复下一份
+            jarOwnerId = json.clientVersion;
         }
 
         FeatureSet features = FeatureSet.defaults();

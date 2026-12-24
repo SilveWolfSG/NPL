@@ -2,6 +2,7 @@ package com.yjx.launcher;
 
 import com.yjx.launcher.auth.AccountInfo;
 import com.yjx.launcher.auth.AccountStore;
+import com.yjx.launcher.auth.AccountStoreException;
 import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.auth.MinecraftSession;
@@ -16,8 +17,10 @@ import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
 import com.yjx.launcher.loader.OptiFineSource;
 import com.yjx.launcher.loader.VersionMerger;
+import com.yjx.launcher.model.Library;
 import com.yjx.launcher.model.VersionJson;
 import com.yjx.launcher.model.VersionManifest;
+import com.yjx.launcher.net.Downloader;
 import com.yjx.launcher.net.Http;
 import com.yjx.launcher.net.MojangSource;
 
@@ -26,7 +29,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 给 UI / CLI 共用的门面：列版本、判断已安装、安装、启动。
@@ -64,8 +74,38 @@ public final class LauncherService implements AutoCloseable {
     private final MojangSource source;
     private final LoaderService loaderService;
 
+    /**
+     * 同一个游戏目录（root）跨 LauncherService 实例共享的安装 / 启动互斥与状态。
+     * 切换游戏目录会重建 LauncherService，但同一个 root 上仍只能有一个安装 / 一个游戏进程。
+     */
+    private static final class RootLocks {
+        final ReentrantLock installLock = new ReentrantLock();
+        final ReentrantLock launchLock = new ReentrantLock();
+        final AtomicReference<Process> activeGame = new AtomicReference<>();
+        final java.util.Set<Installer> activeInstallers = ConcurrentHashMap.newKeySet();
+        final java.util.Set<com.yjx.launcher.modpack.ModpackInstaller> activeModpacks =
+                ConcurrentHashMap.newKeySet();
+        /** 正在取加载器 profile / 跑官方 installer 的 LoaderService 取消钩子（跨实例共享）。 */
+        final java.util.Set<Runnable> loaderCancels = ConcurrentHashMap.newKeySet();
+        /** 顶层安装是否被用户取消：覆盖安装器还没创建出来的阶段（拉清单 / 取加载器 profile）。 */
+        volatile boolean cancelRequested;
+        /** 快路径 SHA1 轮转校验的起始下标（每次启动往后挪，保证大实例最终都能被校验到）。 */
+        final AtomicInteger verifyCursor = new AtomicInteger();
+    }
+
+    private static final ConcurrentHashMap<Path, RootLocks> ROOT_LOCKS = new ConcurrentHashMap<>();
+
+    /** 快路径 SHA1 校验预算：client jar 每次必验；其余文件按轮转游标每次最多验这么多。 */
+    private static final int FAST_SHA1_MAX_FILES = 128;
+    private static final long FAST_SHA1_MAX_BYTES = 160L * 1024 * 1024;
+
+    private final RootLocks locks;
+    /** close() 之后不再接受新的安装 / 启动请求；在跑的安装会被取消。 */
+    private volatile boolean closed;
+
     public LauncherService(Path root) {
         this.paths = new LauncherPaths(root);
+        this.locks = ROOT_LOCKS.computeIfAbsent(this.paths.root(), p -> new RootLocks());
         this.http = new Http();
         this.source = new MojangSource(http);
         this.loaderService = new LoaderService(http, paths);
@@ -119,61 +159,131 @@ public final class LauncherService implements AutoCloseable {
         return Files.isRegularFile(paths.versionJson(versionId));
     }
 
-    /** 当前在跑的安装器（取消安装用）。 */
-    private volatile Installer activeInstaller;
-    /** 当前在跑的整合包安装器（取消安装用）。 */
-    private volatile com.yjx.launcher.modpack.ModpackInstaller activeModpack;
-
-    /** 取消当前安装/下载；没有在跑的任务时是空操作。 */
+    /**
+     * 取消当前安装/下载；没有在跑的任务时是空操作。
+     *
+     * <p>不拿 installLock：cancelInstall() 会在 JavaFX 线程上被调用，不能等后台正在跑的
+     * 安装释放锁（那会把界面卡死）。只读线程安全的 active 集合 + volatile 标志。</p>
+     */
     public void cancelInstall() {
-        Installer installer = activeInstaller;
-        if (installer != null) {
-            installer.cancel();
+        RootLocks lock = locks;
+        lock.cancelRequested = true;
+        for (Installer installer : lock.activeInstallers) {
+            try {
+                installer.cancel();
+            } catch (RuntimeException ignored) {
+                // 取消失败不阻断其它安装器的取消
+            }
         }
-        com.yjx.launcher.modpack.ModpackInstaller modpack = activeModpack;
-        if (modpack != null) {
-            modpack.cancel();
+        for (com.yjx.launcher.modpack.ModpackInstaller modpack : lock.activeModpacks) {
+            try {
+                modpack.cancel();
+            } catch (RuntimeException ignored) {
+                // 同上
+            }
+        }
+        for (Runnable cancel : lock.loaderCancels) {
+            try {
+                cancel.run();
+            } catch (RuntimeException ignored) {
+                // 同上
+            }
         }
         // Forge / NeoForge 是外部 installer 进程，不属于 Installer，要单独停
         loaderService.cancel();
     }
 
+    private void ensureOpen() throws IOException {
+        if (closed) {
+            throw new IOException("启动器服务已关闭");
+        }
+    }
+
+    /**
+     * 取得当前游戏目录的安装互斥锁。顶层调用会重置取消标志；同一线程的嵌套调用
+     * （installLoader → install、整合包 → installLoader）重入且不重置标志。
+     * 用 tryLock 不阻塞等待：已有安装在跑时立刻给出明确错误，避免后台线程排队后
+     * 用户点了取消却还继续执行下一个安装。
+     */
+    private void acquireInstallLock() throws IOException {
+        ensureOpen();
+        RootLocks lock = locks;
+        boolean topLevel = !lock.installLock.isHeldByCurrentThread();
+        if (!lock.installLock.tryLock()) {
+            throw new IOException("已有安装任务正在进行，请等待完成或先取消");
+        }
+        if (topLevel) {
+            lock.cancelRequested = false;
+        }
+    }
+
+    private void checkInstallCancelled() throws InterruptedException {
+        if (closed) {
+            throw new InterruptedException("启动器已关闭，安装已取消");
+        }
+        if (locks.cancelRequested) {
+            throw new InterruptedException("安装已取消");
+        }
+    }
+
+    private static Installer.Listener adapt(Listener listener) {
+        Listener cb = listener == null ? NOOP : listener;
+        return new Installer.Listener() {
+            @Override
+            public void onStage(String stage, String detail) {
+                cb.onStage(stage, detail);
+            }
+
+            @Override
+            public void onProgress(int done, int total, String current) {
+                cb.onProgress(done, total, current);
+            }
+        };
+    }
+
     /** 安装（下载）指定版本；本地已有该版本（含加载器版本）时直接走本地 JSON。 */
     public Installer.Installed install(String versionId, Listener listener) throws Exception {
-        Listener cb = listener == null ? NOOP : listener;
-        try (Installer installer = new Installer(paths)) {
-            activeInstaller = installer;
-            Installer.Listener adapter = new Installer.Listener() {
-                @Override
-                public void onStage(String stage, String detail) {
-                    cb.onStage(stage, detail);
+        acquireInstallLock();
+        try {
+            Listener cb = listener == null ? NOOP : listener;
+            Installer installer = new Installer(paths);
+            locks.activeInstallers.add(installer);
+            try {
+                // cancelInstall() 可能刚好落在「登记之前」：登记后补检查一次，别漏取消
+                if (locks.cancelRequested) {
+                    installer.cancel();
                 }
-
-                @Override
-                public void onProgress(int done, int total, String current) {
-                    cb.onProgress(done, total, current);
+                checkInstallCancelled();
+                if (isInstalled(versionId)) {
+                    return installer.installLocal(versionId, adapt(cb));
                 }
-            };
-            if (isInstalled(versionId)) {
-                return installer.installLocal(versionId, adapter);
+                return installer.install(versionId, adapt(cb));
+            } finally {
+                locks.activeInstallers.remove(installer);
+                installer.close();
             }
-            return installer.install(versionId, adapter);
         } finally {
-            activeInstaller = null;
+            locks.installLock.unlock();
         }
     }
 
     /** 安装整合包（.mrpack）；内部登记安装器，让 {@link #cancelInstall()} 能停它。 */
     public String installModpack(Path file, Listener listener) throws Exception {
-        com.yjx.launcher.modpack.ModpackInstaller installer =
-                new com.yjx.launcher.modpack.ModpackInstaller(this);
-        activeModpack = installer;
+        acquireInstallLock();
         try {
-            return installer.installMrpack(file, listener);
-        } finally {
-            if (activeModpack == installer) {
-                activeModpack = null;
+            com.yjx.launcher.modpack.ModpackInstaller installer =
+                    new com.yjx.launcher.modpack.ModpackInstaller(this);
+            locks.activeModpacks.add(installer);
+            try {
+                if (locks.cancelRequested) {
+                    installer.cancel();
+                }
+                return installer.installMrpack(file, listener);
+            } finally {
+                locks.activeModpacks.remove(installer);
             }
+        } finally {
+            locks.installLock.unlock();
         }
     }
 
@@ -286,61 +396,80 @@ public final class LauncherService implements AutoCloseable {
      */
     public String installLoader(LoaderType type, String mcVersion, String loaderVersion, Listener listener)
             throws Exception {
-        Listener cb = listener == null ? NOOP : listener;
+        // 同一目录的加载器安装串行化：id 检查（已存在 → 复用 / 追加 (1)）与写 JSON 是
+        // check-then-act，并发两个同版本安装会都通过检查并互相覆盖。嵌套调用 install() 重入。
+        acquireInstallLock();
+        try {
+            Listener cb = listener == null ? NOOP : listener;
+            checkInstallCancelled();
 
-        if (!isInstalled(mcVersion)) {
-            cb.onStage("base", "先安装原版 " + mcVersion);
-            install(mcVersion, cb);
-        }
+            if (!isInstalled(mcVersion)) {
+                cb.onStage("base", "先安装原版 " + mcVersion);
+                install(mcVersion, cb);
+                checkInstallCancelled();
+            }
 
-        cb.onStage("loader", "获取 " + type.displayName() + " " + loaderVersion + " 安装清单");
-        VersionJson child = loaderService.fetchProfile(type, mcVersion, loaderVersion, cb::onStage);
-        // 重名保护：目标 id 已存在（重复装同一个加载器版本）时自动加 (1)/(2)，
-        // 但先复用：同 MC + 同加载器版本已经装过（例如重复导入同一个整合包）时
-        // 直接返回已有版本，不再重复下载、也不再新建 "(1)" 版本。
-        String baseId = child.id;
-        if (isInstalled(baseId)) {
-            cb.onStage("loader", "已存在 " + baseId + "，直接复用");
-            return baseId;
-        }
-        String newId = baseId;
-        int suffix = 1;
-        while (isInstalled(newId)) {
-            newId = baseId + " (" + suffix + ")";
-            suffix++;
-        }
-        child.id = newId;
+            cb.onStage("loader", "获取 " + type.displayName() + " " + loaderVersion + " 安装清单");
+            VersionJson child;
+            Runnable loaderCancel = loaderService::cancel;
+            locks.loaderCancels.add(loaderCancel);
+            try {
+                // 登记取消钩子后再查一次：cancelInstall() 发生在钩子登记之前时也能在这里停下
+                checkInstallCancelled();
+                child = loaderService.fetchProfile(type, mcVersion, loaderVersion, cb::onStage);
+            } finally {
+                locks.loaderCancels.remove(loaderCancel);
+            }
+            // 拉取清单（Fabric 纯下载 / Forge 跑 installer）阶段用户可能已经点了取消：
+            // 此时安装器还没创建，靠 root 级 cancelRequested 在返回后立刻停下
+            checkInstallCancelled();
+            // 重名保护：目标 id 已存在（重复装同一个加载器版本）时自动加 (1)/(2)，
+            // 但先复用：同 MC + 同加载器版本已经装过（例如重复导入同一个整合包）时
+            // 直接返回已有版本，不再重复下载、也不再新建 "(1)" 版本。
+            String baseId = child.id;
+            if (isInstalled(baseId)) {
+                cb.onStage("loader", "已存在 " + baseId + "，直接复用");
+                return baseId;
+            }
+            String newId = baseId;
+            int suffix = 1;
+            while (isInstalled(newId)) {
+                newId = baseId + " (" + suffix + ")";
+                suffix++;
+            }
+            child.id = newId;
 
-        Path jsonPath = paths.versionJson(newId);
-        Files.createDirectories(jsonPath.getParent());
-        // 加载器 profile 必须先落盘（installLocal 是从本地读 JSON 的），
-        // 但下载失败/取消时要把这个刚写的 JSON 删掉：否则版本目录存在 → isInstalled 为 true，
-        // 界面显示「已安装」，而加载器依赖/客户端 jar 其实没下完。
-        com.yjx.launcher.util.AtomicFile.writeString(jsonPath, source.gson().toJson(child));
+            Path jsonPath = paths.versionJson(newId);
+            Files.createDirectories(jsonPath.getParent());
+            // 加载器 profile 必须先落盘（installLocal 是从本地读 JSON 的），
+            // 但下载失败/取消时要把这个刚写的 JSON 删掉：否则版本目录存在 → isInstalled 为 true，
+            // 界面显示「已安装」，而加载器依赖/客户端 jar 其实没下完。
+            com.yjx.launcher.util.AtomicFile.writeString(jsonPath, source.gson().toJson(child));
 
-        try (Installer installer = new Installer(paths)) {
-            // 登记当前安装器，否则加载器安装阶段的「取消」通知不到它
-            // （installLoader 内部另建的 Installer 不经过 install()）
-            activeInstaller = installer;
-            installer.installLocal(newId, new Installer.Listener() {
-                @Override
-                public void onStage(String stage, String detail) {
-                    cb.onStage(stage, detail);
+            Installer installer = null;
+            try {
+                checkInstallCancelled();
+                installer = new Installer(paths);
+                locks.activeInstallers.add(installer);
+                // 登记之后补检查：cancelInstall() 可能落在「检查通过」与「登记」之间
+                if (locks.cancelRequested) {
+                    installer.cancel();
                 }
-
-                @Override
-                public void onProgress(int done, int total, String current) {
-                    cb.onProgress(done, total, current);
+                installer.installLocal(newId, adapt(cb));
+            } catch (Exception | Error e) {
+                // 只删自己刚写的 JSON，不动下载好的 libraries/assets（下次可续传）
+                deleteVersionJsonQuietly(newId);
+                throw e;
+            } finally {
+                if (installer != null) {
+                    locks.activeInstallers.remove(installer);
+                    installer.close();
                 }
-            });
-        } catch (Exception | Error e) {
-            // 只删自己刚写的 JSON，不动下载好的 libraries/assets（下次可续传）
-            deleteVersionJsonQuietly(newId);
-            throw e;
+            }
+            return newId;
         } finally {
-            activeInstaller = null;
+            locks.installLock.unlock();
         }
-        return newId;
     }
 
     /** 安装失败后清掉版本 JSON，让 isInstalled 回到 false；已下载的 libraries/assets 保留供续传。 */
@@ -437,6 +566,39 @@ public final class LauncherService implements AutoCloseable {
      */
     public Process launch(Installer.Installed installed, AccountInfo account,
                           LaunchBuilder.LaunchOptions options, Listener listener) throws IOException {
+        acquireLaunchLock();
+        try {
+            return launchInternal(installed, account, options, listener);
+        } finally {
+            locks.launchLock.unlock();
+        }
+    }
+
+    /**
+     * 启动互斥 + 单飞：同一游戏目录同时只允许一个启动流程，且已有游戏进程活着时
+     * 拒绝再开第二个实例。不阻塞等待（tryLock），避免后台线程排队后重复拉起。
+     * launch() 与 launchInstalled() 共用；acquire 成功后由调用方在 finally 解锁。
+     */
+    private void acquireLaunchLock() throws IOException {
+        ensureOpen();
+        RootLocks lock = locks;
+        if (!lock.launchLock.tryLock()) {
+            throw new IOException("上一次启动还在进行中，请稍候再试");
+        }
+        Process running = lock.activeGame.get();
+        if (running != null) {
+            if (running.isAlive()) {
+                lock.launchLock.unlock();
+                throw new IOException("游戏正在运行中（pid=" + running.pid() + "），请先退出游戏再启动新实例");
+            }
+            // 上一局已经退出但 onExit 回调还没跑到：顺手清掉旧引用
+            lock.activeGame.compareAndSet(running, null);
+        }
+    }
+
+    /** 组装命令行并拉起进程（调用方必须已持有 launchLock）。 */
+    private Process launchInternal(Installer.Installed installed, AccountInfo account,
+                                   LaunchBuilder.LaunchOptions options, Listener listener) throws IOException {
         Listener cb = listener == null ? NOOP : listener;
         LaunchBuilder.LaunchOptions resolved = resolveJavaOptions(installed, options, cb);
 
@@ -450,6 +612,15 @@ public final class LauncherService implements AutoCloseable {
         Path gameDir = resolveGameDir(installed.versionId());
         List<String> command = builder.buildCommand(installed, account, resolved, gameDir);
         Process process = builder.launch(command, gameDir);
+        // 登记当前游戏进程：进程活着期间拒绝重复启动；退出后由 onExit 自动释放
+        // （compareAndSet 保证旧进程晚到的回调不会清掉下一局刚登记的新进程）。
+        locks.activeGame.set(process);
+        try {
+            process.onExit().whenComplete((exited, error) ->
+                    locks.activeGame.compareAndSet(process, null));
+        } catch (RuntimeException ignored) {
+            // 注册失败也不影响启动；下次启动时发现进程已退出会自行清理旧引用
+        }
 
         // 启动后：按配置调整进程优先级（高 / 低才需要动手，中就是默认值）
         LaunchBuilder.applyProcessPriority(process.pid(), resolved.processPriority());
@@ -557,8 +728,15 @@ public final class LauncherService implements AutoCloseable {
      */
     public Process launchInstalled(String versionId, AccountInfo account,
                                    LaunchBuilder.LaunchOptions options) throws Exception {
-        Installer.Installed installed = resolveInstalled(versionId);
-        return launch(installed, account, options);
+        // 整个「解析 → 必要时自动补全 → 拉起进程」都在 launchLock 内：并发/双击
+        // 只会有一个启动流程成功，第二个立刻收到明确错误，不会拉起第二个游戏进程
+        acquireLaunchLock();
+        try {
+            Installer.Installed installed = resolveInstalledWithRepair(versionId, NOOP);
+            return launchInternal(installed, account, options, NOOP);
+        } finally {
+            locks.launchLock.unlock();
+        }
     }
 
     /**
@@ -580,17 +758,37 @@ public final class LauncherService implements AutoCloseable {
     public List<String> buildInstalledCommand(String versionId, AccountInfo account,
                                               LaunchBuilder.LaunchOptions options,
                                               Listener listener) throws IOException {
+        ensureOpen();
         Listener cb = listener == null ? NOOP : listener;
-        Installer.Installed installed = resolveInstalled(versionId);
+        Installer.Installed installed = resolveInstalledWithRepair(versionId, cb);
         LaunchBuilder.LaunchOptions resolved = resolveJavaOptions(installed, options, cb);
         return new LaunchBuilder(paths).buildCommand(installed, account, resolved,
                 resolveGameDir(versionId));
     }
 
+    /** 快路径校验期望的文件大小 / SHA1（来自版本 JSON 的 downloads.client 或下载任务）。 */
+    private record ExpectedFile(Path path, String sha1, long size) {
+    }
+
     /**
-     * 把本地版本 JSON 解析成可启动的 {@link Installer.Installed}（不下载、不校验 SHA1）。
-     * launchInstalled 与 buildInstalledCommand 共用，保证导出脚本和真实启动的
-     * 依赖解析 / 合并 / natives 路径完全一致。
+     * 快路径发现文件缺失 / 损坏：由启动 / 导出脚本入口捕获并回退到 Installer
+     * 的完整校验补全（按 SHA1 检查所有库、client、assets 并重下不合规文件）。
+     */
+    private static final class IntegrityException extends IOException {
+        IntegrityException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * 把本地版本 JSON 解析成可启动的 {@link Installer.Installed}。
+     *
+     * <p>快路径不做完整的 assets 全量 SHA1（几千个文件太慢），但也不只是「文件存在」：
+     * 1）所有 classpath 库、natives 分类器 jar、client jar 必须存在、非空，有期望大小的
+     *    还必须大小一致（截断文件直接识别）；2）client jar 每次启动都校验 SHA1；
+     * 3）其余有 SHA1 的库按轮转游标做有上限的校验（每次最多 128 个文件 / 160MB），
+     *    大实例分多次启动轮转覆盖。任何不合规抛 {@link IntegrityException}，由调用方
+     *    回退 Installer 完整校验补全。</p>
      */
     private Installer.Installed resolveInstalled(String versionId) throws IOException {
         Path jsonPath = paths.versionJson(versionId);
@@ -611,44 +809,200 @@ public final class LauncherService implements AutoCloseable {
             VersionJson parent = source.gson().fromJson(Files.readString(parentPath), VersionJson.class);
             json = VersionMerger.merge(json, parent);
         }
+        // 旧版落盘的已合并 JSON 没有 clientVersion：按 downloads.client.sha1 找回
+        // 真正的原版版本 id，回填内存并原子写回磁盘（写回失败不影响本次启动）
+        VersionMerger.backfillClientVersion(paths, versionId, json);
 
         SystemEnvironment env = SystemEnvironment.detect();
         FeatureSet features = FeatureSet.defaults().set("has_custom_resolution", true);
         LibraryResolver.Resolved resolved = LibraryResolver.resolve(json, paths, env, features);
 
         List<Path> classpath = new ArrayList<>(resolved.classpath());
-        Path clientJar = locateClientJar(versionId, json);
+        Path clientJar = VersionMerger.locateClientJar(paths, versionId, json);
         classpath.add(clientJar);
 
-        List<Path> missing = new ArrayList<>();
-        for (Path p : classpath) {
+        Map<Path, ExpectedFile> expected = new LinkedHashMap<>();
+        Library.Artifact clientArt = json.downloads == null ? null : json.downloads.client;
+        if (clientArt != null) {
+            expected.put(normalize(clientJar), new ExpectedFile(clientJar, clientArt.sha1, clientArt.size));
+        }
+        for (Downloader.Task task : resolved.downloads()) {
+            expected.putIfAbsent(normalize(task.target()),
+                    new ExpectedFile(task.target(), task.sha1(), task.size()));
+        }
+
+        // 要检查的文件：classpath 全部条目 + natives 分类器 jar（不在 classpath 里但也必须已下载）
+        LinkedHashSet<Path> toCheck = new LinkedHashSet<>(classpath);
+        for (Downloader.Task task : resolved.downloads()) {
+            toCheck.add(task.target());
+        }
+
+        List<String> missing = new ArrayList<>();
+        List<String> damaged = new ArrayList<>();
+        for (Path p : toCheck) {
+            ExpectedFile exp = expected.get(normalize(p));
+            String name = p.getFileName() == null ? p.toString() : p.getFileName().toString();
             if (!Files.isRegularFile(p)) {
-                missing.add(p);
+                missing.add(name);
+                continue;
+            }
+            long actual;
+            try {
+                actual = Files.size(p);
+            } catch (IOException e) {
+                missing.add(name);
+                continue;
+            }
+            if (actual <= 0) {
+                damaged.add(name + "（空文件）");
+                continue;
+            }
+            if (exp != null && exp.size() > 0 && actual != exp.size()) {
+                damaged.add(name + "（大小不符：期望 " + exp.size() + " 字节，实际 " + actual + " 字节）");
             }
         }
         if (!missing.isEmpty()) {
-            throw new IOException("缺少 " + missing.size() + " 个文件（如 " + missing.get(0).getFileName()
+            throw new IntegrityException("缺少 " + missing.size() + " 个文件（如 " + missing.get(0)
                     + "），请重新安装该版本");
+        }
+        if (!damaged.isEmpty()) {
+            throw new IntegrityException("检测到 " + damaged.size() + " 个损坏的文件（如 "
+                    + damaged.get(0) + "），请重新安装或补全该版本");
+        }
+        if (!resolved.natives().isEmpty() && !Files.isDirectory(paths.natives(versionId))) {
+            throw new IntegrityException("缺少 natives 解压目录（" + paths.natives(versionId).getFileName()
+                    + "），请重新安装或补全该版本");
+        }
+
+        // 有 SHA1 期望的文件：client jar 每次必验；其余按轮转游标做有预算校验
+        List<ExpectedFile> hashable = new ArrayList<>();
+        for (Path p : toCheck) {
+            ExpectedFile exp = expected.get(normalize(p));
+            if (exp != null && exp.sha1() != null && !exp.sha1().isBlank()) {
+                hashable.add(new ExpectedFile(p, exp.sha1().trim(), exp.size()));
+            }
+        }
+        String badHash = verifySha1Bounded(hashable, normalize(clientJar));
+        if (badHash != null) {
+            throw new IntegrityException("检测到文件 SHA1 不符（如 " + badHash
+                    + "），请重新安装或补全该版本");
         }
 
         return new Installer.Installed(versionId, json, clientJar, classpath,
                 paths.natives(versionId), 0, 0);
     }
 
-    /** 定位客户端 jar：优先本版本目录；加载器版本沿用父版本的 jar。 */
-    private Path locateClientJar(String versionId, VersionJson json) {
-        Path own = paths.versionJar(versionId);
-        if (Files.isRegularFile(own)) {
-            return own;
+    private static Path normalize(Path path) {
+        return path.toAbsolutePath().normalize();
+    }
+
+    /** 有 SHA1 期望的文件的轮转校验：client jar 每次必验，其余受文件数 / 字节预算限制。 */
+    private String verifySha1Bounded(List<ExpectedFile> hashable, Path clientKey) {
+        if (hashable.isEmpty()) {
+            return null;
         }
-        String owner = json.clientVersion;
-        if (owner != null && !owner.isBlank() && !owner.equals(versionId)) {
-            Path parentJar = paths.versionJar(owner);
-            if (Files.isRegularFile(parentJar)) {
-                return parentJar;
+        ExpectedFile client = null;
+        List<ExpectedFile> rest = new ArrayList<>();
+        for (ExpectedFile f : hashable) {
+            if (client == null && normalize(f.path()).equals(clientKey)) {
+                client = f;
+            } else {
+                rest.add(f);
             }
         }
-        return own;
+        if (client != null) {
+            String bad = sha1Mismatch(client);
+            if (bad != null) {
+                return bad;
+            }
+        }
+        if (rest.isEmpty()) {
+            return null;
+        }
+        int n = rest.size();
+        int start = Math.floorMod(locks.verifyCursor.get(), n);
+        int i = 0;
+        int files = 0;
+        long bytes = 0;
+        for (; i < n; i++) {
+            ExpectedFile f = rest.get((start + i) % n);
+            long size;
+            try {
+                size = Files.size(f.path());
+            } catch (IOException e) {
+                return f.path().getFileName().toString() + "，读取失败";
+            }
+            if (files >= FAST_SHA1_MAX_FILES) {
+                break;
+            }
+            // 至少校验一个（哪怕单个超大文件超过预算），避免大 jar 永远轮不到
+            if (files > 0 && bytes + size > FAST_SHA1_MAX_BYTES) {
+                break;
+            }
+            String bad = sha1Mismatch(f);
+            if (bad != null) {
+                return bad;
+            }
+            files++;
+            bytes += size;
+        }
+        // 下一次从这次没验到的第一个文件开始，保证大实例分多次启动也能轮完
+        locks.verifyCursor.set((start + i) % n);
+        return null;
+    }
+
+    private static String sha1Mismatch(ExpectedFile f) {
+        try {
+            String actual = Downloader.sha1Of(f.path());
+            if (f.sha1().equalsIgnoreCase(actual)) {
+                return null;
+            }
+            return f.path().getFileName().toString() + "，SHA1 不符";
+        } catch (IOException e) {
+            return f.path().getFileName().toString() + "，读取失败";
+        }
+    }
+
+    /**
+     * 快路径通过就直接返回；发现文件缺失/损坏则回退 Installer.installLocal 做完整
+     * SHA1 校验与补全（缺什么/坏什么重下什么），再重新解析一次。
+     */
+    private Installer.Installed resolveInstalledWithRepair(String versionId, Listener cb) throws IOException {
+        try {
+            return resolveInstalled(versionId);
+        } catch (IntegrityException e) {
+            Listener out = cb == null ? NOOP : cb;
+            out.onStage("repair", "检测到文件缺失或损坏，正在校验并补全：" + e.getMessage());
+            repairInstalled(versionId, out);
+            return resolveInstalled(versionId);
+        }
+    }
+
+    /** 用 Installer 的完整本地安装流程补全：SHA1 校验所有依赖、client、assets，并重解压 natives。 */
+    private void repairInstalled(String versionId, Listener cb) throws IOException {
+        acquireInstallLock();
+        try {
+            Installer installer = new Installer(paths);
+            locks.activeInstallers.add(installer);
+            try {
+                if (locks.cancelRequested) {
+                    installer.cancel();
+                }
+                installer.installLocal(versionId, adapt(cb));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("补全文件已取消", e);
+            } catch (IOException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException("自动补全文件失败: " + e.getMessage(), e);
+            } finally {
+                locks.activeInstallers.remove(installer);
+                installer.close();
+            }
+        } finally {
+            locks.installLock.unlock();
+        }
     }
 
     /** 本机可用的 Java 运行时（供 UI 展示 / 诊断）。 */
@@ -756,62 +1110,178 @@ public final class LauncherService implements AutoCloseable {
 
     // ===== 微软正版账号 =====
 
+    /**
+     * 账号续期 / 登录落盘 / 登出的全局互斥锁。
+     *
+     * <p>account.json 全 JVM 只有一份（~/.nullpointer），而续期可能同时被启动游戏（worker 线程）
+     * 和披风对话框（自己的后台线程）触发，登录完成又在 LoginDialog 的线程上。没有互斥时
+     * 两边会拿同一个 refresh_token 并发去换新令牌（refresh_token 轮换后旧的可能失效），
+     * 或者旧续期晚到一步把刚登录的新账号覆盖掉。这里用类级锁把整段「读 → 判断 → 刷新 → 写回」
+     * 串行化：后到的线程直接读到前一次刚写回的新令牌，不会重复刷新；多个 LauncherService
+     * 实例（切换游戏目录会重建）也共用这一把锁。</p>
+     */
+    private static final Object ACCOUNT_LOCK = new Object();
+
+    /**
+     * 登出代次锁。<b>logout() 不拿 {@link #ACCOUNT_LOCK}</b>：退出登录在 JavaFX 线程上调用，
+     * 不能让它等后台正在进行的网络续期（慢网络下会卡住界面）。登出改为递增代次并清文件；
+     * 续期 / 登录只在代次没变时写回（检查和写入与登出互斥），所以「续期期间点了退出登录」
+     * 时旧结果会被丢弃、不会把刚删掉的账号又写回去。
+     */
+    private static final Object EPOCH_LOCK = new Object();
+    /** 每次登出递增；续期 / 登录开始时记下，写回前比对。 */
+    private static long accountEpoch;
+
     /** 微软登录器。client_id 来自用户自己注册的 Azure 公共客户端应用。 */
     public MicrosoftAuth microsoftAuth(String clientId) {
         return new MicrosoftAuth(http, clientId);
     }
 
-    /** 本地保存的账号（没有则 null）。 */
+    /** 本地保存的账号及加载 / 迁移失败原因（MISSING 表示还没登录过，不是错误）。 */
+    public AccountStore.LoadResult loadSavedAccount() {
+        return AccountStore.load();
+    }
+
+    /** 本地保存的账号（没有或读取失败则 null；需要失败原因时用 {@link #loadSavedAccount()}）。 */
     public AccountInfo savedAccount() {
-        return AccountStore.toAccountInfo(AccountStore.load());
+        return AccountStore.toAccountInfo(AccountStore.load().account());
     }
 
     /** 本地保存的账号名字，界面直接显示用。 */
     public String savedAccountName() {
-        AccountStore.StoredAccount a = AccountStore.load();
+        AccountStore.StoredAccount a = AccountStore.load().account();
         return a == null ? null : a.name();
     }
 
     /**
      * 确保拿到可用的正版账号：必要时用 refresh_token 静默续期（不打扰用户）。
      *
+     * <p>单飞：整段流程在 {@link #ACCOUNT_LOCK} 内，并发调用只会刷新一次；后到的线程重新读盘，
+     * 看到刚写回的新令牌（acquiredAt 是刚才）就直接返回。登录完成 / 登出也持同一把锁，
+     * 不会出现旧续期覆盖新登录、或续期把已登出的账号又写回去。</p>
+     *
      * @return 可用账号；null 表示从没登录过
+     * @throws AccountStoreException 账号文件读取 / 解密失败，或刷新成功后凭据保存失败
+     * @throws MicrosoftAuth.AuthException 续期被微软拒绝（授权失效 / client_id 配置 / 网络等）
      */
     public AccountInfo ensureMicrosoftAccount(String clientId) throws Exception {
-        AccountStore.StoredAccount stored = AccountStore.load();
-        if (stored == null) {
-            return null;
+        synchronized (ACCOUNT_LOCK) {
+            long epoch = accountEpoch();
+            AccountStore.LoadResult loaded = AccountStore.load();
+            AccountStore.StoredAccount stored = loaded.account();
+            if (stored == null) {
+                if (loaded.status() == AccountStore.LoadStatus.MISSING) {
+                    return null;
+                }
+                throw new AccountStoreException(AccountStoreException.Reason.READ_FAILED,
+                        loaded.message() == null ? "读取已保存的正版账号失败，请重新登录" : loaded.message());
+            }
+            boolean hasAccess = stored.accessToken() != null && !stored.accessToken().isBlank();
+            boolean hasRefresh = stored.refreshToken() != null && !stored.refreshToken().isBlank();
+            // Minecraft 令牌 24 小时有效，超过 12 小时就保守续期一次；没有 access_token 也立刻续期
+            long age = System.currentTimeMillis() - stored.acquiredAtMillis();
+            if (hasAccess && age < 12 * 3600_000L) {
+                // 读盘期间用户刚好退出登录：不能再把旧账号交出去
+                return sameEpoch(epoch) ? AccountStore.toAccountInfo(stored) : null;
+            }
+            if (!hasRefresh) {
+                // 没有 refresh_token 也没法续期：有 access_token 就先用着，否则交给上层当未登录处理
+                return hasAccess && sameEpoch(epoch) ? AccountStore.toAccountInfo(stored) : null;
+            }
+            MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
+            MicrosoftToken refreshed = auth.refresh(stored.refreshToken());
+            MinecraftSession session;
+            try {
+                session = auth.loginToMinecraft(refreshed);
+            } catch (Exception e) {
+                // refresh_token 已被微软轮换：后续换取 MC 令牌失败时，先把新的 refresh_token 落盘，
+                // 否则旧 refresh_token 可能失效，下次启动就只能重新登录了。保存失败不掩盖原始异常。
+                String rotated = refreshed.refreshToken();
+                if (rotated != null && !rotated.isBlank() && !rotated.equals(stored.refreshToken())) {
+                    try {
+                        saveUnlessLoggedOut(epoch, new AccountStore.StoredAccount(stored.type(), stored.name(),
+                                stored.uuid(), stored.accessToken(), rotated, stored.xuid(),
+                                stored.acquiredAtMillis()));
+                    } catch (Exception saveError) {
+                        e.addSuppressed(saveError);
+                    }
+                }
+                throw e;
+            }
+            if (!saveUnlessLoggedOut(epoch, AccountStore.fromSession(session))) {
+                // 续期期间用户点了退出登录：丢弃这次结果，不能把旧账号写回去
+                return null;
+            }
+            return AccountInfo.microsoft(session);
         }
-        if (stored.refreshToken() == null || stored.refreshToken().isBlank()) {
-            return AccountStore.toAccountInfo(stored);
+    }
+
+    private static long accountEpoch() {
+        synchronized (EPOCH_LOCK) {
+            return accountEpoch;
         }
-        // Minecraft 令牌 24 小时有效，超过 12 小时就保守续期一次
-        long age = System.currentTimeMillis() - stored.acquiredAtMillis();
-        if (age < 12 * 3600_000L) {
-            return AccountStore.toAccountInfo(stored);
+    }
+
+    private static boolean sameEpoch(long epoch) {
+        synchronized (EPOCH_LOCK) {
+            return accountEpoch == epoch;
         }
-        MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
-        MicrosoftToken refreshed = auth.refresh(stored.refreshToken());
-        MinecraftSession session = auth.loginToMinecraft(refreshed);
-        AccountStore.save(AccountStore.fromSession(session));
-        return AccountInfo.microsoft(session);
+    }
+
+    /**
+     * 只有从 epoch 到现在没有发生过登出，才把账号写回（检查与写入在同一把锁里，和 logout 互斥）。
+     *
+     * @return false 表示期间已登出，本次结果已丢弃、没有写盘
+     */
+    private static boolean saveUnlessLoggedOut(long epoch, AccountStore.StoredAccount account)
+            throws AccountStoreException {
+        synchronized (EPOCH_LOCK) {
+            if (accountEpoch != epoch) {
+                return false;
+            }
+            AccountStore.save(account);
+            return true;
+        }
     }
 
     /** 设备码授权完成后收尾：换 MC 令牌、取档案、落盘。 */
     public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken msToken) throws Exception {
-        MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
-        MinecraftSession session = auth.loginToMinecraft(msToken);
-        AccountStore.save(AccountStore.fromSession(session));
-        return AccountInfo.microsoft(session);
+        // 与续期共用一把锁：登录落盘完成前，任何续期都不能读旧账号并写回；
+        // 登录完成后，等待中的续期会读到新账号（刚写回，12 小时内无需刷新）而直接返回。
+        synchronized (ACCOUNT_LOCK) {
+            long epoch = accountEpoch();
+            MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
+            MinecraftSession session = auth.loginToMinecraft(msToken);
+            if (!saveUnlessLoggedOut(epoch, AccountStore.fromSession(session))) {
+                // 换取令牌期间用户点了退出登录：不保存这次登录结果
+                throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
+                        "logged_out_during_login", "登录期间已退出登录，本次账号未保存，请重新登录");
+            }
+            return AccountInfo.microsoft(session);
+        }
     }
 
     /** 登出，清除本地账号。 */
     public void logout() {
-        AccountStore.clear();
+        // 不拿 ACCOUNT_LOCK：后台正在网络续期时，界面线程上的退出登录也不能卡住。
+        // 递增代次 + 清文件在同一把锁里，与续期 / 登录的写回互斥：
+        // 先登出 → 之后的写回被丢弃；先写回 → 随后的 clear 把它删掉。
+        synchronized (EPOCH_LOCK) {
+            accountEpoch++;
+            AccountStore.clear();
+        }
     }
 
     @Override
     public void close() {
-        // HttpClient 无需显式关闭
+        // 关闭时取消本游戏目录下所有在跑的安装/补全/加载器 installer，避免后台线程
+        // 继续下载写盘；不杀已经启动的游戏进程（关启动器不该连带结束游戏）。
+        closed = true;
+        try {
+            cancelInstall();
+        } catch (RuntimeException ignored) {
+            // 关闭阶段尽力取消，不抛异常
+        }
+        // Java 17 的 HttpClient 无需显式 close；LoaderService 的进程取消已在 cancelInstall 里
     }
 }

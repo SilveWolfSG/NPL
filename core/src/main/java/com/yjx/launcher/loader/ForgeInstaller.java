@@ -115,7 +115,9 @@ public final class ForgeInstaller implements AutoCloseable {
         }
         Process p = activeProcess;
         if (p != null) {
-            p.destroy();
+            // 只杀 java 主进程不够：installer 的 processor 可能再拉起子 java 进程，
+            // 子进程会继续占用/写入 versions 与 libraries，清理目录时删不干净
+            killProcessTree(p, false);
         }
     }
 
@@ -134,6 +136,10 @@ public final class ForgeInstaller implements AutoCloseable {
         if (isBlank(mcVersion) || isBlank(loaderVersion)) {
             throw new IOException("缺少 MC 版本或 " + type.displayName() + " 版本号");
         }
+        // 每次安装开始重置取消标志：LoaderService 复用一个 ForgeInstaller 实例，
+        // 而 cancelInstall() 在空闲时也会调 loaderService.cancel()。不重置的话，
+        // 用户取消过一次别的任务后，之后所有 Forge / NeoForge 安装都会立刻报「已取消」。
+        cancelled = false;
         checkCancelled();
 
         Path gameDir = paths.root();
@@ -152,14 +158,22 @@ public final class ForgeInstaller implements AutoCloseable {
         } catch (IOException e) {
             // 失败时 installer 可能已经建了 versions/<forge-id>/（只写了半截 json），
             // 不清掉的话下次重试会把它当成「已安装」→ 用户看到幽灵版本
-            cleanupNewVersionDirs(versionsBefore);
+            cleanupNewVersionDirs(versionsBefore, type, startedAt);
             throw e;
         }
         Path generatedDir = locateGeneratedDir(type, mcVersion, versionsBefore, startedAt, logFile);
         String generatedId = generatedDir.getFileName().toString();
 
-        VersionJson profile = readProfile(generatedDir);
+        VersionJson profile;
+        try {
+            profile = readProfile(generatedDir);
+        } catch (RuntimeException e) {
+            cleanupGeneratedDir(generatedDir, generatedId, versionsBefore);
+            throw new IOException("installer 生成的版本 JSON 解析失败: " + paths.versionJson(generatedId)
+                    + " (" + e.getMessage() + ")", e);
+        }
         if (profile == null) {
+            cleanupGeneratedDir(generatedDir, generatedId, versionsBefore);
             throw new IOException("installer 生成的版本 JSON 解析失败: " + paths.versionJson(generatedId));
         }
         // 这个目录只是 installer 的中间产物：JSON 已经在内存里，libraries 在全局
@@ -199,25 +213,50 @@ public final class ForgeInstaller implements AutoCloseable {
 
         if (!isUsableInstaller(target)) {
             Files.createDirectories(target.getParent());
-            // 上次可能留下了 HTML 错误页 / 半截文件，删了重下（Downloader 见到文件就跳过）
-            Files.deleteIfExists(target);
-            stage(cb, "loader", "下载 " + type.displayName() + " " + loaderVersion + " installer（"
-                    + fileName + "）");
-            Downloader dl = new Downloader(http, 1);
-            activeDownloader = dl;
-            try {
-                dl.downloadAll(List.of(new Downloader.Task(
-                        type.displayName() + " installer", primary, target, null, -1, fallbackUrl)), null);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("加载器安装已取消", e);
-            } catch (IOException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new IOException("下载 " + type.displayName() + " installer 失败: " + e.getMessage(), e);
-            } finally {
-                activeDownloader = null;
-                dl.close();
+            String label = type.displayName() + " installer";
+            stage(cb, "loader", "下载 " + label + " " + loaderVersion + "（" + fileName + "）");
+            List<String> candidates = new ArrayList<>();
+            candidates.add(primary);
+            if (fallbackUrl != null && !fallbackUrl.isBlank() && !fallbackUrl.equals(primary)) {
+                candidates.add(fallbackUrl);
+            }
+            IOException lastError = null;
+            boolean usable = false;
+            for (String url : candidates) {
+                // 上一次可能留下了 HTML 错误页 / 半截文件，删了重下（Downloader 见到文件就跳过）
+                Files.deleteIfExists(target);
+                Downloader dl = new Downloader(http, 1);
+                activeDownloader = dl;
+                if (cancelled) {
+                    // 与 cancel() 并发的竞态兜底：cancel() 置位时可能还没看到这个下载器
+                    dl.cancel();
+                }
+                try {
+                    dl.downloadAll(List.of(new Downloader.Task(label, url, target, null, -1, null)), null);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("加载器安装已取消", e);
+                } catch (IOException e) {
+                    lastError = e;
+                } catch (Exception e) {
+                    lastError = new IOException("下载 " + label + " 失败: " + e.getMessage(), e);
+                } finally {
+                    activeDownloader = null;
+                    dl.close();
+                }
+                if (isUsableInstaller(target)) {
+                    usable = true;
+                    break;
+                }
+                // HTTP 200 但内容不是完整 jar（镜像错误页 / 传输截断）：删掉换下一个源重下。
+                // 以前这里直接抛错，镜像返回 200 错误页时永远不会回退官方源。
+                Files.deleteIfExists(target);
+            }
+            if (!usable) {
+                String reason = lastError == null ? "" : "：" + lastError.getMessage();
+                throw new IOException(type.displayName() + " installer 下载失败" + reason
+                        + "；下载结果不是有效 jar: " + target
+                        + "（常见原因：网络被拦截返回了错误页，或镜像不完整）");
             }
         }
         if (!isUsableInstaller(target)) {
@@ -292,6 +331,9 @@ public final class ForgeInstaller implements AutoCloseable {
         checkCancelled();
         Downloader dl = new Downloader(http, 8);
         activeDownloader = dl;
+        if (cancelled) {
+            dl.cancel();
+        }
         // Downloader 的 body 读取没有超时（网络卡住会永久挂起），
         // 所以这里用线程 + 超时兜底：预下载超时就放弃，让 installer 自己上，
         // 不能因为预下载把整个安装卡死。
@@ -300,12 +342,16 @@ public final class ForgeInstaller implements AutoCloseable {
             t.setDaemon(true);
             return t;
         });
+        Future<?> future = null;
         try {
-            Future<?> future = worker.submit(() -> dl.downloadAll(tasks, (done, total, current) ->
+            future = worker.submit(() -> dl.downloadAll(tasks, (done, total, current) ->
                     stage(cb, "loader", "预下载 installer 依赖 " + done + "/" + total)));
             future.get(PRESEED_TIMEOUT_MINUTES, TimeUnit.MINUTES);
         } catch (TimeoutException e) {
             dl.cancel();
+            if (future != null) {
+                future.cancel(true);
+            }
             System.err.println("[forge-installer] 预下载超过 " + PRESEED_TIMEOUT_MINUTES
                     + " 分钟，放弃剩余部分，交给 installer");
             deletePartFiles(tasks);
@@ -321,6 +367,9 @@ public final class ForgeInstaller implements AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             dl.cancel();
+            if (future != null) {
+                future.cancel(true);
+            }
             throw new IOException("加载器安装已取消", e);
         } finally {
             worker.shutdownNow();
@@ -543,7 +592,7 @@ public final class ForgeInstaller implements AutoCloseable {
         return el != null && el.isJsonPrimitive() ? el.getAsString() : null;
     }
 
-    /** 存在、够大、且是 zip/jar（前 4 字节 PK\x03\x04）。 */
+    /** 存在、够大、是 zip/jar（前 4 字节 PK\x03\x04），且中央目录完整可打开。 */
     private static boolean isUsableInstaller(Path jar) {
         try {
             if (!Files.isRegularFile(jar) || Files.size(jar) < MIN_INSTALLER_BYTES) {
@@ -555,7 +604,15 @@ public final class ForgeInstaller implements AutoCloseable {
                     return false;
                 }
             }
-            return head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4;
+            if (!(head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4)) {
+                return false;
+            }
+            // 只检查文件头挡不住「传输截断但超过 100 KB」的半截 jar；ZipFile 会读末尾的
+            // 中央目录，截断 / 损坏会在这里抛 ZipException。installer 必须带 install_profile.json。
+            try (ZipFile zip = new ZipFile(jar.toFile())) {
+                return zip.getEntry("install_profile.json") != null
+                        || zip.getEntry("version.json") != null;
+            }
         } catch (IOException e) {
             return false;
         }
@@ -602,15 +659,20 @@ public final class ForgeInstaller implements AutoCloseable {
                     + "）: " + e.getMessage(), e);
         }
         activeProcess = process;
+        if (cancelled) {
+            // 覆盖 cancel() 落在 pb.start() 与 activeProcess 赋值之间的竞态
+            killProcessTree(process, false);
+        }
         try {
             boolean finished = process.waitFor(TIMEOUT_MINUTES, TimeUnit.MINUTES);
             if (!finished) {
-                process.destroyForcibly();
+                killProcessTree(process, true);
+                process.waitFor(10, TimeUnit.SECONDS);
                 throw new IOException(type.displayName() + " installer 超过 " + TIMEOUT_MINUTES
                         + " 分钟仍未结束，日志: " + logFile + "\n" + tail(logFile, 15));
             }
         } catch (InterruptedException e) {
-            process.destroyForcibly();
+            killProcessTree(process, true);
             Thread.currentThread().interrupt();
             throw new IOException("加载器安装已取消", e);
         } finally {
@@ -624,6 +686,43 @@ public final class ForgeInstaller implements AutoCloseable {
                     + "\n日志尾部：\n" + tail(logFile, 25));
         }
         return logFile;
+    }
+
+    /**
+     * 结束 installer 进程及其所有子进程（processor 拉起的子 java 等）。
+     * 先杀子孙再杀主进程：主进程先死的话，Windows 上子进程会被重新挂到别的父进程，
+     * 之后 descendants() 就找不到它们了。
+     */
+    private static void killProcessTree(Process process, boolean forcibly) {
+        if (process == null) {
+            return;
+        }
+        List<ProcessHandle> descendants = new ArrayList<>();
+        try {
+            process.descendants().forEach(descendants::add);
+        } catch (RuntimeException ignored) {
+            // 取不到子孙就至少把主进程结束掉
+        }
+        for (ProcessHandle h : descendants) {
+            try {
+                if (forcibly) {
+                    h.destroyForcibly();
+                } else {
+                    h.destroy();
+                }
+            } catch (RuntimeException ignored) {
+                // 子进程可能已经自己退出
+            }
+        }
+        try {
+            if (forcibly) {
+                process.destroyForcibly();
+            } else {
+                process.destroy();
+            }
+        } catch (RuntimeException ignored) {
+            // 进程已经结束
+        }
     }
 
     /**
@@ -835,8 +934,12 @@ public final class ForgeInstaller implements AutoCloseable {
         deleteVersionDirQuietly(dir);
     }
 
-    /** installer 失败时把它这次新建的版本目录全删掉（都是没装完的半成品）。 */
-    private void cleanupNewVersionDirs(Set<String> before) {
+    /**
+     * installer 失败时把它这次新建的版本目录删掉（都是没装完的半成品）。
+     * 只清「安装前不存在 + 名字像本加载器 + 本次运行后创建/修改」的目录：
+     * 以前无条件删除所有新目录，并发安装别的版本时会把别人刚装的目录一起删了。
+     */
+    private void cleanupNewVersionDirs(Set<String> before, LoaderType type, long startedAt) {
         Path versionsDir = paths.versions();
         if (!Files.isDirectory(versionsDir)) {
             return;
@@ -844,6 +947,8 @@ public final class ForgeInstaller implements AutoCloseable {
         try (Stream<Path> children = Files.list(versionsDir)) {
             children.filter(Files::isDirectory)
                     .filter(p -> !before.contains(p.getFileName().toString()))
+                    .filter(p -> looksLikeLoaderId(p.getFileName().toString(), type))
+                    .filter(p -> lastModified(p) >= startedAt)
                     .forEach(this::deleteVersionDirQuietly);
         } catch (IOException e) {
             System.err.println("[forge-installer] 枚举 versions/ 失败: " + e.getMessage());

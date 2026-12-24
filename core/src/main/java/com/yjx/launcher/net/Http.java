@@ -80,6 +80,9 @@ public final class Http {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("interrupted", e);
+            } catch (IllegalArgumentException e) {
+                // URL 非法（未编码空格、非法字符等）重试也不会变好，直接转成 IOException
+                throw new IOException("无效的请求地址: " + url + " (" + e.getMessage() + ")", e);
             } catch (ExecutionException e) {
                 Throwable cause = e.getCause() == null ? e : e.getCause();
                 if (cause instanceof TimeoutException) {
@@ -90,7 +93,9 @@ public final class Http {
                     last = new IOException(cause.toString(), cause);
                 }
             }
-            sleep(400L * attempt);
+            if (attempt < 3) {
+                sleep(400L * attempt);
+            }
         }
         throw last == null ? new IOException("unknown failure for " + url) : last;
     }
@@ -100,11 +105,12 @@ public final class Http {
         // HttpClient 不提供全局取消，交给 GC 与连接超时回收
     }
 
-    private static void sleep(long ms) {
+    private static void sleep(long ms) throws IOException {
         try {
             Thread.sleep(ms);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            throw new IOException("请求被中断", e);
         }
     }
 }

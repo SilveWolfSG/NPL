@@ -436,12 +436,15 @@ public final class ResourceSearcher {
 
     /** 当前在跑的下载器（取消用）。 */
     private volatile Downloader activeDownloader;
+    /** 本次下载是否已被取消（覆盖「取消」与「登记下载器」之间的竞态）。 */
+    private volatile boolean downloadCancelled;
 
     /**
      * 取消当前资源下载：在途任务读到下一个分块会抛 {@link InterruptedException}。
      * 没有在跑的任务时是空操作。
      */
     public void cancelDownload() {
+        downloadCancelled = true;
         Downloader dl = activeDownloader;
         if (dl != null) {
             dl.cancel();
@@ -467,6 +470,7 @@ public final class ResourceSearcher {
         if (targetDir == null) {
             throw new IOException("目标目录不能为空");
         }
+        downloadCancelled = false;
         Files.createDirectories(targetDir);
         Path target = targetDir.resolve(sanitizeFileName(version.fileName()));
 
@@ -498,6 +502,9 @@ public final class ResourceSearcher {
                           Downloader.ProgressListener listener) throws Exception {
         try (Downloader dl = new Downloader(http, 2)) {
             activeDownloader = dl;
+            if (downloadCancelled) {
+                dl.cancel();
+            }
             dl.downloadAll(List.of(new Downloader.Task(
                     version.fileName(), url, target, version.sha1(), version.size())), listener);
         } finally {

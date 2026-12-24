@@ -421,15 +421,16 @@ public final class LaunchBuilder {
                     "/v", javaExe, "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f")
                     .redirectErrorStream(true)
                     .start();
-            String output;
-            try (var in = p.getInputStream()) {
-                output = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
-            }
-            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
+            String output = waitAndRead(p, 5, TimeUnit.SECONDS);
+            boolean finished = !p.isAlive();
             boolean ok = finished && p.exitValue() == 0;
             System.out.println("[launch] 高性能显卡偏好" + (ok ? "已写入" : "写入失败（忽略）")
                     + "：" + javaExe + (ok ? "" : " · " + output));
             return ok;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.out.println("[launch] 高性能显卡偏好写入被中断（忽略）");
+            return false;
         } catch (Exception e) {
             System.out.println("[launch] 高性能显卡偏好写入失败（忽略）：" + e.getMessage());
             return false;
@@ -454,19 +455,50 @@ public final class LaunchBuilder {
                     "(Get-Process -Id " + pid + ").PriorityClass = '" + className + "'")
                     .redirectErrorStream(true)
                     .start();
-            String output;
-            try (var in = p.getInputStream()) {
-                output = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
-            }
-            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
+            String output = waitAndRead(p, 5, TimeUnit.SECONDS);
+            boolean finished = !p.isAlive();
             boolean ok = finished && p.exitValue() == 0;
             System.out.println("[launch] 进程优先级设为 " + className
                     + (ok ? "" : "失败（忽略）") + (output.isEmpty() ? "" : " · " + output));
             return ok;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.out.println("[launch] 进程优先级设置被中断（忽略）");
+            return false;
         } catch (Exception e) {
             System.out.println("[launch] 进程优先级设置失败（忽略）：" + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * 等辅助进程最多 {@code timeout} 并收集合并后的输出（守护线程读流，避免管道写满死锁）。
+     * 以前先 readAllBytes 再 waitFor(timeout)，进程不退出时读流会无限阻塞，超时形同虚设。
+     * 超时会强杀进程；无论是否超时都返回已收集到的输出。
+     */
+    private static String waitAndRead(Process p, long timeout, TimeUnit unit) throws InterruptedException {
+        java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            try (var in = p.getInputStream()) {
+                in.transferTo(captured);
+            } catch (java.io.IOException ignored) {
+                // 进程被强杀时流会断开，已读到的输出仍可用于错误提示
+            }
+        }, "npl-helper-output");
+        reader.setDaemon(true);
+        reader.start();
+        boolean finished;
+        try {
+            finished = p.waitFor(timeout, unit);
+        } catch (InterruptedException e) {
+            p.destroyForcibly();
+            throw e;
+        }
+        if (!finished) {
+            p.destroyForcibly();
+        }
+        reader.join(finished ? 1000 : 500);
+        return captured.toString(java.nio.charset.StandardCharsets.UTF_8).strip();
     }
 
     public static boolean isWindows() {
@@ -529,9 +561,12 @@ public final class LaunchBuilder {
         if (arg.isEmpty()) {
             return "\"\"";
         }
+        // 写进 .bat 时 % 会被 cmd 当成变量引用展开（例如用户名 / JVM 参数里的 %），
+        // 必须写成 %%；双写后 cmd 解析出来正好是单个 %。
+        String value = arg.replace("%", "%%");
         boolean needsQuote = false;
-        for (int i = 0; i < arg.length(); i++) {
-            char c = arg.charAt(i);
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
             if (c == ' ' || c == '\t' || c == '"' || c == '&' || c == '|'
                     || c == '<' || c == '>' || c == '^' || c == '(' || c == ')'
                     || c == ';') {
@@ -540,8 +575,35 @@ public final class LaunchBuilder {
             }
         }
         if (!needsQuote) {
-            return arg;
+            return value;
         }
-        return "\"" + arg.replace("\"", "\\\"") + "\"";
+        // 按 Windows 命令行（MSVC CRT）规则转义：
+        // - 引号前的反斜杠要翻倍，引号本身写成 \"；
+        // - 结尾的反斜杠要翻倍，否则 "\" 会被 java.exe 当成转义后的字面引号，
+        //   参数字符串被拼坏（如 -Dfoo=C:\Program Files\ 这类带空格的目录）。
+        StringBuilder sb = new StringBuilder(value.length() + 2);
+        sb.append('"');
+        int backslashes = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\\') {
+                backslashes++;
+                sb.append(c);
+            } else if (c == '"') {
+                for (int j = 0; j < backslashes; j++) {
+                    sb.append('\\');
+                }
+                sb.append("\\\"");
+                backslashes = 0;
+            } else {
+                backslashes = 0;
+                sb.append(c);
+            }
+        }
+        for (int j = 0; j < backslashes; j++) {
+            sb.append('\\');
+        }
+        sb.append('"');
+        return sb.toString();
     }
 }

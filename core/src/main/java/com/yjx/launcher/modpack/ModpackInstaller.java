@@ -166,6 +166,10 @@ public final class ModpackInstaller {
                 // 整合包的 files 通常几十到几百个，16 线程让大包更快
                 try (Downloader downloader = new Downloader(new Http(), 16)) {
                     activeDownloader = downloader;
+                    if (cancelled) {
+                        // 覆盖 cancel() 恰好落在 checkCancelled() 之后、下载器登记之前的竞态
+                        downloader.cancel();
+                    }
                     try {
                         downloader.downloadAll(tasks, cb::onProgress);
                     } finally {
