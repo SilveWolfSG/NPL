@@ -1204,6 +1204,78 @@ class CrossProcessAccountTest {
         assertArrayEquals(legacyBefore, Files.readAllBytes(legacyDir().resolve("account.json")));
     }
 
+    /** 新目录里除账号文件本身外还可能有状态文件；在读取账号前按不区分大小写检查根目录。 */
+    private void assertNoAccountFileInNewDirBeforeRead() throws IOException {
+        assertTrue(Files.isDirectory(newDir()), "首次退出或迁移后应存在配置目录");
+        try (var entries = Files.list(newDir())) {
+            List<String> names = entries.map(p -> p.getFileName().toString()).toList();
+            for (String name : names) {
+                String lower = name.toLowerCase(Locale.ROOT);
+                boolean accountEntry = "account.json".equals(lower) || lower.matches("account\\.json[0-9]+\\.tmp");
+                assertFalse(accountEntry, "读取账号之前新目录不得出现账号文件：" + name);
+            }
+        }
+    }
+
+    private void assertLogoutThenFirstRunConfigLeavesLoggedOut(String legacyFileName) throws Exception {
+        Path legacy = legacyDir();
+        Files.createDirectories(legacy);
+        Path legacyAccount = legacy.resolve(legacyFileName);
+        Files.writeString(legacyAccount, legacyAccountJson(), StandardCharsets.UTF_8);
+        Files.writeString(legacy.resolve("config.json"), "{\"legacyConfig\":true}", StandardCharsets.UTF_8);
+        byte[] legacyBefore = Files.readAllBytes(legacyAccount);
+
+        // 1) 真实 CLI 退出：留下状态文件并清除待导入标记，不读取/迁移旧账号
+        Child logout = runChild("logout", 25);
+        assertEquals(0, logout.exitValue(), "CLI logout 应返回 0：" + logout.output());
+        assertTrue(logout.output().contains("已退出正版账号"), logout.output());
+        assertTrue(logout.output().contains("HELPER_OK action=logout"), logout.output());
+        assertNoAccountFileInNewDirBeforeRead();
+        Path state = newDir().resolve("account.state.json");
+        assertTrue(Files.isRegularFile(state), "退出应写入账号状态文件");
+        byte[] stateAfterLogout = Files.readAllBytes(state);
+        JsonObject stateJson = JsonParser.parseString(new String(stateAfterLogout, StandardCharsets.UTF_8))
+                .getAsJsonObject();
+        assertNotEquals("initial", stateJson.get("logoutRevision").getAsString());
+        assertTrue(stateJson.get("legacyImportDone").getAsBoolean(), stateJson.toString());
+        assertTrue(Files.isRegularFile(legacyAccount), "旧目录账号应保留供提醒，不整目录删除");
+        assertArrayEquals(legacyBefore, Files.readAllBytes(legacyAccount));
+        assertFalse(Files.exists(newDir().resolve("config.json")), "退出本身不复制普通配置");
+
+        // 2) 另一个 JVM 只做目录初始化/普通配置复制，不读取账号
+        Child migration = runChild("first-run-config", 25);
+        assertEquals(0, migration.exitValue(), migration.output());
+        assertTrue(migration.output().contains("HELPER_RESULT action=first-run-config dir=" + newDir()),
+                migration.output());
+        assertNoAccountFileInNewDirBeforeRead();
+        assertArrayEquals(stateAfterLogout, Files.readAllBytes(state), "退出生成的账号状态文件内容不得被迁移覆盖");
+        assertEquals("{\"legacyConfig\":true}", Files.readString(newDir().resolve("config.json"), StandardCharsets.UTF_8),
+                "普通配置仍按原样复制");
+        assertTrue(Files.isRegularFile(legacyAccount));
+        assertArrayEquals(legacyBefore, Files.readAllBytes(legacyAccount));
+
+        // 3) 再起全新 JVM 执行真实 CLI account：必须仍未登录，状态文件保持退出时内容
+        Child account = runChild("account", 30);
+        assertEquals(0, account.exitValue(), "CLI account 应返回 0：" + account.output());
+        assertTrue(account.output().contains("HELPER_OK action=account"), account.output());
+        assertTrue(account.output().contains("尚未登录正版账号"), "退出并迁移后新进程应仍未登录：" + account.output());
+        assertFalse(account.output().contains("已登录: " + LEGACY_NAME), account.output());
+        assertFalse(account.output().contains(LEGACY_UUID), account.output());
+        assertNoAccountFileInNewDirBeforeRead();
+        assertArrayEquals(stateAfterLogout, Files.readAllBytes(state), "退出后的状态文件不得被读取或迁移改写");
+        assertTrue(Files.isRegularFile(legacyAccount), "旧账号文件保留并持续提醒");
+    }
+
+    @Test
+    void cliLogoutThenFirstRunConfigSkipsLowercaseLegacyAccountAndStaysLoggedOut() throws Exception {
+        assertLogoutThenFirstRunConfigLeavesLoggedOut("account.json");
+    }
+
+    @Test
+    void cliLogoutThenFirstRunConfigSkipsMixedCaseLegacyAccountAndStaysLoggedOut() throws Exception {
+        assertLogoutThenFirstRunConfigLeavesLoggedOut("Account.json");
+    }
+
     @Test
     void legacyImportRetriesAfterWriteFailureWithoutConsumingPendingImport() throws Exception {
         seedLegacyHome(2);

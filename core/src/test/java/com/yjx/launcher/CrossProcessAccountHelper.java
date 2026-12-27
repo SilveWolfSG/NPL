@@ -58,6 +58,7 @@ public final class CrossProcessAccountHelper {
         Path gameDir = Path.of(args[1]);
         switch (action) {
             case "logout" -> runCliLogout(gameDir);
+            case "account" -> runCliAccount(gameDir);
             case "login-c" -> login(gameDir, "login-c", "SampleC", UUID_C, ACCESS_C, REFRESH_C);
             case "login-a2" -> login(gameDir, "login-a2", "SampleA", UUID_A, ACCESS_A2, REFRESH_A2);
             case "ensure" -> ensure(gameDir);
@@ -88,6 +89,22 @@ public final class CrossProcessAccountHelper {
             throw e;
         }
         System.out.println("HELPER_OK action=logout");
+    }
+
+    /** 反射调用真实 CLI 入口查询账号，独立 JVM 中验证退出后的登录状态。 */
+    private static void runCliAccount(Path gameDir) throws Exception {
+        try {
+            Class<?> main = Class.forName("com.yjx.launcher.cli.Main");
+            Method entry = main.getMethod("main", String[].class);
+            entry.invoke(null, (Object) new String[]{"account", "--dir", gameDir.toString()});
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception ex) {
+                throw ex;
+            }
+            throw e;
+        }
+        System.out.println("HELPER_OK action=account");
     }
 
     private static void login(Path gameDir, String action, String name, String uuid,

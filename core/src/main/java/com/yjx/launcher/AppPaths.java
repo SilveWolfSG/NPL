@@ -231,7 +231,8 @@ public final class AppPaths {
         if (name == null) {
             return false;
         }
-        String text = name.toString();
+        // Windows 文件系统通常不区分大小写，统一转为小写后比较，避免 Account.json / ACCOUNT.STATE.JSON 等漏拦
+        String text = name.toString().toLowerCase(java.util.Locale.ROOT);
         if ("account.json".equals(text) || "account.state.json".equals(text)) {
             return true;
         }

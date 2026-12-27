@@ -8,8 +8,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,6 +72,75 @@ class AppPathsMigrationTest {
         write(legacyDir().resolve("account.json123456.tmp"), "stale-account-temp");
         write(legacyDir().resolve("account.state.json"), "{\"version\":1,\"logoutRevision\":\"legacy\"}");
         write(legacyDir().resolve("account.state.json987.tmp"), "stale-state-temp");
+    }
+
+    private static final List<String> CASE_VARIANT_ACCOUNT_FILES = List.of(
+            "Account.json",
+            "ACCOUNT.STATE.JSON",
+            "Account.Json123.TMP",
+            "Account.State.Json456.tmp");
+
+    private void seedCaseVariantsAndRegularConfig() throws IOException {
+        write(legacyDir().resolve("Account.json"), "{\"name\":\"LegacyDemo\",\"accessToken\":\"fake-legacy-upper\"}");
+        write(legacyDir().resolve("ACCOUNT.STATE.JSON"), "{\"version\":1,\"logoutRevision\":\"fake-upper-state\"}");
+        write(legacyDir().resolve("Account.Json123.TMP"), "stale-upper-account-temp");
+        write(legacyDir().resolve("Account.State.Json456.tmp"), "stale-upper-state-temp");
+        write(legacyDir().resolve("LegacyConfig.JSON"), "{\"legacyConfigUpper\":true}");
+        write(legacyDir().resolve("NestedUpper").resolve("Settings.TXT"), "nested-upper-settings");
+        write(legacyDir().resolve("nested").resolve("Account.json"), "{\"name\":\"NestedOrdinary\"}");
+        write(legacyDir().resolve("launcher.properties"), "offlineName=LegacyPlayer");
+    }
+
+    private void assertNoTopLevelAccountOwnedEntries() throws IOException {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(newDir())) {
+            for (Path entry : entries) {
+                String lower = entry.getFileName().toString().toLowerCase(Locale.ROOT);
+                boolean owned = "account.json".equals(lower)
+                        || "account.state.json".equals(lower)
+                        || lower.matches("account\\.json[0-9]+\\.tmp")
+                        || lower.matches("account\\.state\\.json[0-9]+\\.tmp");
+                assertFalse(owned, "通用配置复制不得复制大小写不同的账号/状态/临时文件：" + entry.getFileName());
+            }
+        }
+        for (String variant : CASE_VARIANT_ACCOUNT_FILES) {
+            assertFalse(Files.exists(newDir().resolve(variant)),
+                    "按夹具原拼写也不得出现在新目录：" + variant);
+        }
+    }
+
+    private void assertRegularConfigCopiedWithOriginalNames() throws IOException {
+        assertEquals("{\"legacyConfigUpper\":true}", Files.readString(newDir().resolve("LegacyConfig.JSON"),
+                StandardCharsets.UTF_8));
+        assertEquals("nested-upper-settings", Files.readString(newDir().resolve("NestedUpper").resolve("Settings.TXT"),
+                StandardCharsets.UTF_8));
+        assertEquals("{\"name\":\"NestedOrdinary\"}", Files.readString(newDir().resolve("nested").resolve("Account.json"),
+                StandardCharsets.UTF_8), "只跳过旧目录根部的账号文件，不扩大为子目录过滤");
+        assertEquals("offlineName=LegacyPlayer", Files.readString(newDir().resolve("launcher.properties"),
+                StandardCharsets.UTF_8));
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(newDir())) {
+            List<String> names = new java.util.ArrayList<>();
+            for (Path entry : entries) {
+                names.add(entry.getFileName().toString());
+            }
+            assertTrue(names.contains("LegacyConfig.JSON"), "普通配置应保留原始文件名：" + names);
+            assertTrue(names.contains("NestedUpper"), "普通子目录应保留原始目录名：" + names);
+            assertTrue(names.contains("nested"));
+        }
+    }
+
+    private void assertCaseVariantLegacyFilesUntouched() throws IOException {
+        assertEquals("{\"name\":\"LegacyDemo\",\"accessToken\":\"fake-legacy-upper\"}",
+                Files.readString(legacyDir().resolve("Account.json"), StandardCharsets.UTF_8));
+        assertEquals("{\"version\":1,\"logoutRevision\":\"fake-upper-state\"}",
+                Files.readString(legacyDir().resolve("ACCOUNT.STATE.JSON"), StandardCharsets.UTF_8));
+        assertEquals("stale-upper-account-temp",
+                Files.readString(legacyDir().resolve("Account.Json123.TMP"), StandardCharsets.UTF_8));
+        assertEquals("stale-upper-state-temp",
+                Files.readString(legacyDir().resolve("Account.State.Json456.tmp"), StandardCharsets.UTF_8));
+        assertEquals("{\"legacyConfigUpper\":true}",
+                Files.readString(legacyDir().resolve("LegacyConfig.JSON"), StandardCharsets.UTF_8));
+        assertEquals("{\"name\":\"NestedOrdinary\"}",
+                Files.readString(legacyDir().resolve("nested").resolve("Account.json"), StandardCharsets.UTF_8));
     }
 
     private void assertNoAccountFilesInNewDir() {
@@ -202,5 +274,37 @@ class AppPathsMigrationTest {
         assertTrue(warning != null && warning.contains("旧版账号目录"), String.valueOf(warning));
         assertFalse(Files.exists(newDir()), "只检查旧副本告警不得创建 .nullpointer 或触发迁移");
         assertArrayEquals(before, Files.readAllBytes(legacyDir().resolve("account.json")));
+    }
+
+    @Test
+    void configDirSkipsMixedCaseAccountStateAndTempFilesButCopiesRegularConfig() throws Exception {
+        seedCaseVariantsAndRegularConfig();
+
+        Path dir = AppPaths.configDir();
+
+        assertEquals(newDir(), dir);
+        assertNoTopLevelAccountOwnedEntries();
+        assertRegularConfigCopiedWithOriginalNames();
+        assertCaseVariantLegacyFilesUntouched();
+        assertTrue(Files.isRegularFile(legacyDir().resolve("Account.json")), "旧目录文件必须保留");
+        assertFalse(Files.exists(newDir().resolve(".legacy-config-pending")));
+        assertTrue(Files.isRegularFile(newDir().resolve(".legacy-account-pending")));
+    }
+
+    @Test
+    void stateDirForLocksThenConfigDirSkipsMixedCaseAccountFilesOnFirstRun() throws Exception {
+        seedCaseVariantsAndRegularConfig();
+
+        assertEquals(newDir(), AppPaths.stateDirForLocks());
+        assertNoTopLevelAccountOwnedEntries();
+        assertFalse(Files.exists(newDir().resolve("LegacyConfig.JSON")), "锁定位首次创建目录时不得复制普通配置");
+
+        AppPaths.configDir();
+
+        assertNoTopLevelAccountOwnedEntries();
+        assertRegularConfigCopiedWithOriginalNames();
+        assertCaseVariantLegacyFilesUntouched();
+        assertFalse(Files.exists(newDir().resolve(".legacy-config-pending")));
+        assertTrue(Files.isRegularFile(newDir().resolve(".legacy-account-pending")));
     }
 }
