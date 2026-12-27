@@ -309,7 +309,7 @@ public final class VersionSettingsPage extends VBox {
         versionActionBox.setManaged(false);
 
         Label manageHint = new Label("重命名会同时改 versions 下的目录名；删除会连存档和 Mod 一起删。"
-                + "「导出启动脚本」在版本目录里生成 launch.bat（命令与真实启动一致）；"
+                + "「导出启动脚本」在版本目录里生成 launch.bat（只记录版本与身份模式，运行时由启动器解析账号并组装真实启动参数，不写令牌）；"
                 + "「补全文件」按 SHA1 重新校验并补下缺失 / 损坏的文件。");
         manageHint.getStyleClass().add("settings-hint");
         manageHint.setWrapText(true);

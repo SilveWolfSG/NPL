@@ -550,9 +550,9 @@ public final class AppShell extends StackPane {
     /**
      * 「导出启动脚本」：生成 {@code versions/<id>/launch.bat}。
      *
-     * <p>命令行完全复用真实启动的组装逻辑
-     * （{@link LaunchController#buildLaunchCommandLine}）：JVM 参数 / classpath / 主类 /
-     * 游戏参数与点「启动游戏」时逐个 token 一致，只是不拉起进程。</p>
+     * <p>脚本里只写启动器入口、版本 id、游戏目录、工作目录和导出时确定的模式
+     * （见 {@link LaunchController#writeLaunchScript(String)}）：账号、令牌与展开后的
+     * 启动命令都不落进脚本，运行脚本时再由启动器入口按当前账号和启动设置解析。</p>
      */
     private void exportLaunchScript() {
         LauncherService.InstalledVersion version = versionSettings.version();
@@ -566,19 +566,14 @@ public final class AppShell extends StackPane {
             return;
         }
         versionSettings.setActionHint("正在生成启动脚本…");
-        // 生成命令要扫本机 JRE（缺 Java 时甚至会自动下载），不能占 JavaFX 线程
+        // 生成脚本只读写少量本地文件（不扫 JRE、不联网），仍放后台线程，别占 JavaFX 线程
         Thread writer = new Thread(() -> {
             try {
-                String commandLine = controller.buildLaunchCommandLine(id);
-                Path workingDir = controller.versionGameDir(id);
-                Path script = versionDir.resolve("launch.bat");
-                Files.writeString(script, batchScript(workingDir, commandLine),
-                        java.nio.charset.StandardCharsets.UTF_8);
-                // cmd.exe 单条命令行上限 8191 字符：命令太长时明确提示，别让人猜为什么点了没反应
-                String note = commandLine.length() > 8000
-                        ? "（命令较长，超过 cmd 的 8191 字符上限时可能启动失败）" : "";
+                LaunchController.ExportedLaunchScript exported = controller.writeLaunchScript(id);
                 Platform.runLater(() -> versionSettings.setActionHint(
-                        "已导出启动脚本：" + script + note));
+                        "已导出启动脚本：" + exported.script() + "（" + exported.mode().displayName()
+                                + "，运行时由本机启动器解析账号）。以前导出的旧脚本可能仍含正版令牌，"
+                                + "建议检查并重新导出。"));
             } catch (Throwable t) {
                 String message = t.getMessage();
                 if (message == null || message.isBlank()) {
@@ -642,20 +637,6 @@ public final class AppShell extends StackPane {
         }, "npl-update-mod");
         thread.setDaemon(true);
         thread.start();
-    }
-
-    /**
-     * launch.bat 内容：切到游戏目录 → 完整启动命令 → pause。
-     *
-     * <p>文件按 UTF-8 写，所以第二行先 {@code chcp 65001}：中文路径（例如本工作区
-     * {@code D:\MC启动器开发}）在系统默认代码页（936）下会被 cmd 读成乱码。</p>
-     */
-    private static String batchScript(Path workingDir, String commandLine) {
-        return "@echo off\r\n"
-                + "chcp 65001 >nul\r\n"
-                + "cd /d \"" + workingDir + "\"\r\n"
-                + commandLine + "\r\n"
-                + "pause\r\n";
     }
 
     // ===== 版本数据 =====
@@ -1281,10 +1262,16 @@ public final class AppShell extends StackPane {
     private void restoreSavedAccount(AccountStore.LoadResult result) {
         AccountInfo saved = result == null ? null : AccountStore.toAccountInfo(result.account());
         String problem = result == null ? null : result.message();
+        String inlineProblem = problem == null ? null : problem.replace('\r', ' ').replace('\n', '；');
         if (saved == null || !saved.isMicrosoft()) {
             account.setOfflineUser(controller.username());
-            if (result != null && result.status() != AccountStore.LoadStatus.MISSING && problem != null) {
-                account.setHint("已保存的正版账号读取失败：" + problem + "；当前为离线身份");
+            if (result != null && inlineProblem != null) {
+                if (result.status() == AccountStore.LoadStatus.MISSING) {
+                    // 没保存账号（或已退出登录）但旧目录还留着明文副本：只提示处理残留，不冒充读取失败
+                    account.setHint("注意：" + inlineProblem);
+                } else {
+                    account.setHint("已保存的正版账号读取失败：" + inlineProblem + "；当前为离线身份");
+                }
             }
             return;
         }
@@ -1292,12 +1279,12 @@ public final class AppShell extends StackPane {
             // 正版账号已保存，但用户上次切到了离线身份 —— 保留令牌，左栏显示离线
             account.setOfflineUser(controller.username());
             account.setHint("正版账号已保存（" + saved.username() + "），当前为离线身份，点「正版」可切回"
-                    + (problem == null ? "" : "；注意：" + problem));
+                    + (inlineProblem == null ? "" : "；注意：" + inlineProblem));
             return;
         }
         account.setMicrosoftAccount(saved);
         account.setHint("已登录正版：" + saved.username()
-                + (problem == null ? "" : "（注意：" + problem + "）"));
+                + (inlineProblem == null ? "" : "（注意：" + inlineProblem + "）"));
     }
 
     /** 切到离线身份：保留正版令牌，下次启动游戏立即用离线身份。 */
@@ -1369,11 +1356,21 @@ public final class AppShell extends StackPane {
                             "login_cancelled", "登录已取消，本次获取的账号未保存");
                 }
                 // 取消检查一路带到落盘前：关闭窗口后旧线程即使已经换完令牌，也不会写回账号文件
-                return controller.completeMicrosoftLogin(clientId, token, attempt::isCancelled);
+                AccountInfo account = controller.completeMicrosoftLogin(clientId, token, attempt::isCancelled);
+                // 正常返回表示服务已经落盘提交；之后再到达的关窗 / 取消不能丢弃这次成功
+                attempt.markCommitted();
+                return account;
             }
         };
         LoginDialog dialog = new LoginDialog(window(), flow, saved -> {
-            if (attempt.isCancelled() || activeLogin != attempt) {
+            if (activeLogin != attempt) {
+                if (attempt.isCommitted()) {
+                    // 已被新的登录替换或退出登录作废：不直接改界面，按磁盘真实状态同步一次
+                    controller.loadSavedAccount(this::restoreSavedAccount);
+                }
+                return;
+            }
+            if (!attempt.isCommitted() && attempt.isCancelled()) {
                 return;
             }
             // 热切换：登录成功后左栏立刻变正版身份；LaunchController 下次启动会重新读
@@ -1382,7 +1379,9 @@ public final class AppShell extends StackPane {
             controller.setPreferOffline(false);
             LauncherConfig.savePreferOffline(false);
             account.setMicrosoftAccount(saved);
-            account.setHint("已登录正版：" + saved.username() + "，下次启动游戏立即使用正版身份");
+            String legacyWarning = controller.legacyAccountWarning();
+            account.setHint("已登录正版：" + saved.username() + "，下次启动游戏立即使用正版身份"
+                    + (legacyWarning == null ? "" : "；注意：" + legacyWarning));
         });
         // LoginDialog 自己已在 onHidden 里停止轮询；这里再挂一个监听，窗口隐藏（关闭 / 取消 / 成功后自动关窗）时作废本次登录
         dialog.stage().addEventHandler(WindowEvent.WINDOW_HIDDEN, e -> attempt.cancel());
@@ -1394,6 +1393,8 @@ public final class AppShell extends StackPane {
     private void logoutMicrosoft() {
         if (activeLogin != null) {
             activeLogin.cancel();
+            // 防止已提交的旧登录回调在退出登录成功后把界面重新显示为正版
+            activeLogin = null;
         }
         try {
             controller.logout();
@@ -1406,13 +1407,16 @@ public final class AppShell extends StackPane {
         controller.setPreferOffline(true);
         LauncherConfig.savePreferOffline(true);
         account.setOfflineUser(controller.username());
+        String legacyWarning = controller.legacyAccountWarning();
         account.setHint("已退出正版登录，当前离线身份 " + controller.username()
-                + "（下次启动游戏立即用离线身份）");
+                + "（下次启动游戏立即用离线身份）"
+                + (legacyWarning == null ? "" : "；注意：" + legacyWarning));
     }
 
     /** 一次微软登录的令牌：对话框关闭 / 取消 / 被新登录替换 / 退出登录时作废，晚到的结果不能再保存或改界面。 */
     private static final class LoginAttempt {
         private final AtomicBoolean cancelled = new AtomicBoolean();
+        private volatile boolean committed;
 
         void cancel() {
             cancelled.set(true);
@@ -1420,6 +1424,15 @@ public final class AppShell extends StackPane {
 
         boolean isCancelled() {
             return cancelled.get();
+        }
+
+        /** 服务已把账号落盘并正常返回：之后关窗 / 取消不能再丢弃这次成功。 */
+        void markCommitted() {
+            committed = true;
+        }
+
+        boolean isCommitted() {
+            return committed;
         }
     }
 

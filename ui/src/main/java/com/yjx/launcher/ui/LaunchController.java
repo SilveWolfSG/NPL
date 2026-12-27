@@ -8,6 +8,7 @@ import com.yjx.launcher.auth.MicrosoftAuth;
 import com.yjx.launcher.auth.MicrosoftToken;
 import com.yjx.launcher.install.Installer;
 import com.yjx.launcher.launch.LaunchBuilder;
+import com.yjx.launcher.launch.LaunchScript;
 import com.yjx.launcher.loader.LoaderType;
 import com.yjx.launcher.loader.LoaderVersion;
 import com.yjx.launcher.mod.ResourceProject;
@@ -334,7 +335,7 @@ public final class LaunchController implements AutoCloseable {
         return busy.get();
     }
 
-    // ===== 导出启动脚本（只组装命令，不启动进程） =====
+    // ===== 导出启动脚本（只生成入口脚本，不启动进程、不写任何凭据） =====
 
     /** 该版本实际作为游戏目录的路径（版本隔离下是 {@code versions/<id>}）。 */
     public Path versionGameDir(String versionId) {
@@ -347,43 +348,70 @@ public final class LaunchController implements AutoCloseable {
     }
 
     /**
-     * 只组装该版本的<b>完整启动命令行</b>，不启动游戏（「导出启动脚本」用）。
+     * 导出启动脚本时使用的身份模式：导出那一刻决定，并写进脚本的 {@code --mode} 参数。
      *
-     * <p>解析路径与真实启动完全一致（{@link LauncherService#buildInstalledCommand}）：
-     * 读版本 JSON / 合并 inheritsFrom / resolve 依赖 / 定位 client jar / 挑 JRE 并回填
-     * java 路径与大版本，再交给 {@code LaunchBuilder.buildCommand}；账号用当前身份
-     * （登录了正版用本地保存的正版令牌，否则用离线身份）。</p>
+     * <ul>
+     *   <li>当前选了离线身份（{@code preferOffline=true}）→ 离线模式，即使保存着正版账号；</li>
+     *   <li>保存了可读的正版账号且没选离线 → 正版模式；</li>
+     *   <li>没有保存正版账号 → 离线模式。</li>
+     * </ul>
      *
-     * <p><b>同步阻塞</b>：会扫本机 JRE，且本机缺 Java 时可能触发自动下载，
-     * 所以 UI 请放到后台线程调用。</p>
-     *
-     * @return 已按 Windows 规则加好引号的命令行，可直接写进 .bat
+     * <p>只看本地账号文件是否存在（不刷新、不联网）；运行期是否续期成功由启动器入口处理，
+     * 正版模式下续期失败会直接报错，不会退回离线。</p>
      */
-    public String buildLaunchCommandLine(String versionId) throws Exception {
-        LauncherService svc = service;
-        if (svc == null) {
-            throw new IOException("启动器还没准备好，稍后再试");
+    public LaunchScript.Mode launchScriptMode() {
+        boolean offlinePreferred = preferOffline;
+        boolean hasSavedPremium = false;
+        if (!offlinePreferred) {
+            try {
+                AccountInfo saved = savedMicrosoftAccount();
+                hasSavedPremium = saved != null && saved.isMicrosoft();
+            } catch (RuntimeException ignored) {
+                hasSavedPremium = false;
+            }
         }
-        List<String> command = svc.buildInstalledCommand(versionId, currentAccountQuietly(),
-                launchOptions(versionId));
-        return LaunchBuilder.toWindowsCommandLine(command);
+        return LaunchScript.modeFor(offlinePreferred, hasSavedPremium);
+    }
+
+    /** 导出结果：脚本路径、写入时的身份模式，以及脚本全文（不含任何凭据）。 */
+    public record ExportedLaunchScript(Path script, LaunchScript.Mode mode, String content) {
     }
 
     /**
-     * 当前账号：登录了正版就用本地保存的令牌（<b>不联网续期</b>，导出脚本只快照一次），
-     * 否则用离线身份（{@code AccountInfo.offline(username)}）。
+     * 在当前版本目录下写出 {@code launch.bat}（只覆盖同路径的导出目标，不扫描或改动其他脚本）。
+     *
+     * <p>脚本只包含启动器可执行入口、版本 id、游戏根目录、工作目录与导出时确定的模式；
+     * 不展开 JVM / 游戏参数，不写用户名字、UUID 或任何令牌。运行脚本时由启动器入口
+     * （{@link Launcher#main(String[])}）按当前账号与启动设置重新组装真实命令。</p>
+     *
+     * <p>导出只要求版本 JSON 存在且能定位启动器入口，不扫 JRE、不联网、不触发补全或下载；
+     * 仍会读写磁盘，UI 请放到后台线程调用。</p>
+     *
+     * @throws IOException 启动器未就绪、版本未安装、无法定位启动器入口或写入失败
      */
-    private AccountInfo currentAccountQuietly() {
-        LauncherService svc = service;
-        try {
-            AccountInfo saved = svc == null ? null : svc.savedAccount();
-            if (saved != null && saved.isMicrosoft()) {
-                return saved;
-            }
-        } catch (Throwable ignored) {
-            // 读不到账号文件就按离线处理
+    public ExportedLaunchScript writeLaunchScript(String versionId) throws IOException {
+        if (service == null) {
+            throw new IOException("启动器还没准备好，稍后再试");
         }
-        return AccountInfo.offline(username);
+        final String id;
+        try {
+            id = LaunchScript.validateVersionId(versionId);
+        } catch (IllegalArgumentException e) {
+            throw new IOException(e.getMessage(), e);
+        }
+        Path root = gameDir.toAbsolutePath().normalize();
+        Path versionDir = root.resolve("versions").resolve(id);
+        if (!Files.isRegularFile(versionDir.resolve(id + ".json"))) {
+            throw new IOException("该版本还没安装（找不到 " + id + ".json），先安装/启动一次再导出");
+        }
+        Path launcherEntry = ScriptLaunchEntry.resolve();
+        LaunchScript.Mode mode = launchScriptMode();
+        Path workingDir = versionGameDir(id);
+        LaunchScript.Spec spec = new LaunchScript.Spec(launcherEntry, workingDir, root, id, mode);
+        String content = LaunchScript.renderBatch(spec);
+        Path script = versionDir.resolve("launch.bat");
+        Files.writeString(script, content, java.nio.charset.StandardCharsets.UTF_8);
+        return new ExportedLaunchScript(script, mode, content);
     }
 
     /**
@@ -1527,6 +1555,18 @@ public final class LaunchController implements AutoCloseable {
         }
     }
 
+    /**
+     * 旧版账号目录里是否还残留明文账号副本的提醒；没有残留返回 null。
+     * 只检查旧文件是否存在，不读取其内容，也不改动文件。
+     */
+    public String legacyAccountWarning() {
+        LauncherService current = service;
+        if (current != null) {
+            return current.legacyAccountWarning();
+        }
+        return AccountStore.legacyPlaintextWarning();
+    }
+
     // 下面三个方法在 LoginDialog 的专用后台线程上同步调用：设备码轮询可能持续几分钟，
     // 不能占用单线程 worker，否则安装/启动任务会被堵住。
     public MicrosoftAuth.DeviceCode requestDeviceCode(String clientId) throws Exception {
@@ -1543,7 +1583,8 @@ public final class LaunchController implements AutoCloseable {
 
     /**
      * 同 {@link #completeMicrosoftLogin(String, MicrosoftToken)}，额外传入本次登录的取消检查：
-     * 登录对话框关闭 / 取消后，晚到的结果不再写回账号文件。
+     * 取消先到则本次结果不写回账号文件；正常返回表示服务已提交成功，之后到达的取消不再撤销，
+     * 调用方仍应把这个账号结果交给界面同步。
      */
     public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken token,
                                               BooleanSupplier cancelled) throws Exception {
