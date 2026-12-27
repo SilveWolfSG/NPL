@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 微软账号登录：OAuth 设备码流程 → Xbox Live → XSTS → Minecraft 服务。
@@ -81,11 +82,48 @@ public final class MicrosoftAuth {
             return kind;
         }
 
-        /** 服务端错误码（如 invalid_grant / InvalidToken）；没有时可能为 null。 */
+        /**
+         * 可安全展示的错误码（如 invalid_grant / InvalidToken）。
+         * 服务端返回的未知错误码不会写进这里，只用固定的安全码或 null。
+         */
         public String errorCode() {
             return errorCode;
         }
     }
+
+    /** 服务端失败响应的安全展示结果：errorCode 只会是已知固定值或 null，message 已脱敏。 */
+    record SafeError(String errorCode, String message) {
+    }
+
+    /** 微软 OAuth 允许直接展示、写进异常元数据的错误码。 */
+    private static final Set<String> SAFE_OAUTH_ERROR_CODES = Set.of(
+            "invalid_grant", "interaction_required", "consent_required", "login_required",
+            "invalid_client", "unauthorized_client", "temporarily_unavailable", "server_error",
+            "access_denied", "invalid_request", "unsupported_grant_type", "invalid_scope",
+            "expired_token", "authorization_pending", "slow_down", "authorization_declined",
+            "bad_verification_code"
+    );
+
+    /**
+     * Minecraft 服务（令牌兑换 / 游戏档案）允许展示的错误码。
+     * 键是去掉下划线、连字符和空格后的小写形式，值固定由这里给出，不回显服务端原值。
+     */
+    private static final Map<String, String> SAFE_MINECRAFT_ERROR_CODES = Map.ofEntries(
+            Map.entry("notfound", "NOT_FOUND"),
+            Map.entry("unauthorized", "UNAUTHORIZED"),
+            Map.entry("forbidden", "FORBIDDEN"),
+            Map.entry("badrequest", "BAD_REQUEST"),
+            Map.entry("toomanyrequests", "TOO_MANY_REQUESTS"),
+            Map.entry("internalservererror", "INTERNAL_SERVER_ERROR"),
+            Map.entry("serviceunavailable", "SERVICE_UNAVAILABLE"),
+            Map.entry("badgateway", "BAD_GATEWAY"),
+            Map.entry("gatewaytimeout", "GATEWAY_TIMEOUT"),
+            Map.entry("methodnotallowed", "METHOD_NOT_ALLOWED")
+    );
+
+    private static final String OAUTH_UNKNOWN_ERROR = "unknown_error";
+    private static final String PROFILE_UNKNOWN_ERROR = "profile_error";
+    private static final String MINECRAFT_LOGIN_UNKNOWN_ERROR = "minecraft_error";
 
     private final Http http;
     private final String clientId;
@@ -193,7 +231,10 @@ public final class MicrosoftAuth {
                     new Pending("微软登录服务暂时不可用，稍后自动重试");
             default -> {
                 String desc = shortText(redactSecrets(str(json, "error_description"), deviceCode), 200);
-                yield new Failed(redactSecrets("登录失败：" + error + " " + desc, deviceCode));
+                // 未知的 error 码不直接展示，避免服务端把任意内容塞进界面文案
+                String label = SAFE_OAUTH_ERROR_CODES.contains(error) ? error : "未知错误";
+                yield new Failed(redactSecrets("登录失败：" + label + (desc.isEmpty() ? "" : " " + desc),
+                        deviceCode));
             }
         };
     }
@@ -260,7 +301,8 @@ public final class MicrosoftAuth {
                   "TokenType": "JWT"
                 }
                 """.formatted(escapeJson(msToken.accessToken()))).getAsJsonObject();
-        JsonObject xbl = postJson(XBL_URL, xblReq);
+        JsonObject xbl = postJson(XBL_URL, xblReq,
+                msToken.accessToken(), msToken.refreshToken());
         String xblToken = str(xbl, "Token");
         String userHash = null;
         String xuid = "0";
@@ -291,10 +333,11 @@ public final class MicrosoftAuth {
                   "TokenType": "JWT"
                 }
                 """.formatted(xblToken)).getAsJsonObject();
-        JsonObject xsts = postJson(XSTS_URL, xstsReq);
+        JsonObject xsts = postJson(XSTS_URL, xstsReq,
+                msToken.accessToken(), msToken.refreshToken(), xblToken);
         String xstsToken = str(xsts, "Token");
         if (xstsToken == null || xstsToken.isBlank()) {
-            throw new AuthException(AuthErrorKind.OTHER, str(xsts, "XErr"),
+            throw new AuthException(AuthErrorKind.OTHER, knownXboxErrorCode(str(xsts, "XErr")),
                     describeXstsError(xsts, msToken.accessToken(), msToken.refreshToken(), xblToken));
         }
 
@@ -302,21 +345,14 @@ public final class MicrosoftAuth {
         JsonObject mcReq = JsonParser.parseString("""
                 {"identityToken": "XBL3.0 x=%s;%s"}
                 """.formatted(userHash, xstsToken)).getAsJsonObject();
-        JsonObject mc = postJson(MC_LOGIN_URL, mcReq);
+        JsonObject mc = postJson(MC_LOGIN_URL, mcReq,
+                msToken.accessToken(), msToken.refreshToken(), xstsToken);
         String mcToken = str(mc, "access_token");
         if (mcToken == null || mcToken.isBlank()) {
             // 把服务端给的原因带出来（之前只报「兑换失败」，看不到是权限 / 令牌 / 风控）
-            String detail = str(mc, "errorMessage");
-            if (detail == null || detail.isBlank()) {
-                detail = str(mc, "error");
-            }
-            if (detail == null || detail.isBlank()) {
-                detail = mc.toString();
-            }
-            detail = shortText(redactSecrets(detail,
-                    msToken.accessToken(), msToken.refreshToken(), xstsToken), 300);
-            throw new AuthException(AuthErrorKind.OTHER, str(mc, "error"),
-                    "兑换 Minecraft 令牌失败：" + detail);
+            SafeError failure = minecraftLoginError(mc,
+                    msToken.accessToken(), msToken.refreshToken(), xstsToken);
+            throw new AuthException(AuthErrorKind.OTHER, failure.errorCode(), failure.message());
         }
         long expiresIn = longOf(mc, "expires_in", 86400L);
         if (expiresIn <= 0) {
@@ -329,24 +365,14 @@ public final class MicrosoftAuth {
             profile = getJson(MC_PROFILE_URL, mcToken);
         } catch (IOException e) {
             throw transportError("读取 Minecraft 游戏档案失败", e,
-                    msToken.refreshToken(), mcToken);
+                    msToken.accessToken(), msToken.refreshToken(), mcToken);
         }
         String uuid = str(profile, "id");
         String name = str(profile, "name");
         if (uuid == null || name == null) {
-            String err = str(profile, "error");
-            if (err != null && !"NOT_FOUND".equalsIgnoreCase(err)) {
-                // 401 Unauthorized / 403 等不是「没买游戏」，不要把原因误报成未购买
-                String em = str(profile, "errorMessage");
-                String safeEm = em == null || em.isBlank() ? ""
-                        : shortText(redactSecrets(em,
-                        msToken.accessToken(), msToken.refreshToken(), mcToken), 200);
-                throw new AuthException(AuthErrorKind.OTHER, err,
-                        "读取 Minecraft 游戏档案失败：" + err + (safeEm.isEmpty() ? "" : " " + safeEm));
-            }
-            // 没有档案通常是「这个微软账号没买过 Minecraft」
-            throw new AuthException(AuthErrorKind.OTHER, err,
-                    "该微软账号没有 Minecraft Java 版游戏档案（可能未购买）");
+            SafeError failure = profileError(profile,
+                    msToken.accessToken(), msToken.refreshToken(), mcToken);
+            throw new AuthException(AuthErrorKind.OTHER, failure.errorCode(), failure.message());
         }
 
         // 注意：MC 的 expires_in 单位是秒（通常 86400 = 24 小时），MinecraftSession 同样按秒记录；
@@ -395,34 +421,113 @@ public final class MicrosoftAuth {
     static AuthException tokenError(JsonObject json, String... secrets) {
         String error = str(json, "error");
         if (error == null || error.isBlank()) {
-            error = "unknown_error";
+            error = OAUTH_UNKNOWN_ERROR;
         }
         String desc = shortText(redactSecrets(str(json, "error_description"), secrets), 200);
         AuthErrorKind kind;
+        String safeCode;
         String message;
         switch (error) {
             case "invalid_grant", "interaction_required", "consent_required", "login_required" -> {
                 // invalid_grant 含 refresh_token 过期 / 被撤销 / 被改密失效，error_description 里通常带 AADSTS 码
                 kind = AuthErrorKind.REAUTH_REQUIRED;
+                safeCode = error;
                 message = "微软登录授权已失效（" + error + "），请重新登录"
                         + (desc.isEmpty() ? "" : "：" + desc);
             }
             case "invalid_client", "unauthorized_client" -> {
                 kind = AuthErrorKind.CLIENT_CONFIG;
+                safeCode = error;
                 message = "微软登录配置无效（" + error + "）：请检查设置里的 Azure 应用 client_id 是否为公共客户端"
                         + (desc.isEmpty() ? "" : "：" + desc);
             }
             case "temporarily_unavailable", "server_error" -> {
                 kind = AuthErrorKind.TRANSIENT;
+                safeCode = error;
                 message = "微软登录服务暂时不可用（" + error + "），请稍后重试"
                         + (desc.isEmpty() ? "" : "：" + desc);
             }
             default -> {
                 kind = AuthErrorKind.OTHER;
-                message = "微软返回错误：" + error + (desc.isEmpty() ? "" : " " + desc);
+                if (SAFE_OAUTH_ERROR_CODES.contains(error)) {
+                    safeCode = error;
+                    message = "微软返回错误：" + error + (desc.isEmpty() ? "" : " " + desc);
+                } else {
+                    // 未知错误码只给通用提示，不进异常消息，也不作为 errorCode 元数据保留
+                    safeCode = OAUTH_UNKNOWN_ERROR;
+                    message = "微软返回错误（未知错误）" + (desc.isEmpty() ? "" : "：" + desc);
+                }
             }
         }
-        return new AuthException(kind, error, redactSecrets(message, secrets));
+        return new AuthException(kind, safeCode, redactSecrets(message, secrets));
+    }
+
+    /**
+     * 把 Minecraft 游戏档案失败响应转成可安全展示的结果。
+     *
+     * <p>服务端的 error 字段只用于和允许列表匹配：NOT_FOUND 仍提示未购买；已知的授权 / 档案错误码
+     * 用固定的大写码展示，不会被误报成未购买；其它未知值一律显示通用提示，也不写进异常元数据。
+     * errorMessage 先用调用方传入的已知令牌完整脱敏，再截断。</p>
+     */
+    static SafeError profileError(JsonObject profile, String... secrets) {
+        String raw = str(profile, "error");
+        if (raw == null || raw.isBlank()) {
+            // 没有 error 字段又缺 id/name：沿用「没有档案」的提示，不展示响应里的其它内容
+            return new SafeError(null, "该微软账号没有 Minecraft Java 版游戏档案（可能未购买）");
+        }
+        String code = canonicalMinecraftCode(raw);
+        if ("NOT_FOUND".equals(code)) {
+            // 没有档案通常是「这个微软账号没买过 Minecraft」；errorMessage 不展示，避免带出无关内容
+            return new SafeError("NOT_FOUND", "该微软账号没有 Minecraft Java 版游戏档案（可能未购买）");
+        }
+        String em = str(profile, "errorMessage");
+        String safeEm = em == null || em.isBlank() ? ""
+                : shortText(redactSecrets(em, secrets), 200);
+        if (code != null) {
+            // 401 Unauthorized / 403 Forbidden 等不是「没买游戏」，不要把原因误报成未购买
+            return new SafeError(code, "读取 Minecraft 游戏档案失败：" + code
+                    + (safeEm.isEmpty() ? "" : " " + safeEm));
+        }
+        return new SafeError(PROFILE_UNKNOWN_ERROR, "读取 Minecraft 游戏档案失败（未知错误）"
+                + (safeEm.isEmpty() ? "" : " " + safeEm));
+    }
+
+    /**
+     * 把 login_with_xbox 的失败响应转成可安全展示的结果。
+     * 只展示允许列表里的错误码和脱敏后的 errorMessage；不再把整个响应对象或未知 error 原样带出。
+     */
+    static SafeError minecraftLoginError(JsonObject mc, String... secrets) {
+        String code = canonicalMinecraftCode(str(mc, "error"));
+        String em = str(mc, "errorMessage");
+        String safeEm = em == null || em.isBlank() ? ""
+                : shortText(redactSecrets(em, secrets), 300);
+        if (code != null) {
+            return new SafeError(code, "兑换 Minecraft 令牌失败：" + code
+                    + (safeEm.isEmpty() ? "" : " " + safeEm));
+        }
+        return new SafeError(MINECRAFT_LOGIN_UNKNOWN_ERROR, "兑换 Minecraft 令牌失败（未知错误）"
+                + (safeEm.isEmpty() ? "" : " " + safeEm));
+    }
+
+    /** 服务端 error 只做允许列表匹配，返回固定安全码；未知值返回 null。 */
+    private static String canonicalMinecraftCode(String raw) {
+        if (raw == null || raw.isBlank() || raw.length() > 64) {
+            return null;
+        }
+        StringBuilder key = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '_' || c == '-' || Character.isWhitespace(c)) {
+                continue;
+            }
+            key.append(Character.toLowerCase(c));
+        }
+        return SAFE_MINECRAFT_ERROR_CODES.get(key.toString());
+    }
+
+    /** 只把已知的 Xbox 错误码写进异常元数据，服务端返回的未知值不保留。 */
+    private static String knownXboxErrorCode(String code) {
+        return code != null && mapXboxCode(code) != null ? code : null;
     }
 
     private static AuthException transportError(String prefix, IOException e, String... secrets) {
@@ -431,9 +536,15 @@ public final class MicrosoftAuth {
             return new AuthException(AuthErrorKind.TRANSIENT, null, prefix + "：" + reason, e);
         }
         // 网络异常原文可能带响应片段或请求信息；传了敏感值时只保留去掉敏感值后的原因，避免 cause 再泄露
-        IOException safeCause = new IOException(reason);
-        safeCause.setStackTrace(e.getStackTrace());
-        return new AuthException(AuthErrorKind.TRANSIENT, null, prefix + "：" + reason, safeCause);
+        return new AuthException(AuthErrorKind.TRANSIENT, null, prefix + "：" + reason,
+                safeCause(e, secrets));
+    }
+
+    /** 构造脱敏后的替代 cause：消息先完整脱敏再截断，只沿用原异常的栈帧，不挂原始 cause 链。 */
+    private static IOException safeCause(Throwable e, String... secrets) {
+        IOException safe = new IOException(shortReason(e, secrets));
+        safe.setStackTrace(e == null ? new StackTraceElement[0] : e.getStackTrace());
+        return safe;
     }
 
     /** 敏感值至少要这么长才参与整段匹配，避免把普通短词误伤。 */
@@ -474,7 +585,7 @@ public final class MicrosoftAuth {
         return com.yjx.launcher.net.JsonPost.postForm(http, url, body);
     }
 
-    private JsonObject postJson(String url, JsonObject payload) throws IOException {
+    private JsonObject postJson(String url, JsonObject payload, String... secrets) throws IOException {
         String resp;
         try {
             resp = com.yjx.launcher.net.JsonPost.postJson(http, url, payload.toString());
@@ -483,9 +594,9 @@ public final class MicrosoftAuth {
             String msg = e.getMessage() == null ? "" : e.getMessage();
             if (msg.contains("InvalidToken")) {
                 throw new AuthException(AuthErrorKind.REAUTH_REQUIRED, "InvalidToken",
-                        "Xbox 令牌无效，请重新登录", e);
+                        "Xbox 令牌无效，请重新登录", safeCause(e, secrets));
             }
-            throw transportError("Xbox/Minecraft 服务请求失败", e);
+            throw transportError("Xbox/Minecraft 服务请求失败", e, secrets);
         }
         try {
             return JsonParser.parseString(resp).getAsJsonObject();
@@ -493,11 +604,21 @@ public final class MicrosoftAuth {
             // 纯文本错误响应（如 InvalidToken）不是合法 JSON：按错误码给出可读原因，不回显原始响应
             if (resp != null && resp.contains("InvalidToken")) {
                 throw new AuthException(AuthErrorKind.REAUTH_REQUIRED, "InvalidToken",
-                        "Xbox 令牌无效，请重新登录", e);
+                        "Xbox 令牌无效，请重新登录", parseFailureCause(e));
             }
             throw new AuthException(AuthErrorKind.OTHER, null,
-                    "Xbox/Minecraft 服务返回了无法解析的响应，请稍后重试", e);
+                    "Xbox/Minecraft 服务返回了无法解析的响应，请稍后重试", parseFailureCause(e));
         }
+    }
+
+    /** 响应无法解析时的替代 cause：不保留服务端原文片段，只记异常类型与栈帧。 */
+    private static IOException parseFailureCause(Throwable e) {
+        IOException safe = new IOException("响应无法解析 ("
+                + (e == null ? "未知错误" : e.getClass().getSimpleName()) + ")");
+        if (e != null) {
+            safe.setStackTrace(e.getStackTrace());
+        }
+        return safe;
     }
 
     private JsonObject getJson(String url, String bearer) throws IOException {
@@ -534,7 +655,7 @@ public final class MicrosoftAuth {
             return mapped;
         }
         StringBuilder sb = new StringBuilder(fallback);
-        String safeCode = redactSecrets(code, secrets);
+        String safeCode = shortText(redactSecrets(code, secrets), 60);
         if (safeCode != null && !safeCode.isBlank()) {
             sb.append("（code=").append(safeCode).append("）");
         }

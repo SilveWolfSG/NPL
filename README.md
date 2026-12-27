@@ -96,9 +96,22 @@ powershell -ExecutionPolicy Bypass -File build-exe.ps1
 2. 支持的帐户类型选「个人 Microsoft 帐户」；重定向 URI 留空
 3. 复制「应用程序(客户端) ID」；进入「Authentication」→ 允许公共客户端流（Allow public client flows）= 是 → 保存
 4. 把 ID 写进 `secrets\client-id.txt`（一行文本，已 gitignore），或设置环境变量 `NPL_CLIENT_ID`；也可以在启动器的设置里直接填
-5. 跑 `build-exe.ps1`：ID 只在打包时注入进 exe，**源码仓库里不会出现**；打包结束自动清理临时文件（即使中途失败也会清理）。也可以不注入，让用户在启动器设置里自己填。直接跑 `gradle :ui:installDist` / `gradle :ui:build` 不会注入 client_id（Gradle 层默认强制排除，防止残留文件被误打进公开产物）；确实需要手动注入时得显式加 `-PnplAllowClientIdInjection=true`，并自行清理残留
+5. 公开版**不内置默认 client_id**，也可以不注入，让用户在启动器设置里自己填。只有要做本地私人构建时才按上面第 4 步提供 ID，再跑 `build-exe.ps1`：ID 只在打包时注入到 UI 资源（`com/yjx/launcher/ui/client-id.properties`），**源码仓库里不会出现**；打包结束会清理临时的 `client-id.properties`（即使中途失败也会清理）。直接跑 `gradle :ui:installDist` / `gradle :ui:build` 不会注入 client_id（Gradle 层默认强制排除残留文件，防止被误打进公开产物）；确实需要手动注入时得显式加 `-PnplAllowClientIdInjection=true`，并自行清理残留
+
+> **私人构建的产物与分发前核对**
+> - 私人 ID 会留在生成的 UI JAR 里：`dist\NPL\app\ui-0.1.1.jar` 含注入的 `client-id.properties`；构建过程还可能同时留下 `ui\build\libs\ui-0.1.1.jar` 与 `ui\build\install\ui\lib\ui-0.1.1.jar`（installDist 产物）。清理临时 `client-id.properties` **不会**清空已经生成的私人 JAR，需要自行清理这些产物，或重新做一次不含 ID 的公开构建。
+> - 公开包与私人包共用同一套 launcher 与 `NPL.exe`，两者的 `NPL.exe` 文件哈希可能相同，**单看 EXE 无法判断是公开版还是私人版**。
+> - 发布 / 分发前必须核对**整个包**：检查 `app\ui-0.1.1.jar` 中是否含有 `com/yjx/launcher/ui/client-id.properties`（`build-exe.ps1` 在打包时会校验 `ui\build\install\ui\lib\ui-0.1.1.jar`，但不会替你清理 `ui\build\libs` 等其它已生成产物），不要把私人构建的 JAR 混进公开分发包。
 
 > ⚠️ **Mojang AppID 审核**：Minecraft 服务端对 `login_with_xbox` 有应用白名单，新注册的 Azure 应用即使上述配置全对，也会在兑换 Minecraft 令牌时报 `403 Invalid app registration`，必须向 Mojang [提交 AppID 审核](https://aka.ms/mce-reviewappid)（每周审核一次）通过后才可用。
+
+## 账号凭据与旧文件
+
+- **Windows 加密存储**：微软账号的访问令牌 / 刷新令牌使用 Windows DPAPI 按当前 Windows 用户加密后保存到 `%USERPROFILE%\.nullpointer\account.json`（v2 格式，`protection=dpapi`）；`type`、`name`、`uuid`、`xuid`、`acquiredAtMillis` 等非敏感字段仍为明文。上述保护针对磁盘上的账号文件，不承诺内存中的令牌一定会被清零。
+- **不支持的环境不回退明文**：只有 Windows 提供 DPAPI；非 Windows 或 DPAPI 不可用时不会退回明文写入，保存会失败并提示账号凭据未保存，无法解密时也会提示重新登录。密文绑定当前 Windows 用户和电脑，更换 Windows 用户、重装系统或把账号文件拷到别的电脑通常无法解密，需要重新登录。
+- **旧版明文自动迁移**：旧目录 `~/.ylauncher/account.json` 里的明文账号会在首次加载时自动加密迁移到新位置，成功后继续使用原账号；迁移失败时保留原文件并提示，账号仍可能可用，但明文仍在磁盘上，请按提示重新登录以完成加密保存。
+- **旧目录副本清理**：迁移成功后，如果旧目录里还有一份内容完全相同的明文 `account.json` 副本，会尝试自动删除；内容不同、无法读取或删除失败时不会自动删除，之后启动会持续提示，请手动检查并处理 `~/.ylauncher/account.json`。
+- **启动脚本导出（`launch.bat`）**：新版本导出的脚本只记录启动器入口、版本标识、游戏目录和导出时确定的身份模式，不写入正版访问令牌、刷新令牌、用户名或展开后的启动命令；脚本运行时由本机启动器入口按当前配置重新解析身份并组装真实启动参数。正版模式下必须使用当前 Windows 用户已保存且可续期的正版账号，续期或解析失败会报错退出，不会自动改用离线身份；离线模式在运行时读取当前配置的离线用户名。脚本依赖本机打包后的启动器入口（开发环境下未打包运行无法导出），更换 Windows 用户、电脑或退出登录后旧的正版脚本需要重新登录/重新导出。**此前旧版本导出的 `launch.bat` 可能包含正版访问令牌，请检查并重新导出覆盖，确认不含令牌后再使用，不要分享旧版脚本。**
 
 ## 模块结构
 

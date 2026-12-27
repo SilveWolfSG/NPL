@@ -9,6 +9,7 @@ import com.yjx.launcher.mod.ResourceType;
 import com.yjx.launcher.mod.SearchQuery;
 import com.yjx.launcher.net.Downloader;
 import com.yjx.launcher.net.Http;
+import com.yjx.launcher.net.UrlRedactor;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +44,11 @@ final class ResourceCommand {
     private static final Set<String> FLAGS = Set.of("keep", "help");
 
     static void run(List<String> args) throws Exception {
+        run(args, new Http());
+    }
+
+    /** 包内可见：测试可以传入替换了底层 HttpClient 的实例，不发起真实网络请求。 */
+    static void run(List<String> args, Http http) throws Exception {
         Parsed parsed = Parsed.of(args);
         if (parsed.positional.isEmpty() || parsed.flags.contains("help")) {
             usage();
@@ -51,15 +57,15 @@ final class ResourceCommand {
         String sub = parsed.positional.get(0);
         switch (sub) {
             case "categories" -> printCategories(parsed);
-            case "versions" -> versions(parsed);
-            case "download" -> download(parsed);
-            default -> search(parsed);
+            case "versions" -> versions(parsed, http);
+            case "download" -> download(parsed, http);
+            default -> search(parsed, http);
         }
     }
 
     // ===== 搜索 =====
 
-    private static void search(Parsed parsed) throws Exception {
+    private static void search(Parsed parsed, Http http) throws Exception {
         ResourceType type = parseType(parsed.positional.get(0));
         if (type == null) {
             System.out.println("未知资源类型: " + parsed.positional.get(0));
@@ -115,7 +121,7 @@ final class ResourceCommand {
                 + "  来源=" + (useCf && useMr ? "双源" : useCf ? "CurseForge" : "Modrinth"));
         System.out.println();
 
-        ResourceSearcher searcher = new ResourceSearcher(new Http());
+        ResourceSearcher searcher = new ResourceSearcher(http);
         long start = System.currentTimeMillis();
         ResourceSearcher.SearchReport report = searcher.searchWithReport(type, query);
         long cost = System.currentTimeMillis() - start;
@@ -156,7 +162,7 @@ final class ResourceCommand {
 
     // ===== 版本列表 =====
 
-    private static void versions(Parsed parsed) throws Exception {
+    private static void versions(Parsed parsed, Http http) throws Exception {
         ResourceProject project = stubProject(parsed);
         String mcVersion = parsed.options.get("mc");
         Set<LoaderType> loaders = parseLoaders(parsed.options.get("loader"));
@@ -166,7 +172,7 @@ final class ResourceCommand {
                 + "  加载器=" + (loaders.isEmpty() ? "不限" : joinLoaders(loaders)));
         System.out.println();
 
-        ResourceSearcher searcher = new ResourceSearcher(new Http());
+        ResourceSearcher searcher = new ResourceSearcher(http);
         long start = System.currentTimeMillis();
         List<ResourceSearcher.ResourceVersion> list = searcher.versions(project, mcVersion, loaders);
         System.out.printf("可用版本 %d 个（耗时 %d ms）：%n%n", list.size(), System.currentTimeMillis() - start);
@@ -184,13 +190,13 @@ final class ResourceCommand {
                             ? "-" : String.join(", ", v.gameVersions()),
                     v.loaders() == null || v.loaders().isEmpty()
                             ? "-" : String.join(", ", v.loaders()));
-            System.out.println("      地址=" + nullToDash(v.downloadUrl()));
+            System.out.println("      地址=" + displayUrl(v.downloadUrl()));
         }
     }
 
     // ===== 真实下载 =====
 
-    private static void download(Parsed parsed) throws Exception {
+    private static void download(Parsed parsed, Http http) throws Exception {
         ResourceProject project = stubProject(parsed);
         String mcVersion = parsed.options.get("mc");
         Set<LoaderType> loaders = parseLoaders(parsed.options.get("loader"));
@@ -206,7 +212,7 @@ final class ResourceCommand {
         }
         Files.createDirectories(outDir);
 
-        ResourceSearcher searcher = new ResourceSearcher(new Http());
+        ResourceSearcher searcher = new ResourceSearcher(http);
         List<ResourceSearcher.ResourceVersion> list = searcher.versions(project, mcVersion, loaders);
         if (list.isEmpty()) {
             System.out.println("没有可下载的版本（项目 " + project.id() + "）");
@@ -220,7 +226,7 @@ final class ResourceCommand {
         System.out.println("下载: " + version.name() + "  (" + version.fileName() + ")");
         System.out.println("大小: " + ResourceSearcher.sizeText(version.size())
                 + "   sha1=" + nullToDash(version.sha1()));
-        System.out.println("地址: " + version.downloadUrl());
+        System.out.println("地址: " + displayUrl(version.downloadUrl()));
         System.out.println("目录: " + outDir.toAbsolutePath());
         System.out.println();
 
@@ -392,6 +398,18 @@ final class ResourceCommand {
 
     private static String nullToDash(String s) {
         return s == null || s.isBlank() ? "-" : s;
+    }
+
+    /**
+     * 终端展示用的下载地址：只保留 scheme / host / port / path，去掉 userinfo、查询串和片段
+     * （资源地址的查询串通常带临时签名）。只影响打印，实际下载仍使用原始 URL。
+     */
+    static String displayUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return "-";
+        }
+        String safe = UrlRedactor.redact(rawUrl);
+        return safe.isEmpty() ? "-" : safe;
     }
 
     private static String ellipsis(String s, int max) {
