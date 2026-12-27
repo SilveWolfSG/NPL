@@ -772,4 +772,315 @@ class DownloaderTest {
         assertArrayEquals(data, Files.readAllBytes(withSha));
         assertArrayEquals(data, Files.readAllBytes(withSize));
     }
+
+    // ===== 状态码与空响应 =====
+
+    @Test
+    @Timeout(25)
+    void http204IsRejectedEvenWithoutMetadataOrWithExplicitZeroSize() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        route("/no-content.bin", ex -> {
+            requests.incrementAndGet();
+            ex.sendResponseHeaders(204, -1);
+        });
+        Path noMeta = tempDir.resolve("no-meta-204.bin");
+        Path explicitZero = tempDir.resolve("explicit-zero-204.bin");
+        Path noMetaPart = tempDir.resolve("no-meta-204.bin.part");
+        Path explicitZeroPart = tempDir.resolve("explicit-zero-204.bin.part");
+        try (Downloader dl = new Downloader(new Http(), 2)) {
+            Downloader.Task first = new Downloader.Task("no-meta-204",
+                    baseUrl + "/no-content.bin?token=secret-204", noMeta, null, -1);
+            Downloader.Task second = new Downloader.Task("zero-204",
+                    baseUrl + "/no-content.bin", explicitZero, null, 0);
+            IOException error = assertThrows(IOException.class,
+                    () -> dl.downloadAll(List.of(first, second), null));
+            assertTrue(error.getMessage().contains("204"), "实际消息: " + error.getMessage());
+            assertFalse(error.getMessage().contains("secret-204"), "错误消息不能带查询串: " + error.getMessage());
+        }
+        assertEquals(6, requests.get(), "两个任务各按原策略重试 3 次");
+        assertFalse(Files.exists(noMeta), "无元数据的 204 不能生成 0 字节文件");
+        assertFalse(Files.exists(explicitZero), "即使显式 size==0，204 也不是有效文件响应");
+        assertFalse(Files.exists(noMetaPart));
+        assertFalse(Files.exists(explicitZeroPart));
+    }
+
+    @Test
+    @Timeout(25)
+    void http204PreservesExistingTargetAndLeavesNoPart() throws Exception {
+        byte[] old = utf8("OLD-TARGET-CONTENT");
+        byte[] good = pattern(32);
+        AtomicInteger requests = new AtomicInteger();
+        route("/no-content-existing.bin", ex -> {
+            requests.incrementAndGet();
+            ex.sendResponseHeaders(204, -1);
+        });
+        Path target = tempDir.resolve("no-content-existing.bin");
+        Files.write(target, old);
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("204-existing",
+                    baseUrl + "/no-content-existing.bin", target, sha1(good), good.length);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("204"), "实际消息: " + error.getMessage());
+        }
+        assertEquals(3, requests.get());
+        assertArrayEquals(old, Files.readAllBytes(target), "204 不能替换已有目标文件");
+        assertFalse(Files.exists(tempDir.resolve("no-content-existing.bin.part")));
+    }
+
+    @Test
+    @Timeout(25)
+    void http200EmptyBodyWithoutExpectedZeroIsRejectedAndKeepsExistingTarget() throws Exception {
+        byte[] old = utf8("OLD-TARGET-CONTENT");
+        byte[] good = pattern(64);
+        AtomicInteger requests = new AtomicInteger();
+        route("/empty-200.bin", ex -> {
+            requests.incrementAndGet();
+            ex.sendResponseHeaders(200, -1);
+        });
+        Path absent = tempDir.resolve("empty-200-absent.bin");
+        Path existing = tempDir.resolve("empty-200-existing.bin");
+        Files.write(existing, old);
+        try (Downloader dl = new Downloader(new Http(), 2)) {
+            Downloader.Task noMeta = new Downloader.Task("empty-absent",
+                    baseUrl + "/empty-200.bin", absent, null, -1);
+            Downloader.Task withExpectation = new Downloader.Task("empty-existing",
+                    baseUrl + "/empty-200.bin", existing, sha1(good), good.length);
+            IOException error = assertThrows(IOException.class,
+                    () -> dl.downloadAll(List.of(noMeta, withExpectation), null));
+            assertTrue(error.getMessage().contains("空响应"), "实际消息: " + error.getMessage());
+        }
+        assertEquals(6, requests.get(), "空响应按普通失败重试，两个任务共 6 次");
+        assertFalse(Files.exists(absent), "200 空体不能生成目标文件");
+        assertArrayEquals(old, Files.readAllBytes(existing), "200 空体不能替换已有目标文件");
+        assertFalse(Files.exists(tempDir.resolve("empty-200-absent.bin.part")));
+        assertFalse(Files.exists(tempDir.resolve("empty-200-existing.bin.part")));
+    }
+
+    @Test
+    void http200ExplicitZeroSizeOrEmptyDigestAllowsEmptyFile() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        route("/empty-allowed.bin", ex -> {
+            requests.incrementAndGet();
+            ex.sendResponseHeaders(200, -1);
+        });
+        Path bySize = tempDir.resolve("empty-by-size.bin");
+        Path byDigest = tempDir.resolve("empty-by-digest.bin");
+        try (Downloader dl = new Downloader(new Http(), 2)) {
+            Downloader.Task sizeZero = new Downloader.Task("size-zero",
+                    baseUrl + "/empty-allowed.bin", bySize, null, 0);
+            Downloader.Task emptyDigest = new Downloader.Task("empty-digest",
+                    baseUrl + "/empty-allowed.bin", byDigest,
+                    "da39a3ee5e6b4b0d3255bfef95601890afd80709", -1);
+            int fetched = dl.downloadAll(List.of(sizeZero, emptyDigest), null);
+            assertEquals(2, fetched);
+        }
+        assertEquals(2, requests.get());
+        assertTrue(Files.isRegularFile(bySize));
+        assertTrue(Files.isRegularFile(byDigest));
+        assertEquals(0, Files.size(bySize));
+        assertEquals(0, Files.size(byDigest));
+        assertFalse(Files.exists(tempDir.resolve("empty-by-size.bin.part")));
+        assertFalse(Files.exists(tempDir.resolve("empty-by-digest.bin.part")));
+    }
+
+    // ===== 206 必须对应 Range 请求且分段长度一致 =====
+
+    @Test
+    @Timeout(25)
+    void http206WithoutRangeRequestIsRejectedAndPreservesExistingTarget() throws Exception {
+        byte[] served = pattern(8);
+        byte[] old = utf8("OLD-TARGET-CONTENT");
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/unsolicited-206.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            // 没请求 Range 却回 206：声明只有 0-2 三个字节，实际发了 8 字节
+            ex.getResponseHeaders().add("Content-Range", "bytes 0-2/8");
+            writeBody(ex, 206, served);
+        });
+        Path absent = tempDir.resolve("unsolicited-206-absent.bin");
+        Path existing = tempDir.resolve("unsolicited-206-existing.bin");
+        Files.write(existing, old);
+        try (Downloader dl = new Downloader(new Http(), 2)) {
+            Downloader.Task toAbsent = new Downloader.Task("unsolicited-absent",
+                    baseUrl + "/unsolicited-206.bin?token=secret-206", absent, null, served.length);
+            Downloader.Task toExisting = new Downloader.Task("unsolicited-existing",
+                    baseUrl + "/unsolicited-206.bin", existing, null, served.length);
+            IOException error = assertThrows(IOException.class,
+                    () -> dl.downloadAll(List.of(toAbsent, toExisting), null));
+            assertTrue(error.getMessage().contains("206"), "实际消息: " + error.getMessage());
+            assertTrue(error.getMessage().contains("Range"), "实际消息: " + error.getMessage());
+            assertTrue(error.getMessage().contains("Content-Range"), "实际消息: " + error.getMessage());
+            assertFalse(error.getMessage().contains("secret-206"));
+        }
+        assertEquals(6, requests.get(), "两个任务各按原策略重试 3 次");
+        assertTrue(ranges.stream().allMatch("<none>"::equals), "这两个任务都不该发 Range: " + ranges);
+        assertFalse(Files.exists(absent), "未请求 Range 的 206 不能落盘");
+        assertArrayEquals(old, Files.readAllBytes(existing), "未请求 Range 的 206 不能覆盖已有 target");
+        assertFalse(Files.exists(tempDir.resolve("unsolicited-206-absent.bin.part")));
+        assertFalse(Files.exists(tempDir.resolve("unsolicited-206-existing.bin.part")));
+    }
+
+    @Test
+    @Timeout(20)
+    void http206LongerThanDeclaredSegmentIsRejectedAndPartIsRemoved() throws Exception {
+        byte[] first = pattern(100);
+        byte[] retry = new byte[100];
+        Arrays.fill(retry, (byte) 'R');
+        byte[] old = utf8("OLD-TARGET-CONTENT");
+        Path target = tempDir.resolve("segment-longer.bin");
+        Path part = tempDir.resolve("segment-longer.bin.part");
+        Files.write(part, Arrays.copyOf(first, 40));
+        Files.write(target, old);
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/segment-longer.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            if (range != null) {
+                // 声明分段 40-79 只有 40 字节，实际发 60 字节；加上旧 .part 恰好凑出 Task.size=100
+                ex.getResponseHeaders().add("Content-Range", "bytes 40-79/100");
+                writeBody(ex, 206, Arrays.copyOfRange(first, 40, 100));
+            } else {
+                writeBody(ex, 200, retry);
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("segment-longer",
+                    baseUrl + "/segment-longer.bin", target, null, first.length);
+            assertEquals(1, dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(2, requests.get(), "矛盾 206 应被拒绝并删掉 .part 后从头重下");
+        assertEquals("bytes=40-", ranges.get(0));
+        assertEquals("<none>", ranges.get(1), "被拒绝后应删掉 .part，后续不再带 Range");
+        assertArrayEquals(retry, Files.readAllBytes(target), "与分段声明矛盾的 60 字节不能拼进目标文件");
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(20)
+    void http206ShorterThanDeclaredSegmentIsRejectedAndPartIsRemoved() throws Exception {
+        byte[] first = pattern(100);
+        byte[] retry = new byte[100];
+        Arrays.fill(retry, (byte) 'S');
+        byte[] old = utf8("OLD-TARGET-CONTENT");
+        Path target = tempDir.resolve("segment-shorter.bin");
+        Path part = tempDir.resolve("segment-shorter.bin.part");
+        Files.write(part, Arrays.copyOf(first, 40));
+        Files.write(target, old);
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/segment-shorter.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            if (range != null) {
+                // 声明分段 40-99 应有 60 字节，实际只发 30 字节，而且 Content-Length 与实发一致
+                ex.getResponseHeaders().add("Content-Range", "bytes 40-99/100");
+                writeBody(ex, 206, Arrays.copyOfRange(first, 40, 70));
+            } else {
+                writeBody(ex, 200, retry);
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("segment-shorter",
+                    baseUrl + "/segment-shorter.bin", target, null, first.length);
+            assertEquals(1, dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(2, requests.get());
+        assertEquals("bytes=40-", ranges.get(0));
+        assertEquals("<none>", ranges.get(1), "被拒绝后应删掉 .part，后续不再带 Range");
+        assertArrayEquals(retry, Files.readAllBytes(target), "不足声明长度的 206 数据不能拼进目标文件");
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(20)
+    void http206WildcardTotalStillChecksSegmentLength() throws Exception {
+        byte[] first = pattern(100);
+        byte[] retry = new byte[100];
+        Arrays.fill(retry, (byte) 'W');
+        Path target = tempDir.resolve("segment-wildcard.bin");
+        Path part = tempDir.resolve("segment-wildcard.bin.part");
+        Files.write(part, Arrays.copyOf(first, 40));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/segment-wildcard.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            if (range != null) {
+                // total 写 *，声明分段 40-79（40 字节）却实发 60 字节；Task.size=100 时最终大小恰好对得上
+                ex.getResponseHeaders().add("Content-Range", "bytes 40-79/*");
+                writeBody(ex, 206, Arrays.copyOfRange(first, 40, 100));
+            } else {
+                writeBody(ex, 200, retry);
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("segment-wildcard",
+                    baseUrl + "/segment-wildcard.bin", target, null, first.length);
+            assertEquals(1, dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(2, requests.get());
+        assertEquals("bytes=40-", ranges.get(0));
+        assertEquals("<none>", ranges.get(1));
+        assertArrayEquals(retry, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    // ===== 空闲超时重试 =====
+
+    @Test
+    @Timeout(15)
+    void idleWatchdogClosesStalledBodyAndRetriesToSuccess() throws Exception {
+        byte[] data = pattern(64);
+        CountDownLatch firstChunkSent = new CountDownLatch(1);
+        CountDownLatch releaseFirstHandler = new CountDownLatch(1);
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/stall-then-ok.bin", ex -> {
+            int n = requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            if (n == 1) {
+                ex.sendResponseHeaders(200, data.length);
+                OutputStream out = ex.getResponseBody();
+                out.write(data, 0, 1);
+                out.flush();
+                firstChunkSent.countDown();
+                // 发完 1 字节后一直不结束，模拟服务端卡住；handler 线程是守护线程，测试收尾会释放
+                releaseFirstHandler.await(20, TimeUnit.SECONDS);
+            } else if (range != null) {
+                int start = Integer.parseInt(range.substring("bytes=".length(), range.indexOf('-')));
+                ex.getResponseHeaders().add("Content-Range",
+                        "bytes " + start + "-" + (data.length - 1) + "/" + data.length);
+                writeBody(ex, 206, Arrays.copyOfRange(data, start, data.length));
+            } else {
+                writeBody(ex, 200, data);
+            }
+        });
+        Path target = tempDir.resolve("stall-then-ok.bin");
+        Downloader dl = new Downloader(new Http(), 1, TimeUnit.MILLISECONDS.toNanos(300));
+        long started = System.nanoTime();
+        try {
+            // 只给 300ms 空闲超时，不能等生产默认的 30 秒
+            int fetched = dl.downloadAll(List.of(new Downloader.Task(
+                    "stall", baseUrl + "/stall-then-ok.bin", target, sha1(data), data.length)), null);
+            assertEquals(1, fetched);
+            assertTrue(firstChunkSent.await(1, TimeUnit.SECONDS));
+        } finally {
+            releaseFirstHandler.countDown();
+            dl.close();
+        }
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        assertTrue(elapsedMs < 10_000, "应在短超时后很快重试成功，实际耗时 " + elapsedMs + "ms");
+        assertEquals(2, requests.get(), "首次响应卡住后应关闭流并重试一次");
+        assertEquals("<none>", ranges.get(0));
+        assertArrayEquals(data, Files.readAllBytes(target), "重试成功后目标文件必须是完整内容");
+        assertFalse(Files.exists(tempDir.resolve("stall-then-ok.bin.part")));
+    }
 }

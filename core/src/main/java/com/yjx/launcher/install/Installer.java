@@ -1,5 +1,6 @@
 package com.yjx.launcher.install;
 
+import com.google.gson.JsonParseException;
 import com.yjx.launcher.LauncherPaths;
 import com.yjx.launcher.dep.LibraryResolver;
 import com.yjx.launcher.env.FeatureSet;
@@ -252,12 +253,9 @@ public final class Installer implements AutoCloseable {
                 dl.downloadAll(List.of(mojangTask("assetIndex", json.assetIndex.url, indexFile,
                         json.assetIndex.sha1, json.assetIndex.size)), cb::onProgress);
             }
-            AssetIndex index = source.fetchAssetIndex(json.assetIndex.url);
-            // 空响应 → null，不判空的话下一行 index.objects 直接 NPE
-            if (index == null) {
-                throw new IOException("资源索引解析失败（空响应）: " + json.assetIndex.id
-                        + " @ " + UrlRedactor.redact(json.assetIndex.url));
-            }
+            // 直接解析下载器刚写入并通过大小/SHA1 校验的本地索引文件，不再按 URL 二次联网：
+            // 第二次请求既可能拿到坏响应，也可能返回和已校验文件不同的内容。
+            AssetIndex index = parseLocalAssetIndex(indexFile, json.assetIndex);
             if (index.objects != null) {
                 List<Downloader.Task> assetTasks = new ArrayList<>(index.objects.size());
                 for (Map.Entry<String, AssetIndex.AssetObject> e : index.objects.entrySet()) {
@@ -303,6 +301,31 @@ public final class Installer implements AutoCloseable {
 
         cb.onStage("done", "安装完成");
         return new Installed(versionId, json, clientJar, classpath, nativesDir, assetCount, downloaded);
+    }
+
+    /**
+     * 解析已经落盘并通过校验的资源索引文件（UTF-8）。只读本地文件，不发网络请求。
+     * 空文件、坏 JSON 都转成带索引 id 和脱敏地址的 IOException，不把 Gson 的运行时异常直接抛给调用方。
+     */
+    private AssetIndex parseLocalAssetIndex(Path indexFile, VersionJson.AssetIndexInfo info) throws IOException {
+        String label = (info.id == null ? indexFile.getFileName().toString() : info.id)
+                + " @ " + UrlRedactor.redact(info.url);
+        String text;
+        try {
+            text = Files.readString(indexFile, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IOException("读取资源索引失败: " + label, e);
+        }
+        AssetIndex index;
+        try {
+            index = source.gson().fromJson(text, AssetIndex.class);
+        } catch (JsonParseException e) {
+            throw new IOException("资源索引解析失败（JSON 无效）: " + label, e);
+        }
+        if (index == null) {
+            throw new IOException("资源索引解析失败（空响应）: " + label);
+        }
+        return index;
     }
 
     @Override
