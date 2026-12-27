@@ -66,6 +66,7 @@ public final class LibraryResolver {
                         ? lib.downloads.classifiers.get(nativeClassifier)
                         : null;
                 if (art != null && art.path != null) {
+                    normalizeLegacyDependencySize(art);
                     Path dest = paths.library(art.path).normalize();
                     Downloader.Task nativeTask = libraryTask("natives " + lib.name, art, dest);
                     if (seenDownloads.add(dest)) {
@@ -91,6 +92,7 @@ public final class LibraryResolver {
             if (art == null || art.path == null) {
                 continue;
             }
+            normalizeLegacyDependencySize(art);
             Path dest = paths.library(art.path).normalize();
             if (art.url != null && !art.url.isBlank() && seenDownloads.add(dest)) {
                 downloads.add(libraryTask(lib.name, art, dest));
@@ -107,12 +109,23 @@ public final class LibraryResolver {
      * 依赖下载任务：{@code libraries.minecraft.net} 等原版域名按下载源重写
      * （自动模式走 BMCLAPI 的 /maven 前缀），镜像失败回退官方；Fabric 的
      * {@code maven.fabricmc.net} 不在重写规则里，原样保留、没有回退。
+     * 依赖 JAR 必须非空：历史写回的 size:0 已按未知长度规范化，空缓存和空响应都会被下载器拒绝。
      */
     private static Downloader.Task libraryTask(String label, Library.Artifact art, Path dest) {
-        return new Downloader.Task(label,
+        return Downloader.Task.requiredNonEmpty(label,
                 DownloadSource.rewriteForMojang(art.url),
                 dest, art.sha1, art.size,
                 DownloadSource.fallbackForMojang(art.url));
+    }
+
+    /**
+     * 依赖 JAR 不能为空。旧版本把缺失的长度写回成了 0，这里按未知长度处理并原地规范化，
+     * 安装成功后版本 JSON 会写回 -1；已知的正长度和摘要保持原样，仍由下载器校验。
+     */
+    private static void normalizeLegacyDependencySize(Library.Artifact art) {
+        if (art.size == 0) {
+            art.size = -1;
+        }
     }
 
     /**

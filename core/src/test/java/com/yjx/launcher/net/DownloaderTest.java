@@ -1638,4 +1638,113 @@ class DownloaderTest {
         assertEquals(1, requests.get());
         assertArrayEquals(data, Files.readAllBytes(target));
     }
+
+    // ===== 依赖 JAR 必须非空 =====
+
+    @Test
+    @Timeout(25)
+    void requiredNonEmptyTaskTreatsHistoricalZeroSizeAsUnknownAndAcceptsNonEmptyBody() throws Exception {
+        byte[] data = utf8("non-empty dependency jar payload");
+        Path target = tempDir.resolve("required-zero-history.bin");
+        AtomicInteger requests = new AtomicInteger();
+        route("/required-zero-history.bin", ex -> {
+            requests.incrementAndGet();
+            writeBody(ex, 200, data);
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = Downloader.Task.requiredNonEmpty("dep",
+                    baseUrl + "/required-zero-history.bin", target, null, 0, null);
+            assertEquals(-1L, task.size(), "必须非空的任务不接受 size==0 的明确零字节语义");
+            assertTrue(task.requireNonEmpty());
+            assertEquals(1, dl.downloadAll(List.of(task), null), "历史 size:0 按未知长度正常下载非空内容");
+            assertArrayEquals(data, Files.readAllBytes(target));
+            assertEquals(0, dl.downloadAll(List.of(task), null), "非空缓存再次下载应跳过");
+        }
+        assertEquals(1, requests.get());
+        // 通用任务不受影响：显式 0 仍是明确的零字节文件
+        Downloader.Task generic = new Downloader.Task("generic-zero",
+                baseUrl + "/required-zero-history.bin", tempDir.resolve("generic-zero.bin"), null, 0);
+        assertEquals(0L, generic.size());
+        assertFalse(generic.requireNonEmpty());
+    }
+
+    @Test
+    @Timeout(25)
+    void requiredNonEmptyTaskRejectsEmptyResponseEvenWithZeroByteCacheThenRecovers() throws Exception {
+        byte[] data = utf8("non-empty content after empty responses");
+        AtomicBoolean serveEmpty = new AtomicBoolean(true);
+        AtomicInteger requests = new AtomicInteger();
+        route("/required-empty.bin", ex -> {
+            requests.incrementAndGet();
+            if (serveEmpty.get()) {
+                ex.sendResponseHeaders(200, -1);
+            } else {
+                writeBody(ex, 200, data);
+            }
+        });
+        Path target = tempDir.resolve("required-empty.bin");
+        Path part = tempDir.resolve("required-empty.bin.part");
+        Files.write(target, new byte[0]); // 历史空响应留下的 0 字节文件
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = Downloader.Task.requiredNonEmpty("dep", baseUrl + "/required-empty.bin",
+                    target, null, -1, null);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("空响应"), "实际消息: " + error.getMessage());
+            assertEquals(3, requests.get(), "空响应不能命中 0 字节缓存，应按普通失败重试 3 次");
+            assertEquals(0, Files.size(target), "失败时旧 0 字节文件可以保留，但不能当成有效缓存");
+            assertFalse(Files.exists(part));
+
+            serveEmpty.set(false);
+            assertEquals(1, dl.downloadAll(List.of(task), null), "服务器恢复非空内容后应重新下载");
+            assertEquals(4, requests.get(), "恢复时只应多请求一次");
+            assertArrayEquals(data, Files.readAllBytes(target));
+            assertEquals(0, dl.downloadAll(List.of(task), null), "替换为非空内容后再次下载应跳过");
+            assertEquals(4, requests.get());
+        }
+    }
+
+    @Test
+    @Timeout(25)
+    void requiredNonEmptyTaskWithEmptyContentDigestNeverAcceptsZeroByteCacheOrEmptyBody() throws Exception {
+        byte[] data = utf8("non-empty bytes that cannot match the empty digest");
+        String emptyDigest = "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+        AtomicBoolean serveEmpty = new AtomicBoolean(false);
+        AtomicInteger requests = new AtomicInteger();
+        route("/required-empty-digest.bin", ex -> {
+            requests.incrementAndGet();
+            if (serveEmpty.get()) {
+                ex.sendResponseHeaders(200, -1);
+            } else {
+                writeBody(ex, 200, data);
+            }
+        });
+        Path target = tempDir.resolve("required-empty-digest.bin");
+        Path part = tempDir.resolve("required-empty-digest.bin.part");
+        Files.write(target, new byte[0]);
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = Downloader.Task.requiredNonEmpty("dep",
+                    baseUrl + "/required-empty-digest.bin", target, emptyDigest, 0, null);
+            assertEquals(-1L, task.size(), "历史 size:0 在必须非空的任务里按未知长度处理");
+            assertEquals(emptyDigest, task.sha1(), "原有摘要字段保留，仍参与校验");
+
+            // 0 字节缓存不能因为摘要等于空内容摘要就跳过下载；实际取到的非空内容与摘要不符应失败
+            IOException digestError = assertThrows(IOException.class,
+                    () -> dl.downloadAll(List.of(task), null));
+            assertTrue(digestError.getMessage().contains("SHA1 mismatch"),
+                    "实际消息: " + digestError.getMessage());
+            assertEquals(3, requests.get(), "必须实际发起请求并按 3 次重试，不能零请求命中 0 字节缓存");
+            assertEquals(0, Files.size(target));
+            assertFalse(Files.exists(part));
+
+            // 空响应体同样不能因为空内容摘要被放行
+            serveEmpty.set(true);
+            IOException emptyError = assertThrows(IOException.class,
+                    () -> dl.downloadAll(List.of(task), null));
+            assertTrue(emptyError.getMessage().contains("空响应"),
+                    "实际消息: " + emptyError.getMessage());
+            assertEquals(6, requests.get());
+            assertEquals(0, Files.size(target));
+            assertFalse(Files.exists(part));
+        }
+    }
 }

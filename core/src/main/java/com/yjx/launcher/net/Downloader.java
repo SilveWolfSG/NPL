@@ -30,25 +30,50 @@ public final class Downloader implements AutoCloseable {
      * <p>{@code size < 0} 表示长度未知（由响应头或自然 EOF 判断），{@code size == 0} 表示明确的
      * 零字节文件（只接受空响应体），{@code size > 0} 表示明确的文件大小。</p>
      *
+     * <p>{@code requireNonEmpty} 用于必须非空的文件（依赖 JAR）：为 true 时已有 0 字节缓存不算命中、
+     * 空响应体不被接受，即使元数据带着空内容的 SHA-1 也不行；历史版本把缺失长度写成的 {@code size == 0}
+     * 在构造时按未知长度 {@code -1} 处理。通用任务默认 false，明确零字节的语义保持不变。</p>
+     *
      * <p>{@code fallbackUrl} 是「镜像优先」时的官方回退地址：首选 URL 三次重试都失败后，
      * 换它再下两次（见 {@link #fetch(Task)}）。为 null 表示没有回退（仅官方 / 非镜像资源）。</p>
      */
     public record Task(String label, String url, Path target, String sha1, long size,
-                       String fallbackUrl) {
+                       String fallbackUrl, boolean requireNonEmpty) {
 
-        /** 兼容旧写法：没有回退地址。 */
+        public Task {
+            if (requireNonEmpty && size == 0) {
+                // 必须非空的文件不存在「明确零字节」语义：旧版本写回的 size:0 是缺失长度的历史值
+                size = -1;
+            }
+        }
+
+        /** 兼容旧写法：没有回退地址，按通用下载语义允许合法空文件。 */
         public Task(String label, String url, Path target, String sha1, long size) {
-            this(label, url, target, sha1, size, null);
+            this(label, url, target, sha1, size, null, false);
+        }
+
+        /** 兼容旧写法：通用下载语义，允许合法空文件。 */
+        public Task(String label, String url, Path target, String sha1, long size,
+                    String fallbackUrl) {
+            this(label, url, target, sha1, size, fallbackUrl, false);
         }
 
         public static Task of(String label, String url, Path target, String sha1) {
-            return new Task(label, url, target, sha1, -1);
+            return new Task(label, url, target, sha1, -1, null, false);
         }
 
         /** 首选 URL + 官方回退 URL（下载源重写后的那一对）。 */
         public static Task withFallback(String label, String url, String fallbackUrl,
                                         Path target, String sha1, long size) {
-            return new Task(label, url, target, sha1, size, fallbackUrl);
+            return new Task(label, url, target, sha1, size, fallbackUrl, false);
+        }
+
+        /**
+         * 必须非空的下载项（依赖 JAR）：历史 size:0 按未知长度处理，0 字节缓存与空响应都不算成功。
+         */
+        public static Task requiredNonEmpty(String label, String url, Path target, String sha1,
+                                            long size, String fallbackUrl) {
+            return new Task(label, url, target, sha1, size, fallbackUrl, true);
         }
     }
 
@@ -217,6 +242,16 @@ public final class Downloader implements AutoCloseable {
         if (!Files.isRegularFile(target)) {
             return true;
         }
+        if (t.requireNonEmpty()) {
+            // 必须非空的文件：0 字节目标永远不能算有效缓存（包括元数据带着空内容 SHA-1 的情况）
+            try {
+                if (Files.size(target) == 0) {
+                    return true;
+                }
+            } catch (IOException e) {
+                return true;
+            }
+        }
         if (t.sha1() == null) {
             // 没有 SHA1 但有大小：至少挡住下载中断留下的半截文件
             long expected = t.size();
@@ -345,8 +380,14 @@ public final class Downloader implements AutoCloseable {
         }
     }
 
-    /** 这个任务是否明确声明了期望 0 字节（显式 size==0 或空内容的 SHA-1）。 */
+    /**
+     * 这个任务是否允许空响应体（通用任务显式 size==0 或空内容的 SHA-1）。
+     * 必须非空的任务一律不允许，哪怕元数据带着空内容摘要。
+     */
     private static boolean allowsEmptyBody(Task t) {
+        if (t.requireNonEmpty()) {
+            return false;
+        }
         if (t.size() == 0) {
             return true;
         }
@@ -675,6 +716,11 @@ public final class Downloader implements AutoCloseable {
                     + " actual=" + received);
         }
         long actualSize = Files.size(part);
+        if (t.requireNonEmpty() && actualSize == 0) {
+            // 兜底：必须非空的文件绝不让 0 字节内容进入缓存
+            Files.deleteIfExists(part);
+            throw new IOException("空文件（Empty file）：依赖文件必须非空 for " + UrlRedactor.redact(url));
+        }
         // 任务声明了大小（含明确的 0）就以任务为准；长度未知时才用响应头推断的最终大小
         long verifySize = expected >= 0 ? expected : declaredTotal;
         if (verifySize >= 0 && actualSize != verifySize) {

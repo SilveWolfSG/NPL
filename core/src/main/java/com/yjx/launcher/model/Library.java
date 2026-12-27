@@ -34,7 +34,8 @@ public class Library {
         public String sha1;
         /**
          * 文件大小（字节）。JSON 缺少该字段或由 Maven 坐标拼出来时保持 -1 表示未知，
-         * 只有显式写了 {@code "size":0} 才是明确的零字节文件。
+         * 旧版本可能把缺失的大小写回成 0；解析时先保留原值，依赖任务生成时会按未知长度处理，
+         * 并在安装成功后规范化写回 -1。这里不再把 0 当作依赖 JAR 的明确长度。
          */
         public long size = -1;
         public String url;
