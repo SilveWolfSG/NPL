@@ -1155,6 +1155,14 @@ public final class LauncherService implements AutoCloseable {
         return AccountStore.load();
     }
 
+    /**
+     * 旧版账号目录里是否还留有明文账号副本的提醒；没有残留返回 null。
+     * 只检查旧文件是否存在，不读取其内容，也不改动文件。
+     */
+    public String legacyAccountWarning() {
+        return AccountStore.legacyPlaintextWarning();
+    }
+
     /** 本地保存的账号（没有或读取失败则 null；需要失败原因时用 {@link #loadSavedAccount()}）。 */
     public AccountInfo savedAccount() {
         return AccountStore.toAccountInfo(AccountStore.load().account());
@@ -1164,6 +1172,21 @@ public final class LauncherService implements AutoCloseable {
     public String savedAccountName() {
         AccountStore.StoredAccount a = AccountStore.load().account();
         return a == null ? null : a.name();
+    }
+
+    /**
+     * 测试钩子：替换本实例账号流程底层使用的 HttpClient（包内可见，正式运行不会调用）。
+     * 账号流程里的 MicrosoftAuth 都通过本实例的 {@link #http} 发请求，替换后全部走给定实现，
+     * 测试不会访问真实网络。
+     */
+    void useHttpClientForTests(java.net.http.HttpClient client) {
+        try {
+            java.lang.reflect.Field field = Http.class.getDeclaredField("client");
+            field.setAccessible(true);
+            field.set(http, java.util.Objects.requireNonNull(client, "client"));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("无法安装测试用 HttpClient", e);
+        }
     }
 
     /**
@@ -1304,6 +1327,15 @@ public final class LauncherService implements AutoCloseable {
      * 取消状态和开始时记下的代次：对话框关闭 / 取消、期间退出登录、或者已经有更新的登录落盘，
      * 这次结果都不会写回。</p>
      *
+     * <p><b>取消与提交的先后</b>：在 {@link #EPOCH_LOCK} 内、{@link AccountStore#save} 之前检查
+     * 取消，检查与写入是同一个互斥区里的一个状态转换。</p>
+     * <ul>
+     *   <li>检查时已取消：抛 {@code login_cancelled}，不写盘、不清账号，之前保存的账号原样保留；</li>
+     *   <li>检查通过：随后的 save 就是提交。保存成功后返回新账号并递增登录代次，之后再到达的
+     *       取消（关窗、点取消）不会撤销已提交的结果，磁盘和返回值都是新账号；</li>
+     *   <li>save 失败：异常原样抛出，不递增登录代次。</li>
+     * </ul>
+     *
      * @param cancelled 返回 true 表示本次登录已被取消；null 视为未取消
      */
     public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken msToken,
@@ -1315,6 +1347,8 @@ public final class LauncherService implements AutoCloseable {
         MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
         MinecraftSession session = auth.loginToMinecraft(msToken);
         synchronized (EPOCH_LOCK) {
+            // 取消与提交的分界点就在这里：持锁先查取消，已取消则直接放弃，不调用 save、不删除任何账号，
+            // 之前保存的账号 A 原样保留；检查通过后 save 即为提交，之后到达的取消不再撤销已提交结果。
             if (isCancelled(cancelled)) {
                 throw loginCancelled();
             }
@@ -1329,15 +1363,7 @@ public final class LauncherService implements AutoCloseable {
                         "login_superseded", "已有新的登录完成，本次登录结果未保存");
             }
             AccountStore.save(AccountStore.fromSession(session));
-            // 取消/关窗可能恰好落在上一次检查之后、save 完成之前：落盘后仍持锁再查一次，
-            // 已取消就先把刚写入的账号清掉再报取消，clear 失败则如实抛出，不谎称已取消成功
-            if (isCancelled(cancelled)) {
-                // 先递增代次，让开始得更早、还在网络请求中的续期 / 登录也全部失效
-                accountLoginGeneration++;
-                AccountStore.clear();
-                throw loginCancelled();
-            }
-            // 让所有开始得更早、还在网络请求中的续期 / 登录在写回前发现自己已经过期
+            // 提交成功：让所有开始得更早、还在网络请求中的续期 / 登录在写回前发现自己已经过期
             accountLoginGeneration++;
             return AccountInfo.microsoft(session);
         }

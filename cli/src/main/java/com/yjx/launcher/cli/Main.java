@@ -120,19 +120,26 @@ public final class Main {
             }
             case "account" -> {
                 try (LauncherService svc = new LauncherService(Path.of(dir))) {
-                    var acc = svc.savedAccount();
+                    var loaded = svc.loadSavedAccount();
+                    var acc = loaded.account() == null
+                            ? null
+                            : com.yjx.launcher.auth.AccountStore.toAccountInfo(loaded.account());
                     if (acc == null) {
                         System.out.println("尚未登录正版账号（当前使用离线身份）");
                     } else {
                         System.out.println("已登录: " + acc.username() + "  uuid=" + acc.uuid()
                                 + "  userType=" + acc.userType());
                     }
+                    // 读取 / 迁移失败原因、旧目录明文副本残留提醒都走标准错误，不吞告警
+                    printAccountWarning(loaded.message());
                 }
             }
             case "logout" -> {
                 try (LauncherService svc = new LauncherService(Path.of(dir))) {
                     svc.logout();
                     System.out.println("已退出正版账号");
+                    // 登出只删主账号文件；旧目录里的明文副本还在的话，再读一次把残留提醒带给用户
+                    printAccountWarning(svc.loadSavedAccount().message());
                 }
             }
             case "installed" -> {
@@ -256,6 +263,19 @@ public final class Main {
             System.out.println();
             System.out.println("登录成功: " + account.username() + "  uuid=" + account.uuid());
             System.out.println("现在启动游戏会自动使用正版身份");
+            printAccountWarning(svc.loadSavedAccount().message());
+        }
+    }
+
+    /** 把账号读取 / 迁移告警打到标准错误；没有告警时什么都不输出。 */
+    private static void printAccountWarning(String message) {
+        if (message == null || message.isBlank()) {
+            return;
+        }
+        for (String line : message.split("\\R")) {
+            if (!line.isBlank()) {
+                System.err.println("警告: " + line);
+            }
         }
     }
 

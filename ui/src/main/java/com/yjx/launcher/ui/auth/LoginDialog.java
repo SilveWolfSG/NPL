@@ -313,10 +313,10 @@ public final class LoginDialog {
                 }
                 if (result instanceof MicrosoftAuth.Authorized authorized) {
                     updateStatus("授权成功，正在获取 Minecraft 账号…", "");
+                    // flow.complete 正常返回 account 就说明服务已经完成提交：即使窗口刚好被关闭、
+                    // cancelled 已置位，也不能丢弃这个结果，仍要回调 onSuccess 让界面与磁盘一致。
+                    // 取消先赢时 flow.complete 会抛 login_cancelled，走下面的 catch 按取消忽略。
                     AccountInfo account = flow.complete(code, authorized.token());
-                    if (cancelled.get()) {
-                        return;
-                    }
                     Platform.runLater(() -> finishSuccess(account));
                     return;
                 }

@@ -37,6 +37,10 @@ import java.util.Objects;
  * 原子替换原文件，再返回账号（用户不用重新登录）。迁移失败时保留原文件不动、账号照常返回，
  * 但状态是 {@link LoadStatus#LEGACY_UNPROTECTED} 并带告警原因，由界面提示用户。</p>
  *
+ * <p>旧目录 {@code ~/.ylauncher/account.json} 里的明文副本如果内容不同或没能删掉，会原样保留；
+ * 之后每次 {@link #load()}（包括已迁移成加密格式、已登出、读取失败等情况）都会附带
+ * {@link #legacyPlaintextWarning()} 的残留提醒，直到用户手动删除旧副本为止。</p>
+ *
  * <p>安全存储不可用（非 Windows、DPAPI 失败）时 {@link #save} 抛
  * {@link AccountStoreException}，<b>绝不</b>回退成明文写入；{@link #load()} 解密失败也
  * 不会悄悄当成「没登录」，而是返回明确的状态和中文原因。没保存过账号是
@@ -94,7 +98,8 @@ public final class AccountStore {
      *
      * @param status  加载状态
      * @param account 读到的账号；失败或没登录过时为 null（LEGACY_UNPROTECTED 时仍可用）
-     * @param message 面向用户的中文原因 / 告警；正常 OK 与 MISSING 时为 null
+     * @param message 面向用户的中文原因 / 告警；没有告警时为 null。除读取 / 迁移失败外，
+     *                旧目录里还留着明文副本时也会在这里给出残留提醒（见 {@link #legacyPlaintextWarning()}）
      */
     public record LoadResult(LoadStatus status, StoredAccount account, String message) {
 
@@ -159,57 +164,110 @@ public final class AccountStore {
     }
 
     /**
+     * 只读检查旧目录 {@code ~/.ylauncher/account.json} 是否仍然存在，存在就返回面向用户的中文提醒。
+     *
+     * <p>只看文件在不在，不读取、不解析、不回显副本里的任何内容，也不会删除或改动它；检测过程
+     * 不经过 {@link AppPaths#configDir()}，不会触发目录迁移或写盘。没有残留时返回 null。</p>
+     *
+     * <p>{@link #load()} 每次都会把这条提醒合并进 {@link LoadResult#message()}，所以重启后读取
+     * 加密账号、或者退出登录后主账号文件已删掉，只要旧副本还在就会继续提示。</p>
+     */
+    public static String legacyPlaintextWarning() {
+        Path legacy;
+        try {
+            legacy = AppPaths.legacyDir().resolve("account.json");
+        } catch (RuntimeException e) {
+            return "无法定位旧版账号目录中的账号文件（~/.ylauncher/account.json），请手动检查旧目录中是否留有明文凭据，确认后自行处理。";
+        }
+        boolean exists;
+        try {
+            exists = Files.exists(legacy);
+        } catch (RuntimeException e) {
+            return "无法检查旧版账号目录中的账号文件（~/.ylauncher/account.json），请手动确认是否留有明文凭据，确认后自行删除。";
+        }
+        if (!exists) {
+            return null;
+        }
+        return "旧版账号目录（~/.ylauncher）中仍留有旧账号文件：" + legacy
+                + "。该文件可能仍包含旧的明文凭据，启动器不会自动处理这份旧副本，请确认后手动删除。";
+    }
+
+    /**
      * 读取已登录账号，并报告失败原因。
      *
      * <p>读到旧版明文文件时会在这一步立刻用 DPAPI 加密后原子替换原文件；迁移失败不动原文件，
      * 返回 {@link LoadStatus#LEGACY_UNPROTECTED} + 账号 + 告警。没有账号文件返回
-     * {@link LoadStatus#MISSING}（不是错误）。</p>
+     * {@link LoadStatus#MISSING}（不是错误）。只要旧目录里还留有明文副本，无论本次读取是什么
+     * 状态，返回的告警里都会带上残留提醒（迁移当次已有专门针对该副本的详细告警时不重复追加）。</p>
      */
     public static LoadResult load() {
         synchronized (LOCK) {
-            Path p = storePath();
-            if (!Files.isRegularFile(p)) {
-                return new LoadResult(LoadStatus.MISSING, null, null);
-            }
-            String text;
-            try {
-                text = Files.readString(p, StandardCharsets.UTF_8);
-            } catch (IOException | RuntimeException e) {
-                // 具体异常（权限 / 占用等）留在 cause 里，界面只显示可读原因
-                return new LoadResult(LoadStatus.READ_FAILED, null,
-                        "读取账号文件失败（请检查文件权限或是否被其它程序占用），请重新登录");
-            }
-            JsonObject obj = parseObject(text);
-            if (obj == null) {
-                return new LoadResult(LoadStatus.CORRUPT, null, "账号文件内容损坏（不是合法 JSON），请重新登录");
-            }
-
-            // protection 键本身存在时，无论值是什么类型都按加密格式处理，绝不当作旧明文迁移。
-            if (obj.has("protection")) {
-                JsonElement protectionEl = obj.get("protection");
-                if (protectionEl == null || !isString(protectionEl)) {
-                    return new LoadResult(LoadStatus.CORRUPT, null,
-                            "账号文件的 protection 字段格式错误（应为字符串），请重新登录");
-                }
-                String protection = protectionEl.getAsString();
-                if (protection.isBlank()) {
-                    return new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
-                            "账号文件的凭据保护方式为空（protection 无效），请重新登录");
-                }
-                if (!PROTECTION_DPAPI.equals(protection)) {
-                    return new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
-                            "不支持的账号凭据保护方式（protection=" + safeLabel(protection) + "），请重新登录");
-                }
-                return loadProtected(obj);
-            }
-
-            // 没有 protection 却带 version / sealed，说明是损坏的加密文件头，同样不能按旧明文迁移。
-            if (obj.has("version") || obj.has("sealed")) {
-                return new LoadResult(LoadStatus.CORRUPT, null,
-                        "账号文件头部损坏（缺少 protection 标记），请重新登录");
-            }
-            return loadLegacyPlaintextLocked(text, obj);
+            return withLegacyPlaintextWarning(loadLocked());
         }
+    }
+
+    /** 调用方必须已持有 {@link #LOCK}。 */
+    private static LoadResult loadLocked() {
+        Path p = storePath();
+        if (!Files.isRegularFile(p)) {
+            return new LoadResult(LoadStatus.MISSING, null, null);
+        }
+        String text;
+        try {
+            text = Files.readString(p, StandardCharsets.UTF_8);
+        } catch (IOException | RuntimeException e) {
+            // 具体异常（权限 / 占用等）留在 cause 里，界面只显示可读原因
+            return new LoadResult(LoadStatus.READ_FAILED, null,
+                    "读取账号文件失败（请检查文件权限或是否被其它程序占用），请重新登录");
+        }
+        JsonObject obj = parseObject(text);
+        if (obj == null) {
+            return new LoadResult(LoadStatus.CORRUPT, null, "账号文件内容损坏（不是合法 JSON），请重新登录");
+        }
+
+        // protection 键本身存在时，无论值是什么类型都按加密格式处理，绝不当作旧明文迁移。
+        if (obj.has("protection")) {
+            JsonElement protectionEl = obj.get("protection");
+            if (protectionEl == null || !isString(protectionEl)) {
+                return new LoadResult(LoadStatus.CORRUPT, null,
+                        "账号文件的 protection 字段格式错误（应为字符串），请重新登录");
+            }
+            String protection = protectionEl.getAsString();
+            if (protection.isBlank()) {
+                return new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
+                        "账号文件的凭据保护方式为空（protection 无效），请重新登录");
+            }
+            if (!PROTECTION_DPAPI.equals(protection)) {
+                return new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
+                        "不支持的账号凭据保护方式（protection=" + safeLabel(protection) + "），请重新登录");
+            }
+            return loadProtected(obj);
+        }
+
+        // 没有 protection 却带 version / sealed，说明是损坏的加密文件头，同样不能按旧明文迁移。
+        if (obj.has("version") || obj.has("sealed")) {
+            return new LoadResult(LoadStatus.CORRUPT, null,
+                    "账号文件头部损坏（缺少 protection 标记），请重新登录");
+        }
+        return loadLegacyPlaintextLocked(text, obj);
+    }
+
+    /**
+     * 把旧目录残留明文副本的提醒合并进加载结果：原有失败 / 告警原因保留在前面，残留提醒另起一行。
+     * 迁移当次已经给出针对旧副本的详细告警时直接返回，避免同一段话重复出现。
+     */
+    private static LoadResult withLegacyPlaintextWarning(LoadResult result) {
+        if (result.status() == LoadStatus.OK && result.message() != null) {
+            // 只有旧明文迁移成功时 OK 才会带 message，且内容已经是旧副本清理 / 残留的专门说明
+            return result;
+        }
+        String warning = legacyPlaintextWarning();
+        if (warning == null) {
+            return result;
+        }
+        String message = result.message();
+        String merged = message == null || message.isBlank() ? warning : message + "\n" + warning;
+        return new LoadResult(result.status(), result.account(), merged);
     }
 
     /** 只要账号、不关心失败原因时的便捷入口；读取 / 解密失败返回 null。 */
