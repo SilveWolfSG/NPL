@@ -1,6 +1,7 @@
 package com.yjx.launcher;
 
 import com.yjx.launcher.auth.AccountInfo;
+import com.yjx.launcher.auth.AccountLocks;
 import com.yjx.launcher.auth.AccountStore;
 import com.yjx.launcher.auth.AccountStoreException;
 import com.yjx.launcher.auth.MicrosoftAuth;
@@ -1197,92 +1198,166 @@ public final class LauncherService implements AutoCloseable {
      * 而是通过 {@link #EPOCH_LOCK} 下的代次校验在落盘阶段与续期串行，不会出现旧续期覆盖新登录、
      * 或续期把已登出的账号又写回去。</p>
      *
+     * <p>跨进程：真正需要刷新时才拿独立的刷新锁（{@code account-refresh.lock}），网络请求期间
+     * 一直持有它，避免两个进程同时拿同一份会轮换的 refresh_token 去续期；拿到后先重新读盘，
+     * 其它进程可能已经续期完、退出登录或换了账号。读盘 / 比较修订 / 写回都在短暂的状态锁
+     * （{@code account.lock}）内完成，网络请求不持状态锁，所以别的进程仍能正常退出或登录。
+     * 写回时还会核对账号修订没有变化，退出或换号后旧刷新既不会写盘也不会把旧账号交给调用方。</p>
+     *
      * @return 可用账号；null 表示从没登录过、期间已登出，或没有可用凭据
      * @throws AccountStoreException 账号文件读取 / 解密失败，或刷新成功后凭据保存失败
      * @throws MicrosoftAuth.AuthException 续期被微软拒绝（授权失效 / client_id 配置 / 网络等）
      */
     public AccountInfo ensureMicrosoftAccount(String clientId) throws Exception {
         synchronized (ACCOUNT_LOCK) {
-            AccountVersion version = accountVersion();
-            AccountStore.LoadResult loaded = AccountStore.load();
-            AccountStore.StoredAccount stored = loaded.account();
+            AccountRead read = readAccountState();
+            AccountVersion version = read.version();
+            AccountStore.AccountSnapshot snapshot = read.snapshot();
+            AccountStore.StoredAccount stored = snapshot.account();
             if (stored == null) {
-                if (loaded.status() == AccountStore.LoadStatus.MISSING) {
+                if (snapshot.status() == AccountStore.LoadStatus.MISSING) {
                     return null;
                 }
                 throw new AccountStoreException(AccountStoreException.Reason.READ_FAILED,
-                        loaded.message() == null ? "读取已保存的正版账号失败，请重新登录" : loaded.message());
+                        snapshot.result().message() == null ? "读取已保存的正版账号失败，请重新登录"
+                                : snapshot.result().message());
             }
-            boolean hasAccess = stored.accessToken() != null && !stored.accessToken().isBlank();
-            boolean hasRefresh = stored.refreshToken() != null && !stored.refreshToken().isBlank();
-            // Minecraft 令牌 24 小时有效，超过 12 小时就保守续期一次；没有 access_token 也立刻续期
-            long age = System.currentTimeMillis() - stored.acquiredAtMillis();
-            if (hasAccess && age < 12 * 3600_000L) {
-                // 读盘期间用户刚好退出登录：不能再把旧账号交出去
-                return sameVersion(version) ? AccountStore.toAccountInfo(stored) : accountAfterChange();
+            if (!needsRefresh(stored)) {
+                // 读盘期间用户刚好退出登录 / 换了账号：不能再把旧账号交出去
+                return accountFromRead(read, stored);
             }
-            if (!hasRefresh) {
-                // 没有 refresh_token 也没法续期：有 access_token 就先用着，否则交给上层当未登录处理
-                if (!hasAccess) {
-                    return null;
-                }
-                return sameVersion(version) ? AccountStore.toAccountInfo(stored) : accountAfterChange();
-            }
-            MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
-            MicrosoftToken refreshed;
-            try {
-                refreshed = auth.refresh(stored.refreshToken());
-            } catch (Exception e) {
-                // 续期失败前账号已经被登出 / 换了新账号：旧账号的错误不该再报给调用方
-                if (!sameVersion(version)) {
-                    return accountAfterChange();
-                }
-                throw e;
-            }
-            MinecraftSession session;
-            try {
-                session = auth.loginToMinecraft(refreshed);
-            } catch (Exception e) {
-                // refresh_token 已被微软轮换：后续换取 MC 令牌失败时，先把新的 refresh_token 落盘，
-                // 否则旧 refresh_token 可能失效，下次启动就只能重新登录了。保存失败不掩盖原始异常。
-                String rotated = refreshed.refreshToken();
-                if (rotated != null && !rotated.isBlank() && !rotated.equals(stored.refreshToken())) {
-                    try {
-                        saveRefreshUnlessStale(version, new AccountStore.StoredAccount(stored.type(), stored.name(),
-                                stored.uuid(), stored.accessToken(), rotated, stored.xuid(),
-                                stored.acquiredAtMillis()));
-                    } catch (Exception saveError) {
-                        e.addSuppressed(saveError);
+
+            // 需要刷新：拿跨进程刷新锁，网络请求期间一直持有；拿到后重新读盘再判断
+            try (AccountLocks.Lease ignored = acquireRefreshLease()) {
+                read = readAccountState();
+                version = read.version();
+                snapshot = read.snapshot();
+                stored = snapshot.account();
+                if (stored == null) {
+                    if (snapshot.status() == AccountStore.LoadStatus.MISSING) {
+                        return null;
                     }
+                    throw new AccountStoreException(AccountStoreException.Reason.READ_FAILED,
+                            snapshot.result().message() == null ? "读取已保存的正版账号失败，请重新登录"
+                                    : snapshot.result().message());
                 }
-                if (!sameVersion(version)) {
-                    return accountAfterChange();
+                if (!needsRefresh(stored)) {
+                    // 别的进程可能刚刚续期完，或者已换成了新鲜账号 / 不能续期的账号
+                    return accountFromRead(read, stored);
                 }
-                throw e;
+
+                final AccountVersion baseVersion = version;
+                final String expectedRevision = snapshot.revision();
+                final AccountStore.StoredAccount base = stored;
+                MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
+                MicrosoftToken refreshed;
+                try {
+                    refreshed = auth.refresh(base.refreshToken());
+                } catch (Exception e) {
+                    // 续期失败前账号已经被登出 / 换了新账号：旧账号的错误不该再报给调用方
+                    if (accountChangedSince(baseVersion, expectedRevision)) {
+                        return accountAfterChange();
+                    }
+                    throw e;
+                }
+                MinecraftSession session;
+                try {
+                    session = auth.loginToMinecraft(refreshed);
+                } catch (Exception e) {
+                    // refresh_token 已被微软轮换：后续换取 MC 令牌失败时，先把新的 refresh_token 落盘，
+                    // 否则旧 refresh_token 可能失效，下次启动就只能重新登录了。保存失败不掩盖原始异常。
+                    String rotated = refreshed.refreshToken();
+                    boolean supplemented = false;
+                    if (rotated != null && !rotated.isBlank() && !rotated.equals(base.refreshToken())) {
+                        try {
+                            supplemented = saveRefreshUnlessStale(baseVersion, expectedRevision,
+                                    new AccountStore.StoredAccount(base.type(), base.name(),
+                                            base.uuid(), base.accessToken(), rotated, base.xuid(),
+                                            base.acquiredAtMillis()));
+                        } catch (Exception saveError) {
+                            e.addSuppressed(saveError);
+                        }
+                    }
+                    if (!supplemented && accountChangedSince(baseVersion, expectedRevision)) {
+                        // 续期期间别的线程 / 进程退出或换了账号，补保存已丢弃：返回当前磁盘上的权威账号。
+                        // 补保存成功时磁盘修订变化来自我们自己这一次写入，不算外部变更，仍抛出原来的失败。
+                        return accountAfterChange();
+                    }
+                    throw e;
+                }
+                try {
+                    if (!saveRefreshUnlessStale(baseVersion, expectedRevision, AccountStore.fromSession(session))) {
+                        // 续期期间账号被退出 / 换号（进程内或跨进程）：返回当前磁盘上的权威账号
+                        return accountAfterChange();
+                    }
+                } catch (AccountStoreException e) {
+                    // refresh_token 已经被微软轮换，这次没保存成功的话旧值可能已失效，必须明确告知
+                    throw new AccountStoreException(e.reason(),
+                            "刷新后的凭据未能保存，可能需要重新登录：" + e.getMessage(), e);
+                }
+                return AccountInfo.microsoft(session);
             }
-            try {
-                if (!saveRefreshUnlessStale(version, AccountStore.fromSession(session))) {
-                    // 续期期间用户点了退出登录（返回 null），或者已经登录了新账号（返回新账号）
-                    return accountAfterChange();
-                }
-            } catch (AccountStoreException e) {
-                // refresh_token 已经被微软轮换，这次没保存成功的话旧值可能已失效，必须明确告知
-                throw new AccountStoreException(e.reason(),
-                        "刷新后的凭据未能保存，可能需要重新登录：" + e.getMessage(), e);
-            }
-            return AccountInfo.microsoft(session);
         }
     }
 
-    private static AccountVersion accountVersion() {
+    /** 是否需要用 refresh_token 向微软续期。Minecraft 令牌 24 小时有效，超过 12 小时就保守续期一次。 */
+    private static boolean needsRefresh(AccountStore.StoredAccount stored) {
+        boolean hasAccess = stored.accessToken() != null && !stored.accessToken().isBlank();
+        boolean hasRefresh = stored.refreshToken() != null && !stored.refreshToken().isBlank();
+        if (!hasRefresh) {
+            // 没有 refresh_token 也没法续期：有 access_token 就先用着，否则交给上层当未登录处理
+            return false;
+        }
+        long age = System.currentTimeMillis() - stored.acquiredAtMillis();
+        return !(hasAccess && age < 12 * 3600_000L);
+    }
+
+    /** 读取后不需要刷新时的返回：有可用 access_token 就返回当前账号，否则 null；期间账号变了就按磁盘为准。 */
+    private static AccountInfo accountFromRead(AccountRead read, AccountStore.StoredAccount stored) {
+        boolean hasAccess = stored.accessToken() != null && !stored.accessToken().isBlank();
+        if (!hasAccess) {
+            return null;
+        }
+        return sameVersion(read.version()) ? AccountStore.toAccountInfo(stored) : accountAfterChange();
+    }
+
+    /** 拿跨进程刷新锁；拿不到时给出可读原因，不泄漏任何凭据。 */
+    private static AccountLocks.Lease acquireRefreshLease() throws AccountStoreException {
+        try {
+            return AccountLocks.acquireRefresh();
+        } catch (IOException | RuntimeException e) {
+            throw new AccountStoreException(AccountStoreException.Reason.WRITE_FAILED,
+                    "无法获取账号刷新锁，本次未执行令牌续期（请检查配置目录权限，或稍后重试）", e);
+        }
+    }
+
+    /** 一次账号读取：进程内代次与磁盘快照在同一把 {@link #EPOCH_LOCK} 下取得，两者对应同一时刻。 */
+    private record AccountRead(AccountVersion version, AccountStore.AccountSnapshot snapshot) {
+    }
+
+    private static AccountRead readAccountState() {
         synchronized (EPOCH_LOCK) {
-            return new AccountVersion(accountEpoch, accountLoginGeneration);
+            return new AccountRead(new AccountVersion(accountEpoch, accountLoginGeneration),
+                    AccountStore.loadSnapshot());
         }
     }
 
     private static boolean sameVersion(AccountVersion version) {
         synchronized (EPOCH_LOCK) {
             return accountEpoch == version.epoch && accountLoginGeneration == version.loginGeneration;
+        }
+    }
+
+    /**
+     * 从开始操作到现在，账号是否已经变了：进程内登出 / 新登录落盘会递增代次；别的进程登出、换号、
+     * 续期写回或迁移都会让磁盘上的账号修订值变化。两个检查都在 {@link #EPOCH_LOCK} 内完成。
+     */
+    private static boolean accountChangedSince(AccountVersion version, String expectedRevision) {
+        synchronized (EPOCH_LOCK) {
+            if (accountEpoch != version.epoch || accountLoginGeneration != version.loginGeneration) {
+                return true;
+            }
+            return !java.util.Objects.equals(AccountStore.currentRevision(), expectedRevision);
         }
     }
 
@@ -1298,19 +1373,19 @@ public final class LauncherService implements AutoCloseable {
     }
 
     /**
-     * 只有从续期开始到现在既没登出、也没新登录落盘，才把续期结果写回
-     * （检查与写入在同一把锁里，和 logout / 新登录落盘互斥）。
+     * 只有从续期开始到现在既没登出、也没新登录落盘，并且磁盘上的账号修订仍是续期开始时那一份，
+     * 才把续期结果写回（进程内检查与跨进程的修订比较都在锁内完成，和 logout / 新登录落盘互斥）。
      *
-     * @return false 表示期间账号状态已变，本次结果已丢弃、没有写盘
+     * @return false 表示期间账号状态已变（进程内或跨进程），本次结果已丢弃、没有写盘
      */
-    private static boolean saveRefreshUnlessStale(AccountVersion version, AccountStore.StoredAccount account)
+    private static boolean saveRefreshUnlessStale(AccountVersion version, String expectedRevision,
+                                                  AccountStore.StoredAccount account)
             throws AccountStoreException {
         synchronized (EPOCH_LOCK) {
             if (accountEpoch != version.epoch || accountLoginGeneration != version.loginGeneration) {
                 return false;
             }
-            AccountStore.save(account);
-            return true;
+            return AccountStore.saveIfRevision(expectedRevision, account) == AccountStore.SaveOutcome.SAVED;
         }
     }
 
@@ -1323,12 +1398,14 @@ public final class LauncherService implements AutoCloseable {
      * 同 {@link #completeMicrosoftLogin(String, MicrosoftToken)}，额外接受一个取消检查。
      *
      * <p>换取 MC 令牌的网络请求不持 {@link #ACCOUNT_LOCK}：旧账号的慢续期不会堵住这次登录，
-     * 只有最后落盘时在 {@link #EPOCH_LOCK} 内与续期写回 / 登出 / 其它登录串行。落盘前会检查
-     * 取消状态和开始时记下的代次：对话框关闭 / 取消、期间退出登录、或者已经有更新的登录落盘，
-     * 这次结果都不会写回。</p>
+     * 只有最后落盘时在 {@link #EPOCH_LOCK} 内与续期写回 / 登出 / 其它登录串行。开始换令牌前
+     * 记下进程内代次与当前账号修订，落盘前检查取消状态、代次以及修订是否仍是开始时的值：
+     * 对话框关闭 / 取消、期间退出登录、已有更新的登录落盘，或者其它进程退出 / 换号 / 写回 / 迁移，
+     * 这次结果都不会写回，改抛清晰的登录错误（{@code login_cancelled} / {@code logged_out_during_login}
+     * / {@code login_superseded}）。</p>
      *
-     * <p><b>取消与提交的先后</b>：在 {@link #EPOCH_LOCK} 内、{@link AccountStore#save} 之前检查
-     * 取消，检查与写入是同一个互斥区里的一个状态转换。</p>
+     * <p><b>取消与提交的先后</b>：在 {@link #EPOCH_LOCK} 内、{@link AccountStore#saveIfRevision} 之前
+     * 检查取消，检查与写入是同一个互斥区里的一个状态转换。</p>
      * <ul>
      *   <li>检查时已取消：抛 {@code login_cancelled}，不写盘、不清账号，之前保存的账号原样保留；</li>
      *   <li>检查通过：随后的 save 就是提交。保存成功后返回新账号并递增登录代次，之后再到达的
@@ -1340,15 +1417,18 @@ public final class LauncherService implements AutoCloseable {
      */
     public AccountInfo completeMicrosoftLogin(String clientId, MicrosoftToken msToken,
                                               BooleanSupplier cancelled) throws Exception {
-        AccountVersion version = accountVersion();
         if (isCancelled(cancelled)) {
             throw loginCancelled();
         }
+        // 开始换令牌前记下进程内代次与当前账号修订：提交时两者都没变才允许落盘
+        AccountRead start = readAccountState();
+        final AccountVersion version = start.version();
+        final String expectedRevision = start.snapshot().revision();
         MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
         MinecraftSession session = auth.loginToMinecraft(msToken);
         synchronized (EPOCH_LOCK) {
             // 取消与提交的分界点就在这里：持锁先查取消，已取消则直接放弃，不调用 save、不删除任何账号，
-            // 之前保存的账号 A 原样保留；检查通过后 save 即为提交，之后到达的取消不再撤销已提交结果。
+            // 之前保存的账号 A 原样保留；检查通过后 saveIfRevision 即为提交，之后到达的取消不再撤销已提交结果。
             if (isCancelled(cancelled)) {
                 throw loginCancelled();
             }
@@ -1362,7 +1442,22 @@ public final class LauncherService implements AutoCloseable {
                 throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
                         "login_superseded", "已有新的登录完成，本次登录结果未保存");
             }
-            AccountStore.save(AccountStore.fromSession(session));
+            AccountStore.SaveOutcome outcome = AccountStore.saveIfRevision(expectedRevision,
+                    AccountStore.fromSession(session));
+            if (outcome != AccountStore.SaveOutcome.SAVED) {
+                // 其它进程在换取令牌期间退出 / 换号 / 续期写回 / 迁移：不覆盖当前记录，也不返回旧身份
+                AccountStore.LoadResult current = AccountStore.load();
+                if (current.status() == AccountStore.LoadStatus.MISSING) {
+                    throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
+                            "logged_out_during_login", "登录期间已在其它进程中退出登录，本次账号未保存，请重新登录");
+                }
+                if (current.account() == null) {
+                    throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
+                            "login_superseded", "账号状态已在其它进程中发生变化，本次登录结果未保存，请重新登录");
+                }
+                throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
+                        "login_superseded", "账号已在其它进程中发生变更（退出或切换），本次登录结果未保存，请重新登录");
+            }
             // 提交成功：让所有开始得更早、还在网络请求中的续期 / 登录在写回前发现自己已经过期
             accountLoginGeneration++;
             return AccountInfo.microsoft(session);
@@ -1379,13 +1474,15 @@ public final class LauncherService implements AutoCloseable {
     }
 
     /**
-     * 登出，清除本地账号。
+     * 登出，清除本地账号。清文件在跨进程状态锁内删除主文件，其它进程里正在进行的旧刷新
+     * 因修订值不再匹配（磁盘变成“无账号”）而无法写回。
      *
      * @throws AccountStoreException 删除账号文件失败；此时本地凭据可能还在，调用方不能当成已退出
      */
     public void logout() throws AccountStoreException {
         // 不拿 ACCOUNT_LOCK：后台正在网络续期时，界面线程上的退出登录也不能卡住。
-        // 先递增代次再清文件，二者在同一把锁里，与续期 / 登录的写回互斥：
+        // 先递增代次再清文件，二者在同一把锁里，与续期 / 登录的写回互斥；
+        // 跨进程则由 AccountStore.clear() 在状态锁内删除文件，磁盘修订随之变成“无账号”：
         // 先登出 → 之后的写回被丢弃；先写回 → 随后的 clear 把它删掉。
         // clear 失败抛异常时代次也已经递增，锁由 synchronized 正常释放，旧续期仍不会写回。
         synchronized (EPOCH_LOCK) {

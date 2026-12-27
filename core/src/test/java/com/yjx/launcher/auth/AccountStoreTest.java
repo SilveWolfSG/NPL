@@ -87,10 +87,8 @@ class AccountStoreTest {
         assertEquals(1, cipher.unprotectCalls);
         assertTrue(AccountStore.storePath().toAbsolutePath().startsWith(home.toAbsolutePath()));
 
-        try (Stream<Path> files = Files.list(store().getParent())) {
-            List<Path> list = files.toList();
-            assertEquals(List.of(store()), list, "写入成功后不应残留临时文件");
-        }
+        assertEquals(List.of(store()), AuthTestSupport.accountDirEntries(store().getParent()),
+                "写入成功后不应残留临时文件");
     }
 
     @Test
@@ -189,7 +187,8 @@ class AccountStoreTest {
         assertEquals(AccountStoreException.Reason.SECURE_STORAGE_UNAVAILABLE, ex.reason());
         assertFalse(ex.getMessage().contains(AuthTestSupport.ACCESS));
         assertFalse(Files.exists(store()));
-        assertFalse(Files.exists(store().getParent()), "加密失败时不应创建任何账号存储文件");
+        assertTrue(!Files.exists(store().getParent()) || AuthTestSupport.accountDirEntries(store().getParent()).isEmpty(),
+                "加密失败时不应留下任何账号数据或临时文件");
         assertNoPlaintextTokensAnywhere();
 
         // 已有加密账号时保存失败也不能改写原文件
@@ -241,9 +240,8 @@ class AccountStoreTest {
         assertTrue(Files.isDirectory(target));
         assertEquals("occupied", Files.readString(occupant, StandardCharsets.UTF_8));
         assertNoPlaintextTokensAnywhere();
-        try (Stream<Path> files = Files.list(store().getParent())) {
-            assertEquals(List.of(target), files.toList(), "写入失败后不应残留临时文件");
-        }
+        assertEquals(List.of(target), AuthTestSupport.accountDirEntries(store().getParent()),
+                "写入失败后不应残留临时文件");
     }
 
     // ===== 保存前的账号校验 =====

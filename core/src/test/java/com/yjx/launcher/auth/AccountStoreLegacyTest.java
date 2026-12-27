@@ -212,9 +212,8 @@ class AccountStoreLegacyTest {
             assertArrayEquals(legacyBefore, AuthTestSupport.bytes(legacyCopy()), "写盘失败时不应删除旧目录副本");
             assertEquals(1, cipher.protectCalls);
             assertEquals(0, cipher.unprotectCalls);
-            try (java.util.stream.Stream<Path> files = Files.list(file.getParent())) {
-                assertEquals(List.of(file), files.toList(), "原子写失败后不应残留临时文件");
-            }
+            assertEquals(List.of(file), AuthTestSupport.accountDirEntries(file.getParent()),
+                    "原子写失败后不应残留临时文件");
         } finally {
             view.setReadOnly(false);
         }

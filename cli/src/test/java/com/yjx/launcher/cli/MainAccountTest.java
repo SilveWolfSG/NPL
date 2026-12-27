@@ -254,4 +254,50 @@ class MainAccountTest {
         assertArrayEquals(legacyBefore, Files.readAllBytes(legacyStore()), "读取失败时也不能动旧副本");
         assertEquals("{broken-json", Files.readString(newStore(), StandardCharsets.UTF_8));
     }
+
+    @Test
+    void legacyPathThatCannotBeCheckedWarnsCautiouslyAcrossAccountLogoutAccount() throws Exception {
+        // 把 ~/.ylauncher 做成普通文件：旧目录里的 account.json 路径无法访问，属于“无法确认是否存在”
+        Path blocked = home.resolve(".ylauncher");
+        Files.writeString(blocked, "not-a-directory", StandardCharsets.UTF_8);
+        AccountStore.save(newAccount());
+        byte[] encryptedBefore = Files.readAllBytes(newStore());
+
+        CliResult account = runMain("account", "--dir", gameDir.toString());
+        assertTrue(account.out().contains("已登录: SampleNew"), account.out());
+        assertCautiousLegacyWarning(account.err(), "account");
+        assertNoFakeMarkers(account.out(), "account stdout");
+        assertNoFakeMarkers(account.err(), "account stderr");
+        assertArrayEquals(encryptedBefore, Files.readAllBytes(newStore()), "只读检查不应改写账号文件");
+        assertEquals("not-a-directory", Files.readString(blocked, StandardCharsets.UTF_8), "不能改动阻挡路径的文件");
+        assertTrue(Files.isRegularFile(blocked));
+
+        CliResult logout = runMain("logout", "--dir", gameDir.toString());
+        assertTrue(logout.out().contains("已退出正版账号"), logout.out());
+        assertCautiousLegacyWarning(logout.err(), "logout");
+        assertNoFakeMarkers(logout.out(), "logout stdout");
+        assertNoFakeMarkers(logout.err(), "logout stderr");
+        assertFalse(Files.exists(newStore()), "logout 仍应删除主账号文件");
+        assertEquals("not-a-directory", Files.readString(blocked, StandardCharsets.UTF_8));
+        assertTrue(Files.isRegularFile(blocked));
+
+        CliResult afterLogout = runMain("account", "--dir", gameDir.toString());
+        assertTrue(afterLogout.out().contains("尚未登录正版账号"), afterLogout.out());
+        assertCautiousLegacyWarning(afterLogout.err(), "account after logout");
+        assertNoFakeMarkers(afterLogout.out(), "account after logout stdout");
+        assertNoFakeMarkers(afterLogout.err(), "account after logout stderr");
+        assertFalse(Files.exists(newStore()));
+        assertEquals("not-a-directory", Files.readString(blocked, StandardCharsets.UTF_8));
+        assertTrue(Files.isRegularFile(blocked));
+    }
+
+    private void assertCautiousLegacyWarning(String err, String where) {
+        assertTrue(err.contains("警告"), where + " 无法确认旧副本状态时必须告警：" + err);
+        assertTrue(err.contains("无法确认旧版账号文件是否存在"), where + " 应说明无法确认存在性：" + err);
+        assertTrue(err.contains(legacyStore().toString()), where + " 应带上旧文件路径：" + err);
+        assertTrue(err.contains("请手动检查"), where + " 应提示手动检查：" + err);
+        assertTrue(err.contains("明文"), where + " 应提醒留意明文凭据：" + err);
+        assertFalse(err.contains("仍留有旧账号文件"), where + " 无法确认时不能断言旧文件存在：" + err);
+        assertFalse(err.contains("可能仍包含旧的明文凭据"), where + " 无法确认时不能断言可能有明文：" + err);
+    }
 }

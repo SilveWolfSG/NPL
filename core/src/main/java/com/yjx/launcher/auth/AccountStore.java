@@ -19,10 +19,16 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * 账号本地存储：{@code ~/.nullpointer/account.json}。
@@ -46,7 +52,10 @@ import java.util.Objects;
  * 不会悄悄当成「没登录」，而是返回明确的状态和中文原因。没保存过账号是
  * {@link LoadStatus#MISSING}，不算错误。</p>
  *
- * <p>所有读写都在类级锁内串行：加载触发的迁移写回、续期写回、登录落盘互不踩踏。</p>
+ * <p>所有读写都在类级锁内串行：加载触发的迁移写回、续期写回、登录落盘互不踩踏。账号目录是
+ * 多个进程共用的（GUI、CLI、正版启动脚本可能各是一个 JVM），所以真正落盘时还会在独立的
+ * {@code account.lock} 文件锁内进行；写入遇到已有记录时用持久化的 {@code revision} 做比较，
+ * 只有磁盘状态仍是操作开始时看到的那一份才允许覆盖。</p>
  */
 public final class AccountStore {
 
@@ -73,6 +82,34 @@ public final class AccountStore {
                                 String refreshToken,
                                 String xuid,
                                 long acquiredAtMillis) {
+    }
+
+    /**
+     * 读盘结果加上当前磁盘账号状态的修订标识。
+     *
+     * @param result   与 {@link #load()} 相同的加载结果
+     * @param revision 不透明修订值：有账号时为文件里保存的 revision（旧文件没有该字段时用原始
+     *                 文件字节的 SHA-256 指纹）；确认没有账号文件时为 null
+     */
+    public record AccountSnapshot(LoadResult result, String revision) {
+
+        /** 读到的账号；失败或没有账号时为 null。 */
+        public StoredAccount account() {
+            return result.account();
+        }
+
+        /** 加载状态。 */
+        public LoadStatus status() {
+            return result.status();
+        }
+    }
+
+    /** {@link #saveIfRevision} 的结果。 */
+    public enum SaveOutcome {
+        /** 磁盘上的修订与预期一致，新账号已经写入。 */
+        SAVED,
+        /** 磁盘上的账号状态已经变化（被别的线程 / 进程改过），本次没有写入。 */
+        STALE
     }
 
     /** 加载状态。除 OK / MISSING 外都带可展示的中文原因。 */
@@ -122,7 +159,12 @@ public final class AccountStore {
                                     String uuid,
                                     String xuid,
                                     long acquiredAtMillis,
-                                    String sealed) {
+                                    String sealed,
+                                    String revision) {
+    }
+
+    /** 持有类级锁与状态锁期间读到的一份账号状态。 */
+    private record AccountState(LoadResult result, String revision) {
     }
 
     /** 被 DPAPI 保护的明文内容：只包含敏感令牌。 */
@@ -164,32 +206,83 @@ public final class AccountStore {
     }
 
     /**
-     * 只读检查旧目录 {@code ~/.ylauncher/account.json} 是否仍然存在，存在就返回面向用户的中文提醒。
+     * 只读检查旧目录 {@code ~/.ylauncher/account.json} 是否仍然存在，按三种结果给出提醒：
+     * <ul>
+     *   <li>确认不存在：返回 null；</li>
+     *   <li>确认存在：提醒旧文件可能仍包含旧的明文凭据；</li>
+     *   <li>无法确认（权限不足、路径不可访问等）：返回谨慎的检查提示，不判断文件里是否还有明文。</li>
+     * </ul>
      *
-     * <p>只看文件在不在，不读取、不解析、不回显副本里的任何内容，也不会删除或改动它；检测过程
-     * 不经过 {@link AppPaths#configDir()}，不会触发目录迁移或写盘。没有残留时返回 null。</p>
+     * <p>只看文件属性，不读取、不解析、不回显副本里的任何内容，也不会删除或改动它；检测过程
+     * 不经过 {@link AppPaths#configDir()}，不会触发目录迁移或写盘。</p>
      *
      * <p>{@link #load()} 每次都会把这条提醒合并进 {@link LoadResult#message()}，所以重启后读取
-     * 加密账号、或者退出登录后主账号文件已删掉，只要旧副本还在就会继续提示。</p>
+     * 加密账号、或者退出登录后主账号文件已删掉，只要旧副本还在或无法确认就会继续提示。</p>
      */
     public static String legacyPlaintextWarning() {
         Path legacy;
         try {
             legacy = AppPaths.legacyDir().resolve("account.json");
         } catch (RuntimeException e) {
-            return "无法定位旧版账号目录中的账号文件（~/.ylauncher/account.json），请手动检查旧目录中是否留有明文凭据，确认后自行处理。";
+            return legacyUnknownWarning("~/.ylauncher/account.json");
         }
         boolean exists;
         try {
-            exists = Files.exists(legacy);
-        } catch (RuntimeException e) {
-            return "无法检查旧版账号目录中的账号文件（~/.ylauncher/account.json），请手动确认是否留有明文凭据，确认后自行删除。";
+            exists = legacyFileChecker.exists(legacy);
+        } catch (NoSuchFileException e) {
+            // 明确不存在：静默
+            return null;
+        } catch (IOException | RuntimeException e) {
+            // 权限不足、路径不是目录等：无法判断是否存在，只提醒用户手动检查，不断言一定有明文
+            return legacyUnknownWarning(legacy.toString());
         }
         if (!exists) {
             return null;
         }
         return "旧版账号目录（~/.ylauncher）中仍留有旧账号文件：" + legacy
                 + "。该文件可能仍包含旧的明文凭据，启动器不会自动处理这份旧副本，请确认后手动删除。";
+    }
+
+    private static String legacyUnknownWarning(String where) {
+        return "无法确认旧版账号文件是否存在（" + where
+                + "），请手动检查旧目录（~/.ylauncher）是否留有明文凭据，确认后自行处理。";
+    }
+
+    /** 判断旧账号副本是否存在：确认存在返回 true，确认不存在抛 NoSuchFileException，其它异常表示无法判断。 */
+    @FunctionalInterface
+    interface LegacyFileChecker {
+        boolean exists(Path legacyFile) throws IOException;
+    }
+
+    private static volatile LegacyFileChecker legacyFileChecker = AccountStore::probeLegacyFile;
+
+    private static boolean probeLegacyFile(Path legacyFile) throws IOException {
+        // readAttributes 能区分「文件不存在」与「没有任何权限 / 路径不可访问」；Files.exists 会把两者都变成 false
+        Path dir = legacyFile.getParent();
+        if (dir != null) {
+            BasicFileAttributes dirAttributes;
+            try {
+                dirAttributes = Files.readAttributes(dir, BasicFileAttributes.class);
+            } catch (NoSuchFileException e) {
+                // 旧目录本身确认不存在，里面的账号文件自然也不存在
+                return false;
+            }
+            if (!dirAttributes.isDirectory()) {
+                // 旧目录路径被普通文件占着：不能因为取不到子路径属性就当成“没有残留”，按无法确认处理
+                throw new java.nio.file.FileSystemException(dir.toString(), null, "旧版账号目录路径不是目录，无法确认其中是否有账号文件");
+            }
+        }
+        Files.readAttributes(legacyFile, BasicFileAttributes.class);
+        return true;
+    }
+
+    /** 测试钩子：替换旧副本存在性探测，用来模拟权限不足 / 其它 IO 失败（包内可见）。 */
+    static void useLegacyFileCheckerForTests(LegacyFileChecker checker) {
+        legacyFileChecker = Objects.requireNonNull(checker, "checker");
+    }
+
+    static void resetLegacyFileCheckerForTests() {
+        legacyFileChecker = AccountStore::probeLegacyFile;
     }
 
     /**
@@ -201,55 +294,91 @@ public final class AccountStore {
      * 状态，返回的告警里都会带上残留提醒（迁移当次已有专门针对该副本的详细告警时不重复追加）。</p>
      */
     public static LoadResult load() {
+        return loadSnapshot().result();
+    }
+
+    /**
+     * 读取账号并附带当前磁盘状态的修订标识，供「只有磁盘仍是我看到的那一份才写回」的提交使用。
+     *
+     * <p>整个读取（包括旧明文迁移写回）都在类级锁与跨进程状态锁内完成。修订标识在账号文件
+     * 确认不存在时为 null；有文件时为文件里保存的 {@code revision}，老版本 v2 文件没有该字段
+     * 时退化为原始文件字节的 SHA-256 指纹（只有密文与元数据，不涉及明文令牌）。</p>
+     */
+    public static AccountSnapshot loadSnapshot() {
         synchronized (LOCK) {
-            return withLegacyPlaintextWarning(loadLocked());
+            AccountState state;
+            try (AccountLocks.Lease ignored = AccountLocks.acquireState()) {
+                state = readStateLocked(true);
+            } catch (IOException | RuntimeException e) {
+                state = new AccountState(new LoadResult(LoadStatus.READ_FAILED, null,
+                        "读取账号文件失败（无法获取账号状态锁，请检查配置目录权限或是否被其它程序占用），请重新登录"),
+                        unreadableRevision());
+            }
+            return new AccountSnapshot(withLegacyPlaintextWarning(state.result()), state.revision());
         }
     }
 
-    /** 调用方必须已持有 {@link #LOCK}。 */
-    private static LoadResult loadLocked() {
+    /**
+     * 当前磁盘账号状态的修订标识：确认没有账号文件时为 null；有账号时为持久化的 revision，
+     * 老文件退化为文件指纹；文件存在但读不了时返回一个每次都不相同的不可匹配值。
+     * 只读检查，不会触发旧明文迁移写回。
+     */
+    public static String currentRevision() {
+        synchronized (LOCK) {
+            try (AccountLocks.Lease ignored = AccountLocks.acquireState()) {
+                return readStateLocked(false).revision();
+            } catch (IOException | RuntimeException e) {
+                return unreadableRevision();
+            }
+        }
+    }
+
+    /** 调用方必须已持有 {@link #LOCK} 与状态锁。migrate=false 时只读检查，不写回、不清理旧副本。 */
+    private static AccountState readStateLocked(boolean migrate) {
         Path p = storePath();
         if (!Files.isRegularFile(p)) {
-            return new LoadResult(LoadStatus.MISSING, null, null);
+            return new AccountState(new LoadResult(LoadStatus.MISSING, null, null), null);
         }
         String text;
         try {
             text = Files.readString(p, StandardCharsets.UTF_8);
         } catch (IOException | RuntimeException e) {
-            // 具体异常（权限 / 占用等）留在 cause 里，界面只显示可读原因
-            return new LoadResult(LoadStatus.READ_FAILED, null,
-                    "读取账号文件失败（请检查文件权限或是否被其它程序占用），请重新登录");
+            // 具体异常（权限 / 占用等）留在 cause 里，界面只显示可读原因；修订值不可匹配，避免覆盖读不了的文件
+            return new AccountState(new LoadResult(LoadStatus.READ_FAILED, null,
+                    "读取账号文件失败（请检查文件权限或是否被其它程序占用），请重新登录"), unreadableRevision());
         }
+        String fileRevision = "file-sha256:" + sha256Hex(text.getBytes(StandardCharsets.UTF_8));
         JsonObject obj = parseObject(text);
         if (obj == null) {
-            return new LoadResult(LoadStatus.CORRUPT, null, "账号文件内容损坏（不是合法 JSON），请重新登录");
+            return new AccountState(new LoadResult(LoadStatus.CORRUPT, null, "账号文件内容损坏（不是合法 JSON），请重新登录"),
+                    fileRevision);
         }
 
         // protection 键本身存在时，无论值是什么类型都按加密格式处理，绝不当作旧明文迁移。
         if (obj.has("protection")) {
             JsonElement protectionEl = obj.get("protection");
             if (protectionEl == null || !isString(protectionEl)) {
-                return new LoadResult(LoadStatus.CORRUPT, null,
-                        "账号文件的 protection 字段格式错误（应为字符串），请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.CORRUPT, null,
+                        "账号文件的 protection 字段格式错误（应为字符串），请重新登录"), fileRevision);
             }
             String protection = protectionEl.getAsString();
             if (protection.isBlank()) {
-                return new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
-                        "账号文件的凭据保护方式为空（protection 无效），请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
+                        "账号文件的凭据保护方式为空（protection 无效），请重新登录"), fileRevision);
             }
             if (!PROTECTION_DPAPI.equals(protection)) {
-                return new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
-                        "不支持的账号凭据保护方式（protection=" + safeLabel(protection) + "），请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.UNSUPPORTED_FORMAT, null,
+                        "不支持的账号凭据保护方式（protection=" + safeLabel(protection) + "），请重新登录"), fileRevision);
             }
-            return loadProtected(obj);
+            return loadProtected(obj, fileRevision);
         }
 
         // 没有 protection 却带 version / sealed，说明是损坏的加密文件头，同样不能按旧明文迁移。
         if (obj.has("version") || obj.has("sealed")) {
-            return new LoadResult(LoadStatus.CORRUPT, null,
-                    "账号文件头部损坏（缺少 protection 标记），请重新登录");
+            return new AccountState(new LoadResult(LoadStatus.CORRUPT, null,
+                    "账号文件头部损坏（缺少 protection 标记），请重新登录"), fileRevision);
         }
-        return loadLegacyPlaintextLocked(text, obj);
+        return loadLegacyPlaintextLocked(text, obj, fileRevision, migrate);
     }
 
     /**
@@ -281,7 +410,8 @@ public final class AccountStore {
      * <p>迁移写入走原子替换：要么完整得到加密文件，要么原明文文件原封不动。
      * 迁移失败时账号照样返回（用户不会被登出），但状态是 LEGACY_UNPROTECTED。</p>
      */
-    private static LoadResult loadLegacyPlaintextLocked(String originalText, JsonObject obj) {
+    private static AccountState loadLegacyPlaintextLocked(String originalText, JsonObject obj,
+                                                         String fileRevision, boolean migrate) {
         StoredAccount a;
         try {
             String name = requiredText(obj, "name");
@@ -292,46 +422,57 @@ public final class AccountStore {
             String accessToken = readLegacyToken(obj, "accessToken");
             String refreshToken = readLegacyToken(obj, "refreshToken");
             if (isMicrosoft(type) && accessToken == null && refreshToken == null) {
-                return new LoadResult(LoadStatus.CORRUPT, null, "账号文件缺少登录令牌，请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.CORRUPT, null, "账号文件缺少登录令牌，请重新登录"),
+                        fileRevision);
             }
             a = new StoredAccount(type, name, uuid, accessToken, refreshToken, xuid, acquiredAtMillis);
         } catch (BadFormat e) {
-            return new LoadResult(LoadStatus.CORRUPT, null, e.getMessage());
+            return new AccountState(new LoadResult(LoadStatus.CORRUPT, null, e.getMessage()), fileRevision);
         }
+        if (!migrate) {
+            // 只读查询修订值：原文件仍是旧明文，修订就是它的指纹，不在这里写盘
+            return new AccountState(new LoadResult(LoadStatus.LEGACY_UNPROTECTED, a, null), fileRevision);
+        }
+        String newRevision;
         try {
-            saveLocked(a);
+            newRevision = saveLocked(a);
         } catch (AccountStoreException e) {
             // 迁移失败：原子写失败不会破坏原文件；账号仍可用，但必须告诉用户还留着明文
-            return new LoadResult(LoadStatus.LEGACY_UNPROTECTED, a,
+            return new AccountState(new LoadResult(LoadStatus.LEGACY_UNPROTECTED, a,
                     "旧版明文账号凭据未能迁移到加密存储：" + e.getMessage()
-                            + "。原文件未改动，账号仍可使用，但凭据仍以明文保存在磁盘上，请尽快重新登录以完成加密保存。");
+                            + "。原文件未改动，账号仍可使用，但凭据仍以明文保存在磁盘上，请尽快重新登录以完成加密保存。"),
+                    fileRevision);
         }
         // 新加密文件已经落盘，再处理旧目录 ~/.ylauncher 里可能残留的明文副本
         String warning = deleteLegacyPlaintextCopy(originalText);
-        return new LoadResult(LoadStatus.OK, a, warning);
+        return new AccountState(new LoadResult(LoadStatus.OK, a, warning), newRevision);
     }
 
     /** 解析并校验加密格式：解出令牌后组装成对外的 StoredAccount，可清零的明文缓冲用完即清零。 */
-    private static LoadResult loadProtected(JsonObject obj) {
+    private static AccountState loadProtected(JsonObject obj, String fileRevision) {
         String type;
         String name;
         String uuid;
         String xuid;
         long acquiredAtMillis;
         String sealed;
+        String storedRevision;
         try {
             validateVersion(obj);
+            storedRevision = readRevision(obj);
             JsonElement sealedEl = obj.get("sealed");
             if (sealedEl == null) {
-                return new LoadResult(LoadStatus.DECRYPT_FAILED, null, "账号文件缺少加密凭据字段，请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.DECRYPT_FAILED, null, "账号文件缺少加密凭据字段，请重新登录"),
+                        fileRevision);
             }
             if (!isString(sealedEl)) {
-                return new LoadResult(LoadStatus.CORRUPT, null,
-                        "账号文件的 sealed 字段格式错误（应为字符串），请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.CORRUPT, null,
+                        "账号文件的 sealed 字段格式错误（应为字符串），请重新登录"), fileRevision);
             }
             sealed = sealedEl.getAsString();
             if (sealed.isBlank()) {
-                return new LoadResult(LoadStatus.DECRYPT_FAILED, null, "账号文件缺少加密凭据字段，请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.DECRYPT_FAILED, null, "账号文件缺少加密凭据字段，请重新登录"),
+                        fileRevision);
             }
             name = requiredText(obj, "name");
             uuid = requiredText(obj, "uuid");
@@ -339,7 +480,7 @@ public final class AccountStore {
             xuid = optionalText(obj, "xuid");
             acquiredAtMillis = readAcquiredAtMillis(obj, true);
         } catch (BadFormat e) {
-            return new LoadResult(e.status, null, e.getMessage());
+            return new AccountState(new LoadResult(e.status, null, e.getMessage()), fileRevision);
         }
 
         byte[] blob = null;
@@ -348,8 +489,8 @@ public final class AccountStore {
             try {
                 blob = Base64.getDecoder().decode(sealed.strip());
             } catch (IllegalArgumentException e) {
-                return new LoadResult(LoadStatus.DECRYPT_FAILED, null,
-                        "已保存的账号凭据密文损坏（Base64 解码失败），请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.DECRYPT_FAILED, null,
+                        "已保存的账号凭据密文损坏（Base64 解码失败），请重新登录"), fileRevision);
             }
             try {
                 // 解密结果只保存在 byte[] 里，解析期间不创建完整的明文 String
@@ -359,21 +500,23 @@ public final class AccountStore {
                 if (msg == null || msg.isBlank()) {
                     msg = "解密已保存的账号凭据失败，请重新登录";
                 }
-                return new LoadResult(LoadStatus.DECRYPT_FAILED, null, msg);
+                return new AccountState(new LoadResult(LoadStatus.DECRYPT_FAILED, null, msg), fileRevision);
             }
             TokenPair pair;
             try {
                 pair = parseTokenPair(plainBytes);
             } catch (BadFormat e) {
-                return new LoadResult(LoadStatus.DECRYPT_FAILED, null, e.getMessage());
+                return new AccountState(new LoadResult(LoadStatus.DECRYPT_FAILED, null, e.getMessage()), fileRevision);
             }
             if (isMicrosoft(type) && isBlank(pair.accessToken()) && isBlank(pair.refreshToken())) {
-                return new LoadResult(LoadStatus.DECRYPT_FAILED, null,
-                        "已保存的账号凭据缺少登录令牌，请重新登录");
+                return new AccountState(new LoadResult(LoadStatus.DECRYPT_FAILED, null,
+                        "已保存的账号凭据缺少登录令牌，请重新登录"), fileRevision);
             }
             StoredAccount a = new StoredAccount(type, name, uuid,
                     pair.accessToken(), pair.refreshToken(), xuid, acquiredAtMillis);
-            return new LoadResult(LoadStatus.OK, a, null);
+            // 新文件带 revision；老版本 v2 文件没有该字段，用原始文件指纹作为修订值
+            String revision = storedRevision != null ? storedRevision : fileRevision;
+            return new AccountState(new LoadResult(LoadStatus.OK, a, null), revision);
         } finally {
             if (plainBytes != null) {
                 Arrays.fill(plainBytes, (byte) 0);
@@ -387,6 +530,9 @@ public final class AccountStore {
     /**
      * 保存（DPAPI 加密 + 原子替换，避免写一半断电把文件写坏）。
      *
+     * <p>每次保存都会生成新的随机 revision。需要「磁盘没被别人改过才写」的场景请用
+     * {@link #saveIfRevision(String, StoredAccount)}。整个保存在类级锁与跨进程状态锁内完成。</p>
+     *
      * @throws AccountStoreException 账号数据不合法 / 加密失败 / 安全存储不可用 / 写盘失败；失败时不会留下明文
      */
     public static void save(StoredAccount account) throws AccountStoreException {
@@ -394,19 +540,58 @@ public final class AccountStore {
             return;
         }
         synchronized (LOCK) {
-            saveLocked(account);
+            try (AccountLocks.Lease ignored = AccountLocks.acquireState()) {
+                saveLocked(account);
+            } catch (IOException | RuntimeException e) {
+                throw new AccountStoreException(AccountStoreException.Reason.WRITE_FAILED,
+                        "写入账号文件失败（无法获取账号状态锁，请检查配置目录权限或是否被其它程序占用）", e);
+            }
         }
     }
 
-    /** 调用方必须已持有 {@link #LOCK}。 */
-    private static void saveLocked(StoredAccount account) throws AccountStoreException {
+    /**
+     * 只有当前磁盘上的账号修订仍等于 {@code expectedRevision} 时才保存，否则不写盘并返回
+     * {@link SaveOutcome#STALE}。比较与写入在类级锁 + 状态锁内是同一个状态转换，跨线程、跨进程
+     * 的并发提交只有一个能成功。
+     *
+     * @param expectedRevision 操作开始时 {@link #loadSnapshot()} 返回的修订值；null 表示当时确认
+     *                         没有账号文件（例如首次登录），此时只要磁盘上仍没有账号文件才写
+     * @throws AccountStoreException 账号数据不合法 / 加密失败 / 安全存储不可用 / 写盘失败；STALE 不抛异常
+     */
+    public static SaveOutcome saveIfRevision(String expectedRevision, StoredAccount account)
+            throws AccountStoreException {
+        if (account == null) {
+            throw new AccountStoreException(AccountStoreException.Reason.INVALID_ACCOUNT,
+                    "账号信息不完整（缺少账号数据），未保存");
+        }
+        synchronized (LOCK) {
+            try (AccountLocks.Lease ignored = AccountLocks.acquireState()) {
+                // 先校验，明显非法的数据直接报错，不因修订过期而被当成 STALE 吞掉
+                validateForSave(account);
+                AccountState current = readStateLocked(false);
+                if (!Objects.equals(current.revision(), expectedRevision)) {
+                    return SaveOutcome.STALE;
+                }
+                saveLocked(account);
+                return SaveOutcome.SAVED;
+            } catch (IOException | RuntimeException e) {
+                throw new AccountStoreException(AccountStoreException.Reason.WRITE_FAILED,
+                        "写入账号文件失败（无法获取账号状态锁，请检查配置目录权限或是否被其它程序占用）", e);
+            }
+        }
+    }
+
+    /** 调用方必须已持有 {@link #LOCK} 与状态锁；返回写入后新生成的修订标识。 */
+    private static String saveLocked(StoredAccount account) throws AccountStoreException {
         validateForSave(account);
         // 1) 只有两个令牌交给 DPAPI 加密；name/uuid 等非敏感字段保留明文
         String sealed = sealTokens(account);
         String type = normalizeType(account.type());
+        // 2) 每次写入生成新的不透明修订值（随机 UUID，不包含任何凭据）；旧修订随之失效
+        String revision = UUID.randomUUID().toString();
         ProtectedAccount pa = new ProtectedAccount(FORMAT_VERSION, PROTECTION_DPAPI, type, account.name(),
-                account.uuid(), account.xuid(), account.acquiredAtMillis(), sealed);
-        // 2) 原子写：临时文件 + fsync + 原子改名，写一半断电也不会把账号文件写坏
+                account.uuid(), account.xuid(), account.acquiredAtMillis(), sealed, revision);
+        // 3) 原子写：临时文件 + fsync + 原子改名，写一半断电也不会把账号文件写坏
         try {
             AtomicFile.writeString(storePath(), GSON.toJson(pa));
         } catch (IOException | RuntimeException e) {
@@ -414,6 +599,7 @@ public final class AccountStore {
             throw new AccountStoreException(AccountStoreException.Reason.WRITE_FAILED,
                     "写入账号文件失败（请检查账号文件是否只读 / 被占用，或磁盘是否可写）", e);
         }
+        return revision;
     }
 
     /** 保存前校验账号数据，避免把空凭据或残缺记录写进存储。 */
@@ -526,47 +712,56 @@ public final class AccountStore {
      */
     public static void clear() throws AccountStoreException {
         synchronized (LOCK) {
-            Path p;
+            AccountLocks.Lease lease;
             try {
-                p = storePath();
-            } catch (RuntimeException e) {
-                throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
-                        "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限", e);
-            }
-            try {
-                Files.deleteIfExists(p);
+                lease = AccountLocks.acquireState();
             } catch (IOException | RuntimeException e) {
                 throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
                         "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限", e);
             }
-            boolean stillExists;
-            try {
-                stillExists = Files.exists(p);
-            } catch (RuntimeException e) {
-                throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
-                        "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限", e);
-            }
-            if (stillExists) {
-                throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
-                        "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限");
-            }
-            // 主文件已经删除，顺带清理 AtomicFile 写入时可能残留的临时文件：account.json<数字>.tmp。
-            // 只删符合该命名的文件，避免误删同目录下的其它文件；清理失败不影响登出结果。
-            Path dir = p.getParent();
-            if (dir != null) {
-                try (DirectoryStream<Path> leftovers = Files.newDirectoryStream(dir, "account.json*.tmp")) {
-                    for (Path leftover : leftovers) {
-                        try {
-                            Path fileName = leftover.getFileName();
-                            if (fileName != null && fileName.toString().matches("account\\.json[0-9]+\\.tmp")) {
-                                Files.deleteIfExists(leftover);
+            try (lease) {
+                Path p;
+                try {
+                    p = storePath();
+                } catch (RuntimeException e) {
+                    throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
+                            "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限", e);
+                }
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException | RuntimeException e) {
+                    throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
+                            "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限", e);
+                }
+                boolean stillExists;
+                try {
+                    stillExists = Files.exists(p);
+                } catch (RuntimeException e) {
+                    throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
+                            "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限", e);
+                }
+                if (stillExists) {
+                    throw new AccountStoreException(AccountStoreException.Reason.CLEAR_FAILED,
+                            "删除账号文件失败（可能被占用或只读），已保存的登录凭据仍在，请重试或检查文件权限");
+                }
+                // 主文件已经删除，顺带清理 AtomicFile 写入时可能残留的临时文件：account.json<数字>.tmp。
+                // 只删符合该命名的文件，避免误删同目录下的其它文件；清理失败不影响登出结果。
+                Path dir = p.getParent();
+                if (dir != null) {
+                    try (DirectoryStream<Path> leftovers = Files.newDirectoryStream(dir, "account.json*.tmp")) {
+                        for (Path leftover : leftovers) {
+                            try {
+                                Path fileName = leftover.getFileName();
+                                if (fileName != null && fileName.toString().matches("account\\.json[0-9]+\\.tmp")) {
+                                    Files.deleteIfExists(leftover);
+                                }
+                            } catch (IOException | RuntimeException ignored) {
+                                // 单个临时文件清不掉不影响登出结果
                             }
-                        } catch (IOException | RuntimeException ignored) {
-                            // 单个临时文件清不掉不影响登出结果
                         }
+                    } catch (IOException | RuntimeException ignored) {
+                        // 目录无法遍历也不影响登出结果
                     }
-                } catch (IOException | RuntimeException ignored) {
-                    // 目录无法遍历也不影响登出结果
                 }
             }
         }
@@ -592,6 +787,37 @@ public final class AccountStore {
 
     private static AccountCipher currentCipher() {
         return cipher;
+    }
+
+    /** 读取 v2 文件里的修订字段：缺失或 null 兼容为老文件（返回 null，由调用方退回文件指纹）。 */
+    private static String readRevision(JsonObject obj) throws BadFormat {
+        JsonElement el = obj.get("revision");
+        if (el == null || el.isJsonNull()) {
+            return null;
+        }
+        if (!isString(el)) {
+            throw new BadFormat(LoadStatus.CORRUPT, "账号文件的 revision 字段格式错误（应为非空字符串），请重新登录");
+        }
+        String value = el.getAsString();
+        if (value.isBlank()) {
+            throw new BadFormat(LoadStatus.CORRUPT, "账号文件的 revision 字段为空，请重新登录");
+        }
+        return value;
+    }
+
+    /** 原始文件字节的 SHA-256 十六进制指纹，只在老文件没有 revision / 需要识别读不了的文件状态时使用。 */
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            // 所有 Java 运行时都自带 SHA-256，正常不会走到这里
+            throw new IllegalStateException("当前 Java 运行时不支持 SHA-256", e);
+        }
+    }
+
+    /** 账号文件存在但读不了时使用的不可匹配修订值：每次调用都不同，任何旧提交都无法通过比较。 */
+    private static String unreadableRevision() {
+        return "unreadable:" + UUID.randomUUID();
     }
 
     private static JsonObject parseObject(String text) {

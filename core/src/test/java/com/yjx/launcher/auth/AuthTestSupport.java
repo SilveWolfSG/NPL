@@ -9,6 +9,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.List;
+import java.util.stream.Stream;
 
 /** 账号存储单元测试共用的夹具与断言辅助。所有数据都是明显的假值。 */
 final class AuthTestSupport {
@@ -62,6 +64,23 @@ final class AuthTestSupport {
 
     static byte[] bytes(Path file) throws IOException {
         return Files.readAllBytes(file);
+    }
+
+    /** 账号目录里跨进程锁文件只用于互斥，不含账号数据，可以长期存在。 */
+    static boolean isAccountLockFile(Path file) {
+        Path name = file.getFileName();
+        if (name == null) {
+            return false;
+        }
+        String text = name.toString();
+        return "account.lock".equals(text) || "account-refresh.lock".equals(text);
+    }
+
+    /** 列出账号目录里的数据 / 临时文件，排除两把锁文件。 */
+    static List<Path> accountDirEntries(Path dir) throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            return files.filter(p -> !isAccountLockFile(p)).toList();
+        }
     }
 
     static boolean allZero(byte[] data) {

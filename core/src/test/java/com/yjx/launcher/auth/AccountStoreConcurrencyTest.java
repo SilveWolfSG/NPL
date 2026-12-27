@@ -138,7 +138,9 @@ class AccountStoreConcurrencyTest {
             assertFalse(onDisk.contains("fake-refresh-token-b"));
         }
         try (Stream<Path> files = Files.list(store().getParent())) {
-            List<Path> leftovers = files.filter(p -> !p.equals(store())).toList();
+            List<Path> leftovers = files
+                    .filter(p -> !p.equals(store()) && !AuthTestSupport.isAccountLockFile(p))
+                    .toList();
             assertEquals(List.of(), leftovers, "并发结束后不应残留临时文件");
         }
 
