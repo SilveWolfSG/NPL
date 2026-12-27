@@ -63,6 +63,8 @@ public final class CrossProcessAccountHelper {
             case "ensure" -> ensure(gameDir);
             case "load" -> load();
             case "hold-state-lock" -> holdStateLock(args.length > 2 ? args[2] : "1000");
+            case "first-run-config" -> firstRunConfig();
+            case "first-run-paused" -> firstRunPaused();
             default -> {
                 System.err.println("未知动作: " + action);
                 System.exit(2);
@@ -125,6 +127,31 @@ public final class CrossProcessAccountHelper {
         System.out.println("HELPER_RESULT action=load status=" + result.status()
                 + " name=" + (result.account() == null ? "null" : result.account().name())
                 + " uuid=" + (result.account() == null ? "null" : result.account().uuid()));
+    }
+
+    /** 只执行首次目录初始化（创建配置目录并复制非账号配置），不读取或导入账号。 */
+    private static void firstRunConfig() {
+        Path dir = AppPaths.configDir();
+        System.out.println("HELPER_RESULT action=first-run-config dir=" + dir);
+    }
+
+    /**
+     * 首次目录初始化完成后停在放行点，等父进程通过标准输入发来一行再读取账号，
+     * 用来确定地安排「目录已初始化、旧账号尚未导入」这段时间窗口里的退出或新登录。
+     */
+    private static void firstRunPaused() throws Exception {
+        Path dir = AppPaths.configDir();
+        System.out.println("HELPER_FIRST_RUN_READY configDir=" + dir);
+        System.out.flush();
+        int b;
+        do {
+            b = System.in.read();
+        } while (b >= 0 && b != '\n');
+        AccountStore.LoadResult result = AccountStore.load();
+        System.out.println("HELPER_RESULT action=first-run-paused status=" + result.status()
+                + " name=" + (result.account() == null ? "null" : result.account().name())
+                + " uuid=" + (result.account() == null ? "null" : result.account().uuid())
+                + " hasMessage=" + (result.message() != null));
     }
 
     /** 持有跨进程状态锁一小段时间，让父进程验证别的进程读盘 / 迁移确实会等待这把锁。 */

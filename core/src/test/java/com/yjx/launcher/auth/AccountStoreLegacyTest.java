@@ -67,7 +67,7 @@ class AccountStoreLegacyTest {
 
     @Test
     void plaintextAccountMigratesToEncryptedAndRemovesCopiedLegacyFile() throws Exception {
-        // 只放旧目录文件；第一次读账号时 AppPaths 会把整个旧目录复制到新目录
+        // 只放旧目录文件；第一次读账号时由账号存储在状态锁内一次性导入并加密写入新目录
         String plaintext = AuthTestSupport.legacyJson(AuthTestSupport.microsoftAccount());
         assertTrue(plaintext.contains(AuthTestSupport.ACCESS));
         AuthTestSupport.write(legacyCopy(), plaintext);

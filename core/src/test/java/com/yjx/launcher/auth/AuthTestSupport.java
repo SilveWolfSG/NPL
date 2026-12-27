@@ -76,10 +76,28 @@ final class AuthTestSupport {
         return "account.lock".equals(text) || "account-refresh.lock".equals(text);
     }
 
-    /** 列出账号目录里的数据 / 临时文件，排除两把锁文件。 */
+    /** 账号目录里不含凭据的状态 / 一次性迁移标记文件，可以长期存在。 */
+    static boolean isAccountStateFile(Path file) {
+        Path name = file.getFileName();
+        if (name == null) {
+            return false;
+        }
+        String text = name.toString();
+        return "account.state.json".equals(text)
+                || text.matches("account\\.state\\.json[0-9]+\\.tmp")
+                || ".legacy-config-pending".equals(text)
+                || ".legacy-account-pending".equals(text);
+    }
+
+    /** 账号目录里不属于账号数据 / 临时文件的辅助文件：跨进程锁与状态 / 迁移标记。 */
+    static boolean isAccountMetadataFile(Path file) {
+        return isAccountLockFile(file) || isAccountStateFile(file);
+    }
+
+    /** 列出账号目录里的账号数据 / 临时文件，排除两把锁文件与不含凭据的状态 / 标记文件。 */
     static List<Path> accountDirEntries(Path dir) throws IOException {
         try (Stream<Path> files = Files.list(dir)) {
-            return files.filter(p -> !isAccountLockFile(p)).toList();
+            return files.filter(p -> !isAccountMetadataFile(p)).toList();
         }
     }
 

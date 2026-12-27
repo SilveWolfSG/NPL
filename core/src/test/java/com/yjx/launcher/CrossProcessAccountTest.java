@@ -21,6 +21,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.net.Authenticator;
@@ -592,6 +593,665 @@ class CrossProcessAccountTest {
         }
     }
 
+    // ===== 8) 起始无账号的旧登录，不能跨过另一进程的退出或换号 =====
+
+    private static final String LEGACY_NAME = "LegacyDemo";
+    private static final String LEGACY_UUID = "44444444444444444444444444444444";
+    private static final String LEGACY_ACCESS = "fake-legacy-access-for-first-run";
+    private static final String LEGACY_REFRESH = "fake-legacy-refresh-for-first-run";
+
+    private Path newDir() {
+        return home.resolve(".nullpointer");
+    }
+
+    private Path legacyDir() {
+        return home.resolve(".ylauncher");
+    }
+
+    private static void assertNoSavedAccount() {
+        assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status(), "起始磁盘应无账号");
+        assertNull(AccountStore.loadAccount());
+        assertFalse(Files.exists(AccountStore.storePath()));
+    }
+
+    private static void assertNoLoginSecrets(String message) {
+        assertNotNull(message);
+        for (String secret : new String[]{"fake-refresh-parent-login", ACCESS_A, REFRESH_A, ACCESS_C, REFRESH_C}) {
+            assertFalse(message.contains(secret), "错误信息不得包含凭据：" + message);
+        }
+    }
+
+    /** 从磁盘上的状态文件读取退出标识；文件不存在时按旧版兼容初值处理。 */
+    private String stateTokenOnDisk() throws IOException {
+        Path state = newDir().resolve("account.state.json");
+        if (!Files.isRegularFile(state)) {
+            return "initial";
+        }
+        JsonObject obj = JsonParser.parseString(Files.readString(state, StandardCharsets.UTF_8)).getAsJsonObject();
+        return obj.get("logoutRevision").getAsString();
+    }
+
+    private JsonObject stateOnDisk() throws IOException {
+        Path state = newDir().resolve("account.state.json");
+        assertTrue(Files.isRegularFile(state), "应存在不含凭据的账号状态文件：" + state);
+        return JsonParser.parseString(Files.readString(state, StandardCharsets.UTF_8)).getAsJsonObject();
+    }
+
+    private void configureParentLogin(String name, String uuid, String mcAccess) {
+        http.profileName = name;
+        http.profileUuid = uuid;
+        http.mcAccess = mcAccess;
+        http.profileArrived = null;
+        http.profileRelease = new CountDownLatch(0);
+    }
+
+    private static void awaitDirectory(Path dir, long timeoutMillis) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while (!Files.isDirectory(dir)) {
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("等待目录创建超时：" + dir);
+            }
+            Thread.sleep(1);
+        }
+    }
+
+    @Test
+    void emptyAccountLoginIsRejectedAfterCliLogoutInAnotherProcess() throws Exception {
+        assertNoSavedAccount();
+        String tokenBefore = stateTokenOnDisk();
+        http.profileArrived = new CountDownLatch(1);
+        http.profileRelease = new CountDownLatch(1);
+        http.profileName = "SampleA";
+        http.profileUuid = UUID_A;
+        http.mcAccess = ACCESS_A;
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<AccountInfo> pending = pool.submit(() -> service.completeMicrosoftLogin(CLIENT_ID,
+                    new MicrosoftToken("fake-ms-access-parent-login", "fake-refresh-parent-login", 3600)));
+            await(http.profileArrived, "父进程已进入读取 MC 档案");
+            assertFalse(pending.isDone(), "父进程登录应停在档案响应处");
+
+            Child logout = runChild("logout", 25);
+            assertEquals(0, logout.exitValue(), "CLI logout 应正常退出：" + logout.output());
+            assertTrue(logout.output().contains("已退出正版账号"), logout.output());
+            assertTrue(logout.output().contains("HELPER_OK action=logout"), logout.output());
+            assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status(), "CLI 退出后磁盘应无账号");
+            assertFalse(Files.exists(AccountStore.storePath()));
+
+            http.profileRelease.countDown();
+            ExecutionException thrown = assertThrows(ExecutionException.class,
+                    () -> pending.get(15, TimeUnit.SECONDS), "退出后旧登录不得再保存或返回旧身份");
+            assertTrue(thrown.getCause() instanceof MicrosoftAuth.AuthException, String.valueOf(thrown.getCause()));
+            MicrosoftAuth.AuthException auth = (MicrosoftAuth.AuthException) thrown.getCause();
+            assertEquals("logged_out_during_login", auth.errorCode());
+            assertEquals(MicrosoftAuth.AuthErrorKind.OTHER, auth.kind());
+            assertNoLoginSecrets(auth.getMessage());
+
+            JsonObject state = stateOnDisk();
+            assertNotEquals(tokenBefore, state.get("logoutRevision").getAsString(), "原本无账号时退出也必须推进退出标识");
+            assertFalse(state.get("logoutRevision").getAsString().isBlank());
+            assertTrue(state.get("legacyImportDone").getAsBoolean(), state.toString());
+            assertFalse(Files.readString(newDir().resolve("account.state.json"), StandardCharsets.UTF_8)
+                    .contains("fake-"), "状态文件不得包含任何凭据");
+            assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status(), "旧登录不得把账号写回");
+            assertNull(AccountStore.loadAccount());
+            assertFalse(Files.exists(AccountStore.storePath()), "旧登录不得重新生成账号文件");
+            try (LauncherService reopened = new LauncherService(gameDir)) {
+                assertEquals(AccountStore.LoadStatus.MISSING, reopened.loadSavedAccount().status());
+                assertNull(reopened.savedAccountName());
+            }
+            Child fresh = runChild("load", 25);
+            assertEquals(0, fresh.exitValue(), fresh.output());
+            assertTrue(fresh.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                    "全新 JVM 重读应为无账号：" + fresh.output());
+            assertEquals(1, http.profileCalls.get(), "旧登录完成了自己的网络流程");
+            assertEquals(1, http.mcLoginCalls.get());
+        } finally {
+            http.profileRelease.countDown();
+            http.tokenRelease.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void emptyAccountLoginIsRejectedAfterLoginThenCliLogoutInAnotherProcess() throws Exception {
+        assertNoSavedAccount();
+        http.profileArrived = new CountDownLatch(1);
+        http.profileRelease = new CountDownLatch(1);
+        http.profileName = "SampleA";
+        http.profileUuid = UUID_A;
+        http.mcAccess = ACCESS_A;
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<AccountInfo> pending = pool.submit(() -> service.completeMicrosoftLogin(CLIENT_ID,
+                    new MicrosoftToken("fake-ms-access-parent-login", "fake-refresh-parent-login", 3600)));
+            await(http.profileArrived, "父进程已进入读取 MC 档案");
+
+            Child loginC = runChild("login-c", 25);
+            assertEquals(0, loginC.exitValue(), "子进程登录 C 应成功：" + loginC.output());
+            assertTrue(loginC.output().contains("HELPER_RESULT action=login-c user=SampleC uuid=" + UUID_C
+                    + " mcToken=" + ACCESS_C), loginC.output());
+            AccountStore.StoredAccount c = diskAccount();
+            assertEquals("SampleC", c.name());
+            assertEquals(ACCESS_C, c.accessToken());
+            assertEquals(REFRESH_C, c.refreshToken());
+            String tokenAfterLoginC = stateTokenOnDisk();
+
+            Child logout = runChild("logout", 25);
+            assertEquals(0, logout.exitValue(), "CLI logout 应正常退出：" + logout.output());
+            assertTrue(logout.output().contains("已退出正版账号"), logout.output());
+            assertTrue(logout.output().contains("HELPER_OK action=logout"), logout.output());
+            assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status(), "CLI 退出后磁盘应无账号");
+            assertFalse(Files.exists(AccountStore.storePath()));
+
+            http.profileRelease.countDown();
+            ExecutionException thrown = assertThrows(ExecutionException.class,
+                    () -> pending.get(15, TimeUnit.SECONDS), "换号再退出后，旧登录不得写回旧身份");
+            assertTrue(thrown.getCause() instanceof MicrosoftAuth.AuthException, String.valueOf(thrown.getCause()));
+            MicrosoftAuth.AuthException auth = (MicrosoftAuth.AuthException) thrown.getCause();
+            assertEquals("logged_out_during_login", auth.errorCode());
+            assertNoLoginSecrets(auth.getMessage());
+
+            JsonObject state = stateOnDisk();
+            assertNotEquals(tokenAfterLoginC, state.get("logoutRevision").getAsString(), "登录 C 后再退出也要推进退出标识");
+            assertTrue(state.get("legacyImportDone").getAsBoolean(), state.toString());
+            assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status());
+            assertNull(AccountStore.loadAccount());
+            assertFalse(Files.exists(AccountStore.storePath()));
+            Child fresh = runChild("load", 25);
+            assertEquals(0, fresh.exitValue(), fresh.output());
+            assertTrue(fresh.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                    fresh.output());
+            assertEquals(1, http.profileCalls.get());
+            assertEquals(1, http.mcLoginCalls.get());
+        } finally {
+            http.profileRelease.countDown();
+            http.tokenRelease.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void emptyAccountLoginIsSupersededByAnotherProcessLogin() throws Exception {
+        assertNoSavedAccount();
+        http.profileArrived = new CountDownLatch(1);
+        http.profileRelease = new CountDownLatch(1);
+        http.profileName = "SampleA";
+        http.profileUuid = UUID_A;
+        http.mcAccess = ACCESS_A;
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<AccountInfo> pending = pool.submit(() -> service.completeMicrosoftLogin(CLIENT_ID,
+                    new MicrosoftToken("fake-ms-access-parent-login", "fake-refresh-parent-login", 3600)));
+            await(http.profileArrived, "父进程已进入读取 MC 档案");
+            Child loginC = runChild("login-c", 25);
+            assertEquals(0, loginC.exitValue(), loginC.output());
+            AccountStore.StoredAccount c = diskAccount();
+            assertEquals("SampleC", c.name());
+            assertEquals(ACCESS_C, c.accessToken());
+            byte[] cBytes = Files.readAllBytes(AccountStore.storePath());
+
+            http.profileRelease.countDown();
+            ExecutionException thrown = assertThrows(ExecutionException.class,
+                    () -> pending.get(15, TimeUnit.SECONDS));
+            assertTrue(thrown.getCause() instanceof MicrosoftAuth.AuthException, String.valueOf(thrown.getCause()));
+            MicrosoftAuth.AuthException auth = (MicrosoftAuth.AuthException) thrown.getCause();
+            assertEquals("login_superseded", auth.errorCode(), "只有新登录时保留原有 login_superseded 语义");
+            assertNoLoginSecrets(auth.getMessage());
+
+            assertArrayEquals(cBytes, Files.readAllBytes(AccountStore.storePath()), "旧登录不得覆盖 C");
+            AccountStore.StoredAccount after = diskAccount();
+            assertEquals("SampleC", after.name());
+            assertEquals(ACCESS_C, after.accessToken());
+            assertEquals(REFRESH_C, after.refreshToken());
+            Child fresh = runChild("load", 25);
+            assertEquals(0, fresh.exitValue(), fresh.output());
+            assertTrue(fresh.output().contains("HELPER_RESULT action=load status=OK name=SampleC uuid=" + UUID_C),
+                    fresh.output());
+            assertEquals(1, http.profileCalls.get());
+        } finally {
+            http.profileRelease.countDown();
+            http.tokenRelease.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void emptyAccountLoginAndFreshLoginAfterLogoutSucceedWithoutConcurrency() throws Exception {
+        assertNoSavedAccount();
+        configureParentLogin("SampleA", UUID_A, ACCESS_A);
+        AccountInfo first = service.completeMicrosoftLogin(CLIENT_ID,
+                new MicrosoftToken("fake-ms-access-parent-login", REFRESH_A, 3600));
+        assertNotNull(first);
+        assertEquals("SampleA", first.username());
+        assertEquals(UUID_A, first.uuid());
+        assertEquals(ACCESS_A, first.accessToken());
+        AccountStore.StoredAccount onDisk = diskAccount();
+        assertEquals("SampleA", onDisk.name());
+        assertEquals(REFRESH_A, onDisk.refreshToken());
+        Child loaded = runChild("load", 25);
+        assertTrue(loaded.output().contains("HELPER_RESULT action=load status=OK name=SampleA uuid=" + UUID_A),
+                loaded.output());
+
+        for (int round = 1; round <= 2; round++) {
+            String tokenBefore = stateTokenOnDisk();
+            service.logout();
+            assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status());
+            assertFalse(Files.exists(AccountStore.storePath()));
+            assertNotEquals(tokenBefore, stateOnDisk().get("logoutRevision").getAsString(), "每次成功退出都要换新标识");
+            Child afterLogout = runChild("load", 25);
+            assertTrue(afterLogout.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                    afterLogout.output());
+
+            // 退出完成后全新发起的登录：读取到新的退出标识，提交匹配，正常保存并返回
+            configureParentLogin("SampleA", UUID_A, ACCESS_A2);
+            AccountInfo fresh = service.completeMicrosoftLogin(CLIENT_ID,
+                    new MicrosoftToken("fake-ms-access-parent-login", REFRESH_A2, 3600));
+            assertNotNull(fresh);
+            assertEquals("SampleA", fresh.username());
+            assertEquals(UUID_A, fresh.uuid());
+            assertEquals(ACCESS_A2, fresh.accessToken());
+            AccountStore.StoredAccount saved = diskAccount();
+            assertEquals(ACCESS_A2, saved.accessToken());
+            assertEquals(REFRESH_A2, saved.refreshToken());
+            Child reloaded = runChild("load", 25);
+            assertTrue(reloaded.output().contains("HELPER_RESULT action=load status=OK name=SampleA uuid=" + UUID_A),
+                    reloaded.output());
+        }
+    }
+
+    @Test
+    void staleEmptyAccountLoginCannotOverwriteFreshLoginAfterLogout() throws Exception {
+        assertNoSavedAccount();
+        http.profileArrived = new CountDownLatch(1);
+        CountDownLatch oldRelease = new CountDownLatch(1);
+        http.profileRelease = oldRelease;
+        http.profileName = "SampleA";
+        http.profileUuid = UUID_A;
+        http.mcAccess = ACCESS_A;
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<AccountInfo> stale = pool.submit(() -> service.completeMicrosoftLogin(CLIENT_ID,
+                    new MicrosoftToken("fake-ms-access-parent-login", "fake-refresh-parent-login", 3600)));
+            await(http.profileArrived, "旧登录已进入读取 MC 档案");
+            Child logout = runChild("logout", 25);
+            assertEquals(0, logout.exitValue(), logout.output());
+            assertTrue(logout.output().contains("已退出正版账号"), logout.output());
+            assertFalse(Files.exists(AccountStore.storePath()));
+
+            configureParentLogin("SampleA", UUID_A, ACCESS_A2);
+            AccountInfo freshResult = service.completeMicrosoftLogin(CLIENT_ID,
+                    new MicrosoftToken("fake-ms-access-parent-login", REFRESH_A2, 3600));
+            assertNotNull(freshResult);
+            assertEquals("SampleA", freshResult.username());
+            assertEquals(ACCESS_A2, freshResult.accessToken());
+            AccountStore.StoredAccount a2 = diskAccount();
+            assertEquals(ACCESS_A2, a2.accessToken());
+            assertEquals(REFRESH_A2, a2.refreshToken());
+            byte[] a2Bytes = Files.readAllBytes(AccountStore.storePath());
+
+            oldRelease.countDown();
+            ExecutionException thrown = assertThrows(ExecutionException.class,
+                    () -> stale.get(15, TimeUnit.SECONDS));
+            assertTrue(thrown.getCause() instanceof MicrosoftAuth.AuthException, String.valueOf(thrown.getCause()));
+            MicrosoftAuth.AuthException auth = (MicrosoftAuth.AuthException) thrown.getCause();
+            assertEquals("login_superseded", auth.errorCode());
+            assertNoLoginSecrets(auth.getMessage());
+
+            assertArrayEquals(a2Bytes, Files.readAllBytes(AccountStore.storePath()), "旧登录不得覆盖退出后的新登录 A2");
+            AccountStore.StoredAccount after = diskAccount();
+            assertEquals(ACCESS_A2, after.accessToken());
+            assertEquals(REFRESH_A2, after.refreshToken());
+            Child reloaded = runChild("load", 25);
+            assertTrue(reloaded.output().contains("HELPER_RESULT action=load status=OK name=SampleA uuid=" + UUID_A),
+                    reloaded.output());
+            assertEquals(2, http.profileCalls.get());
+        } finally {
+            oldRelease.countDown();
+            http.tokenRelease.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    // ===== 9) 首次迁移旧目录：账号一次性导入与退出 / 换号共用状态规则 =====
+
+    private static String legacyAccountJson() {
+        return "{\"type\":\"microsoft\",\"name\":\"" + LEGACY_NAME + "\",\"uuid\":\"" + LEGACY_UUID
+                + "\",\"accessToken\":\"" + LEGACY_ACCESS + "\",\"refreshToken\":\"" + LEGACY_REFRESH
+                + "\",\"xuid\":\"9\",\"acquiredAtMillis\":1600000000000}";
+    }
+
+    /** 只准备旧目录：旧账号明文 + 非账号配置 / 嵌套文件。自动化同步不依赖文件数量或复制速度。 */
+    private void seedLegacyHome(int fixtureFiles) throws IOException {
+        Path legacy = legacyDir();
+        Files.createDirectories(legacy);
+        for (int i = 0; i < fixtureFiles; i++) {
+            Files.writeString(legacy.resolve(String.format("00-file-%03d", i)), "fixture-" + i, StandardCharsets.UTF_8);
+        }
+        Files.createDirectories(legacy.resolve("nested"));
+        Files.writeString(legacy.resolve("nested").resolve("settings.txt"), "nested-settings", StandardCharsets.UTF_8);
+        Files.writeString(legacy.resolve("config.json"), "{\"legacyConfig\":true}", StandardCharsets.UTF_8);
+        Files.writeString(legacy.resolve("account.json"), legacyAccountJson(), StandardCharsets.UTF_8);
+    }
+
+    private void assertLegacyNonAccountConfigCopied() throws IOException {
+        assertEquals("{\"legacyConfig\":true}",
+                Files.readString(newDir().resolve("config.json"), StandardCharsets.UTF_8), "非账号配置应复制到新目录");
+        assertEquals("nested-settings",
+                Files.readString(newDir().resolve("nested").resolve("settings.txt"), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void firstRunConfigStopsBeforeLegacyImportAndLogoutThenPreventsImport() throws Exception {
+        seedLegacyHome(3);
+        byte[] legacyBefore = Files.readAllBytes(legacyDir().resolve("account.json"));
+        Child child = startChild("first-run-paused");
+        try {
+            assertTrue(child.awaitOutput("HELPER_FIRST_RUN_READY", 15000),
+                    "子进程应完成首次目录初始化并停在放行点：" + child.output());
+            assertTrue(Files.isDirectory(newDir()));
+            assertLegacyNonAccountConfigCopied();
+            assertFalse(Files.exists(newDir().resolve("account.json")), "首次目录初始化不得把旧账号文件直接复制进新目录");
+            assertTrue(Files.isRegularFile(legacyDir().resolve("account.json")), "旧目录账号文件不得被迁移删除");
+
+            // 父进程在旧账号导入前成功退出（与子进程是不同 JVM）
+            service.logout();
+            assertFalse(Files.exists(AccountStore.storePath()));
+            JsonObject state = stateOnDisk();
+            assertNotEquals("initial", state.get("logoutRevision").getAsString());
+            assertTrue(state.get("legacyImportDone").getAsBoolean(), state.toString());
+
+            child.releaseInput();
+            assertTrue(child.waitFor(25), "放行后子进程应结束：" + child.output());
+            assertEquals(0, child.exitValue(), child.output());
+            assertTrue(child.output().contains("HELPER_RESULT action=first-run-paused status=MISSING name=null uuid=null"),
+                    "退出后放行的导入不得把旧账号读回来：" + child.output());
+            assertFalse(Files.exists(AccountStore.storePath()));
+
+            Child fresh = runChild("load", 25);
+            assertEquals(0, fresh.exitValue(), fresh.output());
+            assertTrue(fresh.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                    "全新 JVM 重读应为无账号：" + fresh.output());
+            assertFalse(Files.exists(newDir().resolve("account.json")));
+            assertTrue(Files.isRegularFile(legacyDir().resolve("account.json")), "旧目录数据保留，不整目录删除");
+            assertArrayEquals(legacyBefore, Files.readAllBytes(legacyDir().resolve("account.json")));
+            assertLegacyNonAccountConfigCopied();
+        } finally {
+            child.releaseInput();
+            child.destroy();
+        }
+    }
+
+    @Test
+    void firstRunImportCompletingAfterLogoutWindowCannotOverrideLogout() throws Exception {
+        seedLegacyHome(400);
+        byte[] legacyBefore = Files.readAllBytes(legacyDir().resolve("account.json"));
+        Child migration = startChild("first-run-config");
+        try {
+            awaitDirectory(newDir(), 15000);
+            // 目录刚创建、旧目录复制仍在进行时，父进程成功退出；退出结果不依赖复制速度
+            service.logout();
+            assertTrue(migration.waitFor(30), "首次目录初始化应结束：" + migration.output());
+            assertEquals(0, migration.exitValue(), migration.output());
+            assertTrue(migration.output().contains("HELPER_RESULT action=first-run-config dir=" + newDir()),
+                    migration.output());
+
+            assertFalse(Files.exists(newDir().resolve("account.json")), "目录复制结束后不得出现旧账号文件");
+            assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status());
+            Child fresh = runChild("load", 25);
+            assertTrue(fresh.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                    fresh.output());
+            assertFalse(Files.exists(AccountStore.storePath()));
+            assertTrue(Files.isDirectory(legacyDir()), "旧目录不能因迁移或退出被整体删除");
+            assertTrue(Files.isRegularFile(legacyDir().resolve("account.json")));
+            assertArrayEquals(legacyBefore, Files.readAllBytes(legacyDir().resolve("account.json")));
+            assertLegacyNonAccountConfigCopied();
+            assertTrue(Files.isRegularFile(newDir().resolve("00-file-399")), "非账号配置文件应完成复制");
+        } finally {
+            migration.destroy();
+        }
+    }
+
+    @Test
+    void firstRunImportKeepsOnlyNewAccountWhenLoginCompletesFirst() throws Exception {
+        seedLegacyHome(3);
+        byte[] legacyBefore = Files.readAllBytes(legacyDir().resolve("account.json"));
+        Child child = startChild("first-run-paused");
+        try {
+            assertTrue(child.awaitOutput("HELPER_FIRST_RUN_READY", 15000), child.output());
+            assertFalse(Files.exists(newDir().resolve("account.json")));
+
+            configureParentLogin("SampleC", UUID_C, ACCESS_C);
+            AccountInfo c = service.completeMicrosoftLogin(CLIENT_ID,
+                    new MicrosoftToken("fake-ms-access-parent-login", REFRESH_C, 3600));
+            assertNotNull(c);
+            assertEquals("SampleC", c.username());
+            assertEquals(UUID_C, c.uuid());
+            assertEquals(ACCESS_C, c.accessToken());
+            AccountStore.StoredAccount onDisk = diskAccount();
+            assertEquals("SampleC", onDisk.name());
+            assertEquals(REFRESH_C, onDisk.refreshToken());
+            byte[] cBytes = Files.readAllBytes(AccountStore.storePath());
+
+            child.releaseInput();
+            assertTrue(child.waitFor(25), child.output());
+            assertEquals(0, child.exitValue(), child.output());
+            assertTrue(child.output().contains("HELPER_RESULT action=first-run-paused status=OK name=SampleC uuid=" + UUID_C),
+                    "已有新账号时不得再导入旧账号：" + child.output());
+            assertArrayEquals(cBytes, Files.readAllBytes(AccountStore.storePath()), "迁移收尾不得覆盖已登录的 C");
+            AccountStore.StoredAccount after = diskAccount();
+            assertEquals("SampleC", after.name());
+            assertEquals(ACCESS_C, after.accessToken());
+            assertEquals(REFRESH_C, after.refreshToken());
+
+            Child fresh = runChild("load", 25);
+            assertEquals(0, fresh.exitValue(), fresh.output());
+            assertTrue(fresh.output().contains("HELPER_RESULT action=load status=OK name=SampleC uuid=" + UUID_C),
+                    fresh.output());
+            assertArrayEquals(cBytes, Files.readAllBytes(AccountStore.storePath()));
+            // 登录开始时若已导入旧账号，随后也必须被 C 完整取代；最终磁盘上只能有 C
+            String finalText = Files.readString(AccountStore.storePath(), StandardCharsets.UTF_8);
+            assertFalse(finalText.contains(LEGACY_NAME), "最终磁盘不得保留旧账号身份");
+            assertFalse(finalText.contains(LEGACY_ACCESS));
+            assertFalse(finalText.contains(LEGACY_REFRESH));
+            AccountStore.LoadResult loaded = AccountStore.load();
+            assertEquals(AccountStore.LoadStatus.OK, loaded.status());
+            assertEquals("SampleC", loaded.account().name());
+            assertEquals(REFRESH_C, loaded.account().refreshToken());
+            if (Files.exists(legacyDir().resolve("account.json"))) {
+                // 若旧文件未被一致的导入清理掉，必须原样保留并继续提醒手动处理
+                assertArrayEquals(legacyBefore, Files.readAllBytes(legacyDir().resolve("account.json")));
+                assertNotNull(loaded.message());
+                assertTrue(loaded.message().contains("明文"), loaded.message());
+                assertTrue(loaded.message().contains("手动删除"), loaded.message());
+                assertFalse(loaded.message().contains(LEGACY_ACCESS));
+                assertFalse(loaded.message().contains(LEGACY_REFRESH));
+            } else {
+                assertFalse(Files.exists(legacyDir().resolve("account.json")));
+            }
+        } finally {
+            child.releaseInput();
+            child.destroy();
+        }
+    }
+
+    @Test
+    void firstRunImportEncryptsLegacyAccountAndCopiesNonAccountConfig() throws Exception {
+        seedLegacyHome(3);
+        Child child = startChild("first-run-paused");
+        try {
+            assertTrue(child.awaitOutput("HELPER_FIRST_RUN_READY", 15000), child.output());
+            assertFalse(Files.exists(AccountStore.storePath()));
+            child.releaseInput();
+            assertTrue(child.waitFor(30), child.output());
+            assertEquals(0, child.exitValue(), child.output());
+            String out = child.output();
+            assertTrue(out.contains("HELPER_RESULT action=first-run-paused status=OK name=" + LEGACY_NAME
+                    + " uuid=" + LEGACY_UUID), out);
+            assertTrue(out.contains("hasMessage=false"), "正常首次导入不应有残留告警：" + out);
+
+            String onDisk = Files.readString(AccountStore.storePath(), StandardCharsets.UTF_8);
+            assertFalse(onDisk.contains(LEGACY_ACCESS), "新目录账号文件不得保留明文令牌");
+            assertFalse(onDisk.contains(LEGACY_REFRESH), "新目录账号文件不得保留明文令牌");
+            assertTrue(onDisk.contains("\"version\": 2"), onDisk);
+            assertTrue(onDisk.contains("\"protection\": \"dpapi\""), onDisk);
+            assertTrue(onDisk.contains("\"sealed\""), onDisk);
+            JsonObject obj = JsonParser.parseString(onDisk).getAsJsonObject();
+            String revision = obj.get("revision").getAsString();
+            assertFalse(revision.isBlank());
+
+            assertFalse(Files.exists(legacyDir().resolve("account.json")),
+                    "与导入源完全一致的旧明文副本在导入成功后清理");
+            assertTrue(Files.isDirectory(legacyDir()), "旧目录本身保留");
+            assertLegacyNonAccountConfigCopied();
+            JsonObject state = stateOnDisk();
+            assertTrue(state.get("legacyImportDone").getAsBoolean(), state.toString());
+            assertFalse(state.get("logoutRevision").getAsString().isBlank());
+
+            Child fresh = runChild("load", 25);
+            assertEquals(0, fresh.exitValue(), fresh.output());
+            assertTrue(fresh.output().contains("HELPER_RESULT action=load status=OK name=" + LEGACY_NAME
+                    + " uuid=" + LEGACY_UUID), "全新 JVM 应能用 DPAPI 解密导入的账号：" + fresh.output());
+            AccountStore.AccountSnapshot snapshot = AccountStore.loadSnapshot();
+            assertEquals(AccountStore.LoadStatus.OK, snapshot.status(), String.valueOf(snapshot.result().message()));
+            assertEquals(LEGACY_NAME, snapshot.account().name());
+            assertEquals(LEGACY_UUID, snapshot.account().uuid());
+            assertEquals(LEGACY_ACCESS, snapshot.account().accessToken());
+            assertEquals(LEGACY_REFRESH, snapshot.account().refreshToken());
+            assertEquals(revision, snapshot.revision());
+            byte[] afterImport = Files.readAllBytes(AccountStore.storePath());
+            assertEquals(AccountStore.LoadStatus.OK, AccountStore.load().status());
+            assertArrayEquals(afterImport, Files.readAllBytes(AccountStore.storePath()), "再次读取不应重写已导入账号");
+        } finally {
+            child.releaseInput();
+            child.destroy();
+        }
+    }
+
+    @Test
+    void firstRunImportCompletesThenLogoutInAnotherProcessLeavesNoAccount() throws Exception {
+        seedLegacyHome(2);
+        Child imported = runChild("load", 30);
+        assertEquals(0, imported.exitValue(), imported.output());
+        assertTrue(imported.output().contains("HELPER_RESULT action=load status=OK name=" + LEGACY_NAME
+                + " uuid=" + LEGACY_UUID), "首次读取应导入旧账号：" + imported.output());
+        String onDisk = Files.readString(AccountStore.storePath(), StandardCharsets.UTF_8);
+        assertTrue(onDisk.contains("\"version\": 2"));
+        assertTrue(onDisk.contains("\"protection\": \"dpapi\""));
+        assertFalse(onDisk.contains(LEGACY_ACCESS));
+        String tokenAfterImport = stateOnDisk().get("logoutRevision").getAsString();
+
+        // 另一个进程（父 JVM）在导入完成后再退出
+        service.logout();
+        assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status());
+        assertFalse(Files.exists(AccountStore.storePath()));
+        assertNotEquals(tokenAfterImport, stateOnDisk().get("logoutRevision").getAsString());
+        Child fresh = runChild("load", 25);
+        assertTrue(fresh.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                fresh.output());
+        Child again = runChild("load", 25);
+        assertTrue(again.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                again.output());
+    }
+
+    @Test
+    void firstRunImportCompletesThenLoginInAnotherProcessKeepsNewAccount() throws Exception {
+        seedLegacyHome(2);
+        Child imported = runChild("load", 30);
+        assertTrue(imported.output().contains("HELPER_RESULT action=load status=OK name=" + LEGACY_NAME
+                + " uuid=" + LEGACY_UUID), imported.output());
+
+        configureParentLogin("SampleC", UUID_C, ACCESS_C);
+        AccountInfo c = service.completeMicrosoftLogin(CLIENT_ID,
+                new MicrosoftToken("fake-ms-access-parent-login", REFRESH_C, 3600));
+        assertNotNull(c);
+        assertEquals("SampleC", c.username());
+        assertEquals(UUID_C, c.uuid());
+        assertEquals(ACCESS_C, c.accessToken());
+        AccountStore.StoredAccount after = diskAccount();
+        assertEquals("SampleC", after.name());
+        assertEquals(UUID_C, after.uuid());
+        assertEquals(ACCESS_C, after.accessToken());
+        assertEquals(REFRESH_C, after.refreshToken());
+        byte[] cBytes = Files.readAllBytes(AccountStore.storePath());
+
+        Child fresh = runChild("load", 25);
+        assertTrue(fresh.output().contains("HELPER_RESULT action=load status=OK name=SampleC uuid=" + UUID_C),
+                fresh.output());
+        assertArrayEquals(cBytes, Files.readAllBytes(AccountStore.storePath()));
+    }
+
+    @Test
+    void logoutBeforeAnyImportNeverImportsRemainingLegacyAccount() throws Exception {
+        seedLegacyHome(2);
+        byte[] legacyBefore = Files.readAllBytes(legacyDir().resolve("account.json"));
+        service.logout();
+        assertFalse(Files.exists(AccountStore.storePath()), "退出不得把旧目录账号复制或导入新目录");
+        assertTrue(stateOnDisk().get("legacyImportDone").getAsBoolean());
+        assertEquals(AccountStore.LoadStatus.MISSING, AccountStore.load().status());
+        Child fresh = runChild("load", 25);
+        assertTrue(fresh.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                fresh.output());
+        Child again = runChild("load", 25);
+        assertTrue(again.output().contains("HELPER_RESULT action=load status=MISSING name=null uuid=null"),
+                again.output());
+        assertFalse(Files.exists(AccountStore.storePath()), "退出后即使旧目录里仍有旧账号也不能回流");
+        assertTrue(Files.isRegularFile(legacyDir().resolve("account.json")), "旧账号文件保留，仅提醒手动处理");
+        assertArrayEquals(legacyBefore, Files.readAllBytes(legacyDir().resolve("account.json")));
+    }
+
+    @Test
+    void legacyImportRetriesAfterWriteFailureWithoutConsumingPendingImport() throws Exception {
+        seedLegacyHome(2);
+        Child init = runChild("first-run-config", 25);
+        assertEquals(0, init.exitValue(), init.output());
+        assertTrue(init.output().contains("HELPER_RESULT action=first-run-config dir=" + newDir()), init.output());
+        assertFalse(Files.exists(AccountStore.storePath()), "首次目录初始化不应写出账号文件");
+        assertLegacyNonAccountConfigCopied();
+        byte[] legacyBefore = Files.readAllBytes(legacyDir().resolve("account.json"));
+
+        Path obstacle = AccountStore.storePath();
+        Path occupant = obstacle.resolve("keep.txt");
+        Files.createDirectories(obstacle);
+        Files.writeString(occupant, "keep-me", StandardCharsets.UTF_8);
+        try {
+            Child failed = runChild("load", 30);
+            assertEquals(0, failed.exitValue(), failed.output());
+            assertTrue(failed.output().contains("HELPER_RESULT action=load status=LEGACY_UNPROTECTED name=" + LEGACY_NAME
+                    + " uuid=" + LEGACY_UUID), "写盘失败时账号仍可用并提示未加密：" + failed.output());
+            assertTrue(Files.isRegularFile(legacyDir().resolve("account.json")), "导入失败不得删除旧数据");
+            assertArrayEquals(legacyBefore, Files.readAllBytes(legacyDir().resolve("account.json")));
+            assertEquals("keep-me", Files.readString(occupant, StandardCharsets.UTF_8));
+            Path state = newDir().resolve("account.state.json");
+            if (Files.exists(state)) {
+                JsonObject obj = JsonParser.parseString(Files.readString(state, StandardCharsets.UTF_8)).getAsJsonObject();
+                assertFalse(obj.get("legacyImportDone").getAsBoolean(), "导入失败不得标记完成");
+            }
+        } finally {
+            Files.deleteIfExists(occupant);
+            Files.deleteIfExists(obstacle);
+        }
+
+        Child retried = runChild("load", 30);
+        assertEquals(0, retried.exitValue(), retried.output());
+        assertTrue(retried.output().contains("HELPER_RESULT action=load status=OK name=" + LEGACY_NAME
+                + " uuid=" + LEGACY_UUID), "障碍排除后下一次进程应重试加密导入：" + retried.output());
+        String onDisk = Files.readString(AccountStore.storePath(), StandardCharsets.UTF_8);
+        assertTrue(onDisk.contains("\"version\": 2"));
+        assertTrue(onDisk.contains("\"protection\": \"dpapi\""));
+        assertFalse(onDisk.contains(LEGACY_ACCESS));
+        assertFalse(onDisk.contains(LEGACY_REFRESH));
+        assertFalse(Files.exists(legacyDir().resolve("account.json")));
+        assertTrue(stateOnDisk().get("legacyImportDone").getAsBoolean());
+        Child fresh = runChild("load", 25);
+        assertTrue(fresh.output().contains("HELPER_RESULT action=load status=OK name=" + LEGACY_NAME
+                + " uuid=" + LEGACY_UUID), fresh.output());
+    }
+
     // ===== 子进程管理 =====
 
     private Child startChild(String action, String... extra) throws IOException {
@@ -816,6 +1476,17 @@ class CrossProcessAccountTest {
                 process.waitFor(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+        }
+
+        /** 向子进程的标准输入写入一行，用于放行停在同步点的首次初始化动作。 */
+        void releaseInput() {
+            try {
+                OutputStream in = process.getOutputStream();
+                in.write('\n');
+                in.flush();
+            } catch (IOException ignored) {
+                // 子进程已经退出时写入会失败，不影响断言
             }
         }
     }

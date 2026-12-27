@@ -15,7 +15,7 @@ import java.nio.file.StandardOpenOption;
  *
  * <p>两把锁分开：</p>
  * <ul>
- *   <li><b>状态锁</b> {@code account.lock}：只保护很短的读盘 / 写盘 / 删除 / 迁移，任何进程
+ *   <li><b>状态锁</b> {@code account.lock}：只保护很短的读盘 / 写盘 / 删除 / 迁移 / 一次性导入，任何进程
  *       读或改账号文件前先拿它，拿到后重新读盘，因此不会看到写了一半的状态。锁文件本身
  *       不会被替换或删除，不能在 {@code account.json} 上加锁——那个文件是原子改名替换的，
  *       每次替换都是新的文件。</li>
@@ -48,7 +48,8 @@ public final class AccountLocks {
     }
 
     private static Lease acquire(String fileName) throws IOException {
-        Path lockFile = AppPaths.configDir().resolve(fileName);
+        // 锁文件定位只用不触发旧目录复制的方式保证目录存在；普通配置迁移由 AppPaths.configDir() 负责
+        Path lockFile = AppPaths.stateDirForLocks().resolve(fileName);
         FileChannel channel = null;
         try {
             Path parent = lockFile.getParent();

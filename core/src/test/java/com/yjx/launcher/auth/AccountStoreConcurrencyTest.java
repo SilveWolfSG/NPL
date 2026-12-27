@@ -139,7 +139,7 @@ class AccountStoreConcurrencyTest {
         }
         try (Stream<Path> files = Files.list(store().getParent())) {
             List<Path> leftovers = files
-                    .filter(p -> !p.equals(store()) && !AuthTestSupport.isAccountLockFile(p))
+                    .filter(p -> !p.equals(store()) && !AuthTestSupport.isAccountMetadataFile(p))
                     .toList();
             assertEquals(List.of(), leftovers, "并发结束后不应残留临时文件");
         }

@@ -1248,6 +1248,7 @@ public final class LauncherService implements AutoCloseable {
 
                 final AccountVersion baseVersion = version;
                 final String expectedRevision = snapshot.revision();
+                final String expectedLogoutRevision = snapshot.logoutRevision();
                 final AccountStore.StoredAccount base = stored;
                 MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
                 MicrosoftToken refreshed;
@@ -1255,7 +1256,7 @@ public final class LauncherService implements AutoCloseable {
                     refreshed = auth.refresh(base.refreshToken());
                 } catch (Exception e) {
                     // 续期失败前账号已经被登出 / 换了新账号：旧账号的错误不该再报给调用方
-                    if (accountChangedSince(baseVersion, expectedRevision)) {
+                    if (accountChangedSince(baseVersion, expectedRevision, expectedLogoutRevision)) {
                         return accountAfterChange();
                     }
                     throw e;
@@ -1270,7 +1271,7 @@ public final class LauncherService implements AutoCloseable {
                     boolean supplemented = false;
                     if (rotated != null && !rotated.isBlank() && !rotated.equals(base.refreshToken())) {
                         try {
-                            supplemented = saveRefreshUnlessStale(baseVersion, expectedRevision,
+                            supplemented = saveRefreshUnlessStale(baseVersion, expectedRevision, expectedLogoutRevision,
                                     new AccountStore.StoredAccount(base.type(), base.name(),
                                             base.uuid(), base.accessToken(), rotated, base.xuid(),
                                             base.acquiredAtMillis()));
@@ -1278,7 +1279,7 @@ public final class LauncherService implements AutoCloseable {
                             e.addSuppressed(saveError);
                         }
                     }
-                    if (!supplemented && accountChangedSince(baseVersion, expectedRevision)) {
+                    if (!supplemented && accountChangedSince(baseVersion, expectedRevision, expectedLogoutRevision)) {
                         // 续期期间别的线程 / 进程退出或换了账号，补保存已丢弃：返回当前磁盘上的权威账号。
                         // 补保存成功时磁盘修订变化来自我们自己这一次写入，不算外部变更，仍抛出原来的失败。
                         return accountAfterChange();
@@ -1286,7 +1287,8 @@ public final class LauncherService implements AutoCloseable {
                     throw e;
                 }
                 try {
-                    if (!saveRefreshUnlessStale(baseVersion, expectedRevision, AccountStore.fromSession(session))) {
+                    if (!saveRefreshUnlessStale(baseVersion, expectedRevision, expectedLogoutRevision,
+                            AccountStore.fromSession(session))) {
                         // 续期期间账号被退出 / 换号（进程内或跨进程）：返回当前磁盘上的权威账号
                         return accountAfterChange();
                     }
@@ -1350,14 +1352,18 @@ public final class LauncherService implements AutoCloseable {
 
     /**
      * 从开始操作到现在，账号是否已经变了：进程内登出 / 新登录落盘会递增代次；别的进程登出、换号、
-     * 续期写回或迁移都会让磁盘上的账号修订值变化。两个检查都在 {@link #EPOCH_LOCK} 内完成。
+     * 续期写回或迁移都会让磁盘上的账号修订值或跨进程退出标识变化（原本没有账号时退出标识也会变）。
+     * 两个检查都在 {@link #EPOCH_LOCK} 内完成。
      */
-    private static boolean accountChangedSince(AccountVersion version, String expectedRevision) {
+    private static boolean accountChangedSince(AccountVersion version, String expectedRevision,
+                                               String expectedLogoutRevision) {
         synchronized (EPOCH_LOCK) {
             if (accountEpoch != version.epoch || accountLoginGeneration != version.loginGeneration) {
                 return true;
             }
-            return !java.util.Objects.equals(AccountStore.currentRevision(), expectedRevision);
+            AccountStore.AccountStamp current = AccountStore.currentStamp();
+            return !java.util.Objects.equals(current.revision(), expectedRevision)
+                    || !java.util.Objects.equals(current.logoutRevision(), expectedLogoutRevision);
         }
     }
 
@@ -1373,19 +1379,21 @@ public final class LauncherService implements AutoCloseable {
     }
 
     /**
-     * 只有从续期开始到现在既没登出、也没新登录落盘，并且磁盘上的账号修订仍是续期开始时那一份，
-     * 才把续期结果写回（进程内检查与跨进程的修订比较都在锁内完成，和 logout / 新登录落盘互斥）。
+     * 只有从续期开始到现在既没登出、也没新登录落盘，并且磁盘上的账号修订与跨进程退出标识都仍是
+     * 续期开始时那一份，才把续期结果写回（进程内检查与跨进程比较都在锁内完成，和 logout / 新登录落盘互斥）。
      *
      * @return false 表示期间账号状态已变（进程内或跨进程），本次结果已丢弃、没有写盘
      */
     private static boolean saveRefreshUnlessStale(AccountVersion version, String expectedRevision,
+                                                  String expectedLogoutRevision,
                                                   AccountStore.StoredAccount account)
             throws AccountStoreException {
         synchronized (EPOCH_LOCK) {
             if (accountEpoch != version.epoch || accountLoginGeneration != version.loginGeneration) {
                 return false;
             }
-            return AccountStore.saveIfRevision(expectedRevision, account) == AccountStore.SaveOutcome.SAVED;
+            return AccountStore.saveIfRevision(expectedRevision, expectedLogoutRevision, account)
+                    == AccountStore.SaveOutcome.SAVED;
         }
     }
 
@@ -1399,10 +1407,11 @@ public final class LauncherService implements AutoCloseable {
      *
      * <p>换取 MC 令牌的网络请求不持 {@link #ACCOUNT_LOCK}：旧账号的慢续期不会堵住这次登录，
      * 只有最后落盘时在 {@link #EPOCH_LOCK} 内与续期写回 / 登出 / 其它登录串行。开始换令牌前
-     * 记下进程内代次与当前账号修订，落盘前检查取消状态、代次以及修订是否仍是开始时的值：
-     * 对话框关闭 / 取消、期间退出登录、已有更新的登录落盘，或者其它进程退出 / 换号 / 写回 / 迁移，
-     * 这次结果都不会写回，改抛清晰的登录错误（{@code login_cancelled} / {@code logged_out_during_login}
-     * / {@code login_superseded}）。</p>
+     * 记下进程内代次、当前账号修订与跨进程退出标识，落盘前检查取消状态、代次以及两者是否仍是
+     * 开始时的值：对话框关闭 / 取消、期间退出登录、已有更新的登录落盘，或者其它进程退出 / 换号 /
+     * 写回 / 迁移，这次结果都不会写回，改抛清晰的登录错误（{@code login_cancelled} /
+     * {@code logged_out_during_login} / {@code login_superseded}）。即使开始时原本没有账号
+     * （修订值为 null），成功退出也会改变退出标识，因此旧登录同样提交失败并按磁盘上的当前状态报错。</p>
      *
      * <p><b>取消与提交的先后</b>：在 {@link #EPOCH_LOCK} 内、{@link AccountStore#saveIfRevision} 之前
      * 检查取消，检查与写入是同一个互斥区里的一个状态转换。</p>
@@ -1424,6 +1433,7 @@ public final class LauncherService implements AutoCloseable {
         AccountRead start = readAccountState();
         final AccountVersion version = start.version();
         final String expectedRevision = start.snapshot().revision();
+        final String expectedLogoutRevision = start.snapshot().logoutRevision();
         MicrosoftAuth auth = new MicrosoftAuth(http, clientId);
         MinecraftSession session = auth.loginToMinecraft(msToken);
         synchronized (EPOCH_LOCK) {
@@ -1442,7 +1452,7 @@ public final class LauncherService implements AutoCloseable {
                 throw new MicrosoftAuth.AuthException(MicrosoftAuth.AuthErrorKind.OTHER,
                         "login_superseded", "已有新的登录完成，本次登录结果未保存");
             }
-            AccountStore.SaveOutcome outcome = AccountStore.saveIfRevision(expectedRevision,
+            AccountStore.SaveOutcome outcome = AccountStore.saveIfRevision(expectedRevision, expectedLogoutRevision,
                     AccountStore.fromSession(session));
             if (outcome != AccountStore.SaveOutcome.SAVED) {
                 // 其它进程在换取令牌期间退出 / 换号 / 续期写回 / 迁移：不覆盖当前记录，也不返回旧身份
@@ -1474,10 +1484,11 @@ public final class LauncherService implements AutoCloseable {
     }
 
     /**
-     * 登出，清除本地账号。清文件在跨进程状态锁内删除主文件，其它进程里正在进行的旧刷新
-     * 因修订值不再匹配（磁盘变成“无账号”）而无法写回。
+     * 登出，清除本地账号。清文件在跨进程状态锁内先写入新的退出标识、再删除主文件；其它进程里
+     * 正在进行的旧刷新 / 旧登录因标识或修订不再匹配而无法写回，即使原本没有账号文件也一样。
      *
-     * @throws AccountStoreException 删除账号文件失败；此时本地凭据可能还在，调用方不能当成已退出
+     * @throws AccountStoreException 退出标识写入失败或删除账号文件失败；此时本地凭据可能还在，
+     *                               调用方不能当成已退出
      */
     public void logout() throws AccountStoreException {
         // 不拿 ACCOUNT_LOCK：后台正在网络续期时，界面线程上的退出登录也不能卡住。
