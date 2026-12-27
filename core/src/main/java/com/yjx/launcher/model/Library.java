@@ -32,7 +32,11 @@ public class Library {
     public static class Artifact {
         public String path;
         public String sha1;
-        public long size;
+        /**
+         * 文件大小（字节）。JSON 缺少该字段或由 Maven 坐标拼出来时保持 -1 表示未知，
+         * 只有显式写了 {@code "size":0} 才是明确的零字节文件。
+         */
+        public long size = -1;
         public String url;
     }
 

@@ -2,14 +2,12 @@ package com.yjx.launcher.net;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -27,7 +25,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class Downloader implements AutoCloseable {
 
     /**
-     * 单个下载项。sha1/size 可为 null（不校验）。
+     * 单个下载项。sha1 可为 null（不校验摘要）。
+     *
+     * <p>{@code size < 0} 表示长度未知（由响应头或自然 EOF 判断），{@code size == 0} 表示明确的
+     * 零字节文件（只接受空响应体），{@code size > 0} 表示明确的文件大小。</p>
      *
      * <p>{@code fallbackUrl} 是「镜像优先」时的官方回退地址：首选 URL 三次重试都失败后，
      * 换它再下两次（见 {@link #fetch(Task)}）。为 null 表示没有回退（仅官方 / 非镜像资源）。</p>
@@ -234,8 +235,12 @@ public final class Downloader implements AutoCloseable {
                     return true;
                 }
             }
-            // 显式 size==0：空文件就是期望结果
-            return false;
+            // 显式 size==0：只有 0 字节目标才是期望结果，非空缓存不能当成已完成
+            try {
+                return Files.size(target) != 0;
+            } catch (IOException e) {
+                return true;
+            }
         }
         try {
             return !t.sha1().equalsIgnoreCase(sha1Of(target));
@@ -374,8 +379,9 @@ public final class Downloader implements AutoCloseable {
         long existing = Files.isRegularFile(part) ? Files.size(part) : 0;
         long expected = t.size();
         if (existing > 0 && expected > 0 && existing == expected) {
-            // .part 已经完整（上次下完但没来得及改名）：直接校验复用，不再请求网络
-            if (t.sha1() == null || t.sha1().equalsIgnoreCase(sha1Of(part))) {
+            // .part 已经等长（上次下完但没来得及改名）：只有带 SHA1 且校验通过才能直接复用。
+            // 没有摘要时大小相同证明不了内容正确，丢弃后重新向服务器请求完整数据。
+            if (t.sha1() != null && t.sha1().equalsIgnoreCase(sha1Of(part))) {
                 promotePart(part, t.target());
                 return 1;
             }
@@ -456,27 +462,67 @@ public final class Downloader implements AutoCloseable {
                     + "（Content-Range=" + shownRange + "）");
         }
 
-        // 响应声明的大小：Task.size 缺失（<=0）时用它推断期望的最终文件大小，检测传输被截断
+        // 响应声明的大小：Task.size 未知（<0）时用它推断期望的最终文件大小，检测传输被截断
         long declaredTotal = -1;
         ContentRange range = null;
+        // 本次响应体最多允许接收的字节数；-1 表示长度也未知，只能读到自然 EOF
+        long expectedBytes = -1;
+        long contentLength = parseContentLength(resp);
         if (status == 206) {
             String header = resp.headers().firstValue("Content-Range").orElse(null);
             range = ContentRange.parse(header);
             // 206 必须带合法的 Content-Range，且起点就是本次请求的断点，
-            // 总长已知时还要和 Task.size 对得上；否则数据会被拼到错误的偏移上，宁可删掉 .part 从头再来
+            // 总长已知时还要和 Task.size 对得上，续上的还必须正好是剩余部分；
+            // 否则数据会被拼到错误的偏移上，宁可删掉 .part 从头再来
             boolean valid = range != null
                     && range.start() == existing
-                    && (expected <= 0 || range.total() < 0 || range.total() == expected);
+                    && (expected <= 0 || range.total() < 0 || range.total() == expected)
+                    && (expected <= 0 || range.end() + 1 == expected);
             if (!valid) {
                 closeQuietly(resp.body());
                 Files.deleteIfExists(part);
                 throw new IOException("Content-Range 与本地断点不匹配: " + UrlRedactor.redact(url)
                         + " existing=" + existing + " header=" + (header == null ? "<缺失>" : header.strip()));
             }
+            long segmentLength = range.length();
+            if (contentLength >= 0 && contentLength != segmentLength) {
+                // 头已经自相矛盾：分段长度和 Content-Length 对不上。此时尚未写入任何响应字节，
+                // 直接拒绝这次响应并丢弃不可信的续传点，绝不把这段数据拼进 .part 或覆盖目标
+                closeQuietly(resp.body());
+                Files.deleteIfExists(part);
+                throw new IOException("Size mismatch for " + UrlRedactor.redact(url)
+                        + "（206 响应 Content-Length 与分段长度不符 Content-Range=" + header.strip()
+                        + " Content-Length=" + contentLength + "）: expected=" + segmentLength
+                        + " actual=" + contentLength);
+            }
+            expectedBytes = segmentLength;
             // total 已知用 total；为 * 时用「终点 + 1」作为至少应有的最终大小
             declaredTotal = range.total() >= 0 ? range.total() : range.end() + 1;
         } else if (status == 200) {
-            declaredTotal = parseContentLength(resp);
+            declaredTotal = contentLength;
+            if (expected > 0) {
+                if (contentLength >= 0 && contentLength != expected) {
+                    // 200 会从头覆盖整份文件：声明长度与任务大小不符时，在写入前就拒绝
+                    closeQuietly(resp.body());
+                    Files.deleteIfExists(part);
+                    throw new IOException("Size mismatch for " + UrlRedactor.redact(url)
+                            + "（200 响应 Content-Length 与任务大小不符）: expected=" + expected
+                            + " actual=" + contentLength);
+                }
+                expectedBytes = expected;
+            } else if (expected == 0) {
+                if (contentLength > 0) {
+                    // 明确零字节的任务只接受空响应体，声明非零长度直接拒绝
+                    closeQuietly(resp.body());
+                    Files.deleteIfExists(part);
+                    throw new IOException("Size mismatch for " + UrlRedactor.redact(url)
+                            + "（明确零长度任务收到非空响应）: expected=0 actual=" + contentLength);
+                }
+                expectedBytes = 0;
+            } else if (contentLength >= 0) {
+                // 长度未知：用 Content-Length 推断最终大小，接收量也不能超过它
+                expectedBytes = contentLength;
+            }
         }
         // ===== 响应体读超时守卫 =====
         // HttpRequest.timeout 只覆盖到「响应头返回」；响应体读取本身没有超时，网络卡住时
@@ -534,25 +580,78 @@ public final class Downloader implements AutoCloseable {
         // 206 = 服务器接受了 Range，追加写；200 = 不支持续传，从头覆盖写。
         boolean append = resumed && status == 206;
         long received = 0;
-        try (InputStream in = body;
-             OutputStream out = append
-                     ? Files.newOutputStream(part, StandardOpenOption.APPEND)
-                     : Files.newOutputStream(part, StandardOpenOption.CREATE,
-                             StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) >= 0) {
-                lastReadAt.set(System.nanoTime());
-                if (cancelRequested()) {
-                    throw new InterruptedException("下载已取消");
+        boolean overflow = false;
+        try (InputStream in = body) {
+            // 直接按偏移写文件：206 只从 existing 之后追加，200 从头写；写入的每一块都先通过长度和取消检查
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(part.toFile(), "rw")) {
+                if (append) {
+                    raf.seek(existing);
+                } else {
+                    raf.setLength(0);
+                    raf.seek(0);
                 }
-                out.write(buffer, 0, read);
-                received += read;
+                byte[] buffer = new byte[8192];
+                while (true) {
+                    int want = buffer.length;
+                    if (expectedBytes >= 0) {
+                        long remaining = expectedBytes - received;
+                        if (remaining <= 0) {
+                            // 已读满声明长度：再尝试读 1 字节确认服务器确实结束，而不是继续多发数据
+                            int extra = in.read(buffer, 0, 1);
+                            if (extra > 0) {
+                                overflow = true;
+                            }
+                            break;
+                        }
+                        if (remaining < want) {
+                            want = (int) remaining;
+                        }
+                    }
+                    int read = in.read(buffer, 0, want);
+                    if (read < 0) {
+                        break;
+                    }
+                    if (read == 0) {
+                        continue;
+                    }
+                    lastReadAt.set(System.nanoTime());
+                    if (cancelRequested()) {
+                        throw new InterruptedException("下载已取消");
+                    }
+                    raf.write(buffer, 0, read);
+                    received += read;
+                }
             }
         } finally {
             readFinished.set(true);
             watchdog.interrupt();
             activeBodies.remove(body);
+            if (overflow) {
+                // 响应体超出声明长度：本次尝试写入的数据不可信，回滚到尝试前的可信状态
+                // （206 截断回原有 existing 前缀；200 删除本次生成的 .part）
+                try {
+                    if (append) {
+                        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(part.toFile(), "rw")) {
+                            raf.setLength(existing);
+                        }
+                    } else {
+                        Files.deleteIfExists(part);
+                    }
+                } catch (IOException rollbackError) {
+                    // 截断失败就整个丢掉，至少不能留下可能被下次当成可信前缀的坏文件
+                    try {
+                        Files.deleteIfExists(part);
+                    } catch (IOException ignored) {
+                        // 清理失败不盖掉真正的矛盾响应错误
+                    }
+                }
+            }
+        }
+
+        if (overflow) {
+            throw new IOException("Size mismatch for " + UrlRedactor.redact(url)
+                    + "（响应体超出声明长度）: expected=" + expectedBytes + " actual>"
+                    + expectedBytes);
         }
 
         if (cancelRequested()) {
@@ -560,15 +659,15 @@ public final class Downloader implements AutoCloseable {
             throw new InterruptedException("下载已取消");
         }
         // 200 却是 0 字节：只有任务明确期望空文件（size==0 或空内容 SHA-1）才算合法，否则按空响应失败。
-        // 204 等其它状态在上面已经拒绝，不会走到这里。
+        // 未知长度且没有空内容摘要时，空体同样不能证明是完整文件；204 等其它状态在上面已经拒绝。
         if (status == 200 && received == 0 && !allowsEmptyBody(t)) {
             Files.deleteIfExists(part);
             throw new IOException("空响应（Empty response）：HTTP 200 响应体为 0 字节 for "
                     + UrlRedactor.redact(url));
         }
         if (status == 206 && range != null && received != range.length()) {
-            // 续传时服务端声明的分段长度必须和本次实际收到的字节数一致；
-            // 多了或少了都不能拼进 .part，删掉断点从头再来
+            // 正常读到 EOF，但实际字节数和 Content-Range 声明的分段长度不一致：
+            // 内容不完整或自相矛盾，删掉断点从头再来
             Files.deleteIfExists(part);
             throw new IOException("Size mismatch for " + UrlRedactor.redact(url)
                     + "（206 分段长度不符 Content-Range=" + range.start() + "-" + range.end() + "/"
@@ -576,8 +675,9 @@ public final class Downloader implements AutoCloseable {
                     + " actual=" + received);
         }
         long actualSize = Files.size(part);
-        long verifySize = expected > 0 ? expected : declaredTotal;
-        if (verifySize > 0 && actualSize != verifySize) {
+        // 任务声明了大小（含明确的 0）就以任务为准；长度未知时才用响应头推断的最终大小
+        long verifySize = expected >= 0 ? expected : declaredTotal;
+        if (verifySize >= 0 && actualSize != verifySize) {
             // 没有 SHA1 的资源（例如 installer jar）以前完全不校验，连接提前断开时
             // read 正常返回 -1，半截文件会被当成下载成功落盘。大小不符一律算失败重下。
             Files.deleteIfExists(part);

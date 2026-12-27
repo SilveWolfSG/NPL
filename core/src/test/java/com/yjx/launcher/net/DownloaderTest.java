@@ -1083,4 +1083,559 @@ class DownloaderTest {
         assertArrayEquals(data, Files.readAllBytes(target), "重试成功后目标文件必须是完整内容");
         assertFalse(Files.exists(tempDir.resolve("stall-then-ok.bin.part")));
     }
+
+    // ===== 响应头矛盾、断流可信前缀与等长断点 =====
+
+    @Test
+    @Timeout(25)
+    void contradictoryResumeHeadersAreRejectedBeforeWriteAndRedownloadSucceeds() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("cut.bin");
+        Path part = tempDir.resolve("cut.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/cut.bin", ex -> {
+            int n = requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            if (n == 1) {
+                // 分段 3-6/8 只应有 4 字节，Content-Length 却写 7，并且写 5 字节后直接断开
+                ex.getResponseHeaders().add("Content-Range", "bytes 3-6/8");
+                ex.sendResponseHeaders(206, 7);
+                OutputStream out = ex.getResponseBody();
+                out.write(utf8("4567X"));
+                out.flush();
+            } else {
+                writeBody(ex, 200, full);
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("cut", baseUrl + "/cut.bin", target, null, full.length);
+            int fetched = dl.downloadAll(List.of(task), null);
+            assertEquals(1, fetched);
+        }
+        assertEquals(2, requests.get(), "矛盾响应应在写入前被拒，随后重新请求完整内容");
+        assertEquals("bytes=3-", ranges.get(0));
+        assertEquals("<none>", ranges.get(1));
+        assertArrayEquals(full, Files.readAllBytes(target), "最终目标必须与期望逐字节一致");
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(25)
+    void persistentContradictoryResponsesFailAndPreserveOldTarget() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("cut-always.bin");
+        Path part = tempDir.resolve("cut-always.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicInteger requests = new AtomicInteger();
+        route("/cut-always.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            if (range != null) {
+                ex.getResponseHeaders().add("Content-Range", "bytes 3-6/8");
+                ex.sendResponseHeaders(206, 7);
+                OutputStream out = ex.getResponseBody();
+                out.write(utf8("4567X"));
+                out.flush();
+            } else {
+                // 不带 Range 时仍少发 1 字节，与 Task 声明的 8 字节不符
+                ex.sendResponseHeaders(200, 7);
+                OutputStream out = ex.getResponseBody();
+                out.write(utf8("1234X78"));
+                out.flush();
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("cut", baseUrl + "/cut-always.bin", target, null, full.length);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("Size mismatch"), "实际消息: " + error.getMessage());
+        }
+        assertEquals(3, requests.get(), "持续矛盾响应按普通失败重试 3 次");
+        assertArrayEquals(old, Files.readAllBytes(target), "旧目标必须逐字节保持");
+        assertFalse(Files.exists(part), "不能留下会被误提升的坏断点");
+    }
+
+    @Test
+    @Timeout(25)
+    void midStreamDisconnectKeepsTrustedPrefixAndResumesToExactContent() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("break-then-ok.bin");
+        Path part = tempDir.resolve("break-then-ok.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/break-then-ok.bin", ex -> {
+            int n = requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            int start = Integer.parseInt(range.substring("bytes=".length(), range.indexOf('-')));
+            ex.getResponseHeaders().add("Content-Range", "bytes " + start + "-7/8");
+            if (n == 1) {
+                // 头部合法（本段 5 字节），只发 2 字节就断流
+                ex.sendResponseHeaders(206, 8 - start);
+                OutputStream out = ex.getResponseBody();
+                out.write(utf8("12345678".substring(start, start + 2)));
+                out.flush();
+            } else {
+                writeBody(ex, 206, utf8("12345678".substring(start)));
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("break", baseUrl + "/break-then-ok.bin", target, null, full.length);
+            int fetched = dl.downloadAll(List.of(task), null);
+            assertEquals(1, fetched);
+        }
+        assertEquals(2, requests.get(), "断流属于普通失败，应从可信前缀继续续传");
+        assertEquals("bytes=3-", ranges.get(0));
+        assertEquals("bytes=5-", ranges.get(1), "重试必须从实际写入可信的 5 字节处续传");
+        assertArrayEquals(full, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(30)
+    void midStreamDisconnectLeavesTrustedPrefixForNewDownloader() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("restart-downloader.bin");
+        Path part = tempDir.resolve("restart-downloader.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicBoolean truncate = new AtomicBoolean(true);
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/restart-downloader.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            int start = Integer.parseInt(range.substring("bytes=".length(), range.indexOf('-')));
+            ex.getResponseHeaders().add("Content-Range", "bytes " + start + "-7/8");
+            if (truncate.get()) {
+                // 头部合法，但每次只发 1 字节就断流：3 次尝试后断点应是 6 字节可信前缀
+                ex.sendResponseHeaders(206, 8 - start);
+                OutputStream out = ex.getResponseBody();
+                out.write(utf8("12345678".substring(start, start + 1)));
+                out.flush();
+            } else {
+                writeBody(ex, 206, utf8("12345678".substring(start)));
+            }
+        });
+        Downloader.Task task = new Downloader.Task("restart", baseUrl + "/restart-downloader.bin",
+                target, null, full.length);
+        try (Downloader first = new Downloader(new Http(), 1)) {
+            assertThrows(IOException.class, () -> first.downloadAll(List.of(task), null));
+        }
+        assertEquals(3, requests.get());
+        assertEquals(Arrays.asList("bytes=3-", "bytes=4-", "bytes=5-"), ranges);
+        assertArrayEquals(old, Files.readAllBytes(target), "持续断流不能覆盖旧目标");
+        assertArrayEquals(utf8("123456"), Files.readAllBytes(part), "断点只能是已经写入的可信前缀");
+
+        truncate.set(false);
+        try (Downloader second = new Downloader(new Http(), 1)) {
+            assertEquals(1, second.downloadAll(List.of(task), null));
+        }
+        assertEquals(4, requests.get());
+        assertEquals("bytes=6-", ranges.get(3), "新建下载器应从磁盘上的可信前缀继续");
+        assertArrayEquals(full, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(20)
+    void cancelDuringResumeKeepsTrustedPrefixForNextDownloader() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("cancel-resume.bin");
+        Path part = tempDir.resolve("cancel-resume.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicBoolean stall = new AtomicBoolean(true);
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch releaseHandler = new CountDownLatch(1);
+        route("/cancel-resume.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            int start = Integer.parseInt(range.substring("bytes=".length(), range.indexOf('-')));
+            ex.getResponseHeaders().add("Content-Range", "bytes " + start + "-7/8");
+            if (stall.get()) {
+                ex.sendResponseHeaders(206, 8 - start);
+                OutputStream out = ex.getResponseBody();
+                out.write(utf8("12345678".substring(start, start + 2)));
+                out.flush();
+                releaseHandler.await(20, TimeUnit.SECONDS);
+            } else {
+                writeBody(ex, 206, utf8("12345678".substring(start)));
+            }
+        });
+        Downloader.Task task = new Downloader.Task("cancel-resume", baseUrl + "/cancel-resume.bin",
+                target, null, full.length);
+        CallResult result = new CallResult();
+        Downloader dl = new Downloader(new Http(), 1);
+        try {
+            Thread caller = startDownload(dl, List.of(task), result);
+            awaitCondition(() -> Files.exists(part) && sizeQuietly(part) == 5, 5000);
+            Thread.sleep(100);
+            dl.cancel();
+            caller.join(5000);
+            assertFalse(caller.isAlive(), "取消后应及时结束");
+            assertTrue(result.error.get() instanceof InterruptedException,
+                    "应抛 InterruptedException，实际 " + result.error.get());
+        } finally {
+            releaseHandler.countDown();
+            dl.close();
+        }
+        assertEquals(1, requests.get(), "取消后不应重试");
+        assertEquals("bytes=3-", ranges.get(0));
+        assertArrayEquals(old, Files.readAllBytes(target), "取消不能替换旧目标");
+        assertArrayEquals(utf8("12345"), Files.readAllBytes(part), "取消后只保留已经写入的可信前缀");
+
+        stall.set(false);
+        try (Downloader next = new Downloader(new Http(), 1)) {
+            assertEquals(1, next.downloadAll(List.of(task), null));
+        }
+        assertEquals(2, requests.get());
+        assertEquals("bytes=5-", ranges.get(1), "下一次应从可信前缀 5 字节处续传");
+        assertArrayEquals(full, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(20)
+    void equalSizePartWithoutSha1IsNotPromotedAndRedownloadsCorrectContent() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("equal-part.bin");
+        Path part = tempDir.resolve("equal-part.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("1234567X"));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/equal-part.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            writeBody(ex, 200, full);
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("equal", baseUrl + "/equal-part.bin",
+                    target, null, full.length);
+            assertEquals(1, dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(1, requests.get(), "没有 SHA1 时即使 .part 等长也必须重新向服务器请求");
+        assertEquals("<none>", ranges.get(0), "不可信的等长断点应丢弃后从头下载");
+        assertArrayEquals(full, Files.readAllBytes(target), "必须用重新下载的精确内容替换目标");
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(25)
+    void equalSizePartWithoutSha1StillFailsWhenServerFails() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("equal-part-fail.bin");
+        Path part = tempDir.resolve("equal-part-fail.bin.part");
+        // .part 恰好是完整长度且内容碰巧正确，但没有摘要仍然不能直接提升为正式文件
+        Files.write(target, old);
+        Files.write(part, full);
+        AtomicInteger requests = new AtomicInteger();
+        route("/equal-part-fail.bin", ex -> {
+            requests.incrementAndGet();
+            ex.sendResponseHeaders(500, -1);
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("equal-fail", baseUrl + "/equal-part-fail.bin",
+                    target, null, full.length);
+            assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(3, requests.get(), "必须实际请求服务器，不能只凭等长断点直接提升");
+        assertArrayEquals(old, Files.readAllBytes(target), "请求失败时原目标保持原样");
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    void equalSizePartWithMatchingSha1IsPromotedWithoutNetwork() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("equal-part-sha.bin");
+        Path part = tempDir.resolve("equal-part-sha.bin.part");
+        Files.write(target, old);
+        Files.write(part, full);
+        AtomicInteger requests = new AtomicInteger();
+        route("/equal-part-sha.bin", ex -> {
+            requests.incrementAndGet();
+            writeBody(ex, 200, full);
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("equal-sha", baseUrl + "/equal-part-sha.bin",
+                    target, sha1(full), full.length);
+            assertEquals(1, dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(0, requests.get(), "有摘要且校验通过的完整断点可以直接复用");
+        assertArrayEquals(full, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(25)
+    void http200ContentLengthMismatchIsRejectedBeforeWriteAndRetrySucceeds() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("cl-mismatch-prefix.bin");
+        Path part = tempDir.resolve("cl-mismatch-prefix.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/cl-mismatch-prefix.bin", ex -> {
+            int n = requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            if (n == 1) {
+                // 忽略 Range 返回 200，但 Content-Length=7 与任务声明的 8 字节矛盾
+                writeBody(ex, 200, utf8("abcdefg"));
+            } else {
+                writeBody(ex, 200, full);
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("cl", baseUrl + "/cl-mismatch-prefix.bin",
+                    target, null, full.length);
+            assertEquals(1, dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(2, requests.get());
+        assertEquals("bytes=3-", ranges.get(0));
+        assertEquals("<none>", ranges.get(1));
+        assertArrayEquals(full, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(25)
+    void extraBytesBeyondDeclaredSegmentAreRejectedAndRolledBackToPrefix() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("extra-206.bin");
+        Path part = tempDir.resolve("extra-206.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/extra-206.bin", ex -> {
+            int n = requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            int start = Integer.parseInt(range.substring("bytes=".length(), range.indexOf('-')));
+            ex.getResponseHeaders().add("Content-Range", "bytes " + start + "-7/8");
+            if (n == 1) {
+                // 分段声明 5 字节，却用分块编码（没有 Content-Length）多发字节
+                ex.sendResponseHeaders(206, 0);
+                OutputStream out = ex.getResponseBody();
+                out.write(utf8("45678EXTRA"));
+                out.flush();
+            } else {
+                writeBody(ex, 206, utf8("12345678".substring(start)));
+            }
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("extra", baseUrl + "/extra-206.bin",
+                    target, null, full.length);
+            assertEquals(1, dl.downloadAll(List.of(task), null));
+        }
+        assertEquals(2, requests.get());
+        assertEquals("bytes=3-", ranges.get(0));
+        assertEquals("bytes=3-", ranges.get(1), "多余字节必须回滚，断点仍应停在原有 3 字节前缀");
+        assertArrayEquals(full, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(25)
+    void persistentExtraBytesOn206KeepOnlyTrustedPrefixAndOldTarget() throws Exception {
+        byte[] full = utf8("12345678");
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("extra-206-always.bin");
+        Path part = tempDir.resolve("extra-206-always.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("123"));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/extra-206-always.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            int start = Integer.parseInt(range.substring("bytes=".length(), range.indexOf('-')));
+            ex.getResponseHeaders().add("Content-Range", "bytes " + start + "-7/8");
+            ex.sendResponseHeaders(206, 0);
+            OutputStream out = ex.getResponseBody();
+            out.write(utf8("12345678".substring(start) + "EXTRA"));
+            out.flush();
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("extra", baseUrl + "/extra-206-always.bin",
+                    target, null, full.length);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("Size mismatch"), "实际消息: " + error.getMessage());
+        }
+        assertEquals(3, requests.get());
+        assertEquals(Arrays.asList("bytes=3-", "bytes=3-", "bytes=3-"), ranges,
+                "每次拒绝后断点都应回到原有 3 字节可信前缀");
+        assertArrayEquals(old, Files.readAllBytes(target), "多余字节不能覆盖旧目标");
+        assertArrayEquals(utf8("123"), Files.readAllBytes(part), "断点不能包含多余字节或本次尝试的写入");
+    }
+
+    @Test
+    @Timeout(25)
+    void extraBytesBeyondExpectedTotalOn200AreRejectedAndPartRemoved() throws Exception {
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("extra-200.bin");
+        Path part = tempDir.resolve("extra-200.bin.part");
+        Files.write(target, old);
+        Files.write(part, utf8("abc"));
+        AtomicInteger requests = new AtomicInteger();
+        List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        route("/extra-200.bin", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            ranges.add(range == null ? "<none>" : range);
+            // 任务明确期望 4 字节，响应用分块编码实际发送 8 字节
+            ex.sendResponseHeaders(200, 0);
+            OutputStream out = ex.getResponseBody();
+            out.write(utf8("abcdefgh"));
+            out.flush();
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("extra-200", baseUrl + "/extra-200.bin",
+                    target, null, 4);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("Size mismatch"), "实际消息: " + error.getMessage());
+        }
+        assertEquals(3, requests.get());
+        assertEquals("bytes=3-", ranges.get(0));
+        assertArrayEquals(old, Files.readAllBytes(target), "超长响应不能覆盖旧目标");
+        assertFalse(Files.exists(part), "200 响应不可信时不能留下本次写入的 .part");
+    }
+
+    // ===== 未知长度与明确的零长度 =====
+
+    @Test
+    @Timeout(25)
+    void explicitZeroSizeRejectsNonEmptyResponseWithContentLength() throws Exception {
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("zero-nonempty-cl.bin");
+        Path part = tempDir.resolve("zero-nonempty-cl.bin.part");
+        Files.write(target, old);
+        AtomicInteger requests = new AtomicInteger();
+        route("/zero-nonempty-cl.bin", ex -> {
+            requests.incrementAndGet();
+            writeBody(ex, 200, utf8("12345678"));
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("zero", baseUrl + "/zero-nonempty-cl.bin?token=secret-zero",
+                    target, null, 0);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("Size mismatch"), "实际消息: " + error.getMessage());
+            assertFalse(error.getMessage().contains("secret-zero"), "错误消息不能带查询串: " + error.getMessage());
+        }
+        assertEquals(3, requests.get());
+        assertArrayEquals(old, Files.readAllBytes(target), "零长度任务收到非空响应不能替换旧目标");
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    @Timeout(25)
+    void explicitZeroSizeRejectsNonEmptyChunkedResponse() throws Exception {
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("zero-nonempty-chunked.bin");
+        Path part = tempDir.resolve("zero-nonempty-chunked.bin.part");
+        Files.write(target, old);
+        AtomicInteger requests = new AtomicInteger();
+        route("/zero-nonempty-chunked.bin", ex -> {
+            requests.incrementAndGet();
+            // 没有 Content-Length：只能靠读满 0 字节后再探测多余字节来拒绝
+            ex.sendResponseHeaders(200, 0);
+            OutputStream out = ex.getResponseBody();
+            out.write(utf8("12345678"));
+            out.flush();
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("zero", baseUrl + "/zero-nonempty-chunked.bin",
+                    target, null, 0);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("Size mismatch"), "实际消息: " + error.getMessage());
+        }
+        assertEquals(3, requests.get());
+        assertArrayEquals(old, Files.readAllBytes(target));
+        assertFalse(Files.exists(part));
+    }
+
+    @Test
+    void explicitZeroSizeReplacesNonEmptyCacheThenSkips() throws Exception {
+        Path target = tempDir.resolve("zero-replace.bin");
+        Files.write(target, utf8("stale non-empty cache"));
+        AtomicInteger requests = new AtomicInteger();
+        route("/zero-replace.bin", ex -> {
+            requests.incrementAndGet();
+            ex.sendResponseHeaders(200, -1);
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("zero", baseUrl + "/zero-replace.bin", target, null, 0);
+            assertEquals(1, dl.downloadAll(List.of(task), null), "非空缓存不能当作零长度任务已完成");
+            assertEquals(0, Files.size(target));
+            assertEquals(0, dl.downloadAll(List.of(task), null), "已经是 0 字节目标后再次下载应跳过");
+        }
+        assertEquals(1, requests.get());
+        assertEquals(0, Files.size(target));
+        assertFalse(Files.exists(tempDir.resolve("zero-replace.bin.part")));
+    }
+
+    @Test
+    @Timeout(25)
+    void explicitZeroSizeWithNonEmptyDigestRejectsEmptyBody() throws Exception {
+        byte[] old = utf8("old");
+        Path target = tempDir.resolve("zero-bad-digest.bin");
+        Files.write(target, old);
+        AtomicInteger requests = new AtomicInteger();
+        route("/zero-bad-digest.bin", ex -> {
+            requests.incrementAndGet();
+            ex.sendResponseHeaders(200, -1);
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("zero-sha", baseUrl + "/zero-bad-digest.bin",
+                    target, sha1(utf8("not empty")), 0);
+            IOException error = assertThrows(IOException.class, () -> dl.downloadAll(List.of(task), null));
+            assertTrue(error.getMessage().contains("SHA1 mismatch"), "实际消息: " + error.getMessage());
+        }
+        assertEquals(3, requests.get());
+        assertArrayEquals(old, Files.readAllBytes(target));
+    }
+
+    @Test
+    void unknownLengthRedownloadsZeroByteCacheAndAcceptsNonEmptyBody() throws Exception {
+        byte[] data = utf8("non-empty dependency payload");
+        Path target = tempDir.resolve("unknown-cache.bin");
+        Files.createFile(target); // 历史空响应留下的 0 字节缓存
+        AtomicInteger requests = new AtomicInteger();
+        route("/unknown-cache.bin", ex -> {
+            requests.incrementAndGet();
+            writeBody(ex, 200, data);
+        });
+        try (Downloader dl = new Downloader(new Http(), 1)) {
+            Downloader.Task task = new Downloader.Task("unknown", baseUrl + "/unknown-cache.bin", target, null, -1);
+            assertEquals(1, dl.downloadAll(List.of(task), null), "未知长度且无摘要时 0 字节缓存不可信，应重新下载");
+            assertArrayEquals(data, Files.readAllBytes(target));
+            assertEquals(0, dl.downloadAll(List.of(task), null), "非空缓存无法进一步校验时视为已存在");
+        }
+        assertEquals(1, requests.get());
+        assertArrayEquals(data, Files.readAllBytes(target));
+    }
 }

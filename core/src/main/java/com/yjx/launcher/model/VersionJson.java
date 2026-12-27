@@ -41,7 +41,8 @@ public class VersionJson {
     public static class AssetIndexInfo {
         public String id;
         public String sha1;
-        public long size;
+        /** 文件大小；JSON 缺少该字段时为 -1（未知），显式 0 才是明确零字节。 */
+        public long size = -1;
         public long totalSize;
         public String url;
     }
@@ -70,7 +71,8 @@ public class VersionJson {
         public static class LoggingFile {
             public String id;
             public String sha1;
-            public long size;
+            /** 文件大小；JSON 缺少该字段时为 -1（未知），显式 0 才是明确零字节。 */
+            public long size = -1;
             public String url;
         }
     }

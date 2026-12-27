@@ -135,6 +135,7 @@ public final class LibraryResolver {
         Library.Artifact a = new Library.Artifact();
         a.path = path;
         a.url = (repoRoot.endsWith("/") ? repoRoot : repoRoot + "/") + path;
+        // 只有坐标和仓库地址时拿不到大小与摘要：size 保持 -1 表示未知，交给下载器按响应校验
         return a;
     }
 
